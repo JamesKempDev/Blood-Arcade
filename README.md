@@ -1,4 +1,4 @@
-# Blood Arcade 0.5.3 for Windows x64
+# Blood Arcade 0.5.4 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -33,7 +33,9 @@ The keys on this screen are fixed, and Esc, F6 and the other player shortcuts ca
 | Left stick click | Change sort order | Unassigned |
 | Right stick click | Refresh | Pause. B then returns to the library. |
 
-LB, RB, Y and right stick click are reserved during a game. The rest can be mapped. Setting up or disconnecting Google Drive, and the Graphics and Display panels, still need a mouse or keyboard.
+LB, RB, Y and right stick click are reserved during a game. The rest can be mapped. Setting up or disconnecting Google Drive still needs a mouse or keyboard.
+
+**While paused**, the controller works the player's own menus. Click the right stick to pause, move the white outline with the D-pad or left stick and press A to choose. This covers Graphics, Display, Controls, save and load, volume, save slots, fullscreen and End session. B goes back one step: out of fullscreen, then out of a panel, then to the library. In Graphics, hold X to compare with the original frame. Press the right stick again to resume from anywhere.
 
 ## Google Drive
 
@@ -100,6 +102,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - drive.blood handles the OAuth session and read-only browser. covers.blood draws the game art.
 - main.blood and session.blood handle the shell and machine adapter.
 - controls.blood holds the input model: button lists, profiles, shortcuts, stick and trigger handling and turbo. remap.blood draws the Controls screen and on-screen letters. A session names its own buttons in controlsFor.
+- menu.blood lists the player's controls for controller focus.
 - graphics.blood applies palette mapping, colour correction, temporal blending and LCD grid shading to a separate presentation buffer.
 - display.blood handles frame layout, player preferences and the performance meter. Each session supplies its source dimensions and native frame rate as rate divided by period.
 - timeline.blood owns a bounded generic rewind buffer. slots.blood defines the generic save container, preview model and slot controls. Future cores provide checkpoint capture, validation, restoration and a frame with its own dimensions.

@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player. The current release is **0.5.3**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player. The current release is **0.5.4**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls work. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls and 0.5.4 controller menu work. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.5.3 work has 51 tests. 50 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.5.4 work has 54 tests. 53 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -36,6 +36,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | display.blood | Display preferences, aspect and integer layout, measured presentation FPS and emulation speed |
 | controls.blood | Input model: button lists, bindings, reserved shortcuts, profile storage, stick and trigger folding, menu repeat, turbo |
 | remap.blood | Controls screen, on-screen letters, polling of mapped keys, migration of the old swap line |
+| menu.blood | Controller focus for the paused player: item rectangles and movement |
 | graphics.blood | Shared presentation surface, LCD grid, palette mapping, colour correction, temporal blending and tests |
 | timeline.blood, slots.blood, save.blood | Generic rewind ring, numbered slot model, ROM identity, quick saves and snapshot validation |
 | gameboy.blood, clock.blood | CPU, memory bus, interrupts, divider, timer and sprite DMA |
@@ -72,8 +73,14 @@ The shared features work with Game Boy and Game Boy Color today. Session still o
 - reservedKey and reservedPad list the player shortcuts that cannot be mapped. Add any new shortcut there too. The Controls screen uses fixed keys, so reset always works.
 - Fast-forward calls advance once per emulated frame so turbo keeps its rhythm. Buttons that closed a menu are muted until released.
 - 0.5.2 bound LB to both rewind and pause, and RB to both fast-forward and leaving the game. Pause moved to right stick click, and B returns to the library while paused.
-- Checked under Wine 9 with a simulated controller, not on Windows with a real one. Google Drive controller shortcuts were not exercised because they need a sign-in.
+- Checked under Wine 9 with a simulated controller. The 0.5.3 build also started on the user's Windows PC. Google Drive controller shortcuts were not exercised because they need a sign-in.
 - Blood can cross-build from Linux with `blood build --release --target windows-x64` when LIB points to lower-case copies of the x64 Windows SDK, UCRT and MSVC libraries.
+
+### 0.5.4 controller menus
+
+- While paused with a controller in use, run() points the shared Pen at the focused rectangle from menuItems and turns A into a click. Every control keeps its one mouse code path. When a player button moves or is added in main.blood, update menuItems to match.
+- a.steer is true only while the controller drives the panel. a.padded records which input was used last. The keyboard and a mouse click take over at once.
+- B closes fullscreen, then a panel, then returns to the library. Paused controller presses are muted until released so they never reach the game.
 
 ## Local data and releases
 
@@ -85,6 +92,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-No milestone is chosen after 0.5.3. Controller navigation of the in-game Graphics and Display panels is a natural follow-up.
+No milestone is chosen after 0.5.4.
 
 Later ideas include library improvements, optional Drive save sync and eventually a from-scratch NES core. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

@@ -78,7 +78,7 @@ priv struct App {
  graphics:bool=false,fx:Effects=Effects{},display:Display=Display{},settings:bool=false,full:bool=false,
  shelf:Shelf=Shelf{},rewinding:bool=false,
  profiles:Vec<Profile> = [],remap:Remap=Remap{},turbo:Turbo=Turbo{},turboHalf:u64=3,
- typist:Typist=Typist{},padded:bool=false,mute:u32=0,
+ typist:Typist=Typist{},menu:Menu=Menu{},steer:bool=false,padded:bool=false,mute:u32=0,
  names:Vec<str>, systems:Vec<str> = [], expanded:bool=false, fav:str="", recent:str="", tab:i32=0, page:i32=0, sel:i32=0, active:i32=-1,
  volume:i32=75, status:str="", saveError:bool=false, pal:i32=0, paused:bool=false, fast:bool=false, note:str="", suspended:str="",
  art:Vec<Poster> = [], hero:Vec<Poster> = [], records:Vec<Record> = [], keys:Vec<str> = [], meta:Vec<str> = [],
@@ -349,7 +349,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
     if j==5 {setTab(mut a,5)}
    }
   }
-  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.5.3      Windows x64")
+  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.5.4      Windows x64")
   return -1
  }
  if a.details {
@@ -647,7 +647,7 @@ priv fn graphicsPanel(mut a:App,m:Session,p:Pen) needs {Win} {
  } else {
   label(d,760,337,15,0xb5b6d0,"LCD softens contrast and saturation.")
  }
- label(d,760,384,16,0x86e9d1,"Hold C to see the original.")
+ label(d,760,384,16,0x86e9d1,if a.padded {"Pause, then hold X for the original."} else {"Hold C to see the original."})
  label(d,760,413,15,0xb5b6d0,"The grid appears at 3x scale or larger.")
  label(d,760,438,15,0xb5b6d0,"F2 opens display and speed settings.")
  if btn(p,754,487,292,"Reset graphics",false) {
@@ -729,7 +729,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.5.3  |  Game Library",0x10cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.5.4  |  Game Library",0x10cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -841,11 +841,25 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
   prev=buttons
   // Buttons that closed a menu stay out of the game until released.
   a.mute&=buttons
-  if modal || library {
+  if modal || library || a.paused {
    a.mute=buttons
    edge=repeatEdge(mut repeat,buttons,edge,Win.tick())
   }
   if buttons!=0 {a.padded=true} else if key!=0 || click {a.padded=false}
+  // While paused the game ignores the controller, so it drives the panel.
+  if !a.paused || library {a.menu=Menu{}}
+  a.steer=a.paused && a.padded && focus && !library && !modal && !large
+  if a.steer {
+   menuKind(mut a.menu,if a.graphics {1} else if a.settings {2} else {0})
+   let items=menuItems(a.menu.kind)
+   a.menu.at=menuMove(items,a.menu.at,edge)
+   let r=items[a.menu.at]
+   p.x=r.x+r.w/2
+   p.y=r.y+r.h/2
+   p.click=(edge&PAD_A)!=0
+   if p.click {click=true}
+  }
+  if large && a.paused && (edge&PAD_B)!=0 {a.full=false;a.expanded=false;edge&=PAD_B^0xffffffff}
   let previousFrames=machine.frames
   if a.active<0 {
    meter=Meter{}
@@ -1011,7 +1025,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
    }
    Win.filter(out,3)
    let mono=monochrome(machine)
-   let compare=focus && down(67)
+   let compare=focus && (down(67) || (a.steer && a.graphics && (buttons&PAD_X)!=0))
    let fx=a.fx
    if mono {fx.correction=0}
    if a.rewinding {fx.ghost=0;surface.valid=false}
@@ -1146,9 +1160,15 @@ priv fn shelfView(mut a:App,mut s:Session,p:Pen,k:u64,e:u32) needs {Win,Wave,std
  label(d,56,649,15,0xaaaac1,"Choose a slot with 1-6, the arrow keys or the D-pad.     Quick saves and auto-resume are separate.")
 }
 
+priv fn focusMark(a:App)->Viewport {
+ if !a.steer {return Viewport{x:-9,y:-9,w:0,h:0}}
+ menuItems(a.menu.kind)[a.menu.at]
+}
 priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32) needs {Win} {
  let d=p.dc
  box(d,0,0,1100,700,0,0x0e0f15)
+ let mark=focusMark(a)
+ if mark.y<79 {box(d,mark.x-3,mark.y-3,mark.w+6,mark.h+6,17,0xffffff)}
  if btn(p,33,24,125,"<   Library",false) || k==27 || (a.paused && !a.settings && (e&PAD_B)!=0) {a.active= -1; return}
  label(d,193,28,21,0xffffff,title(a.recent))
  label(d,557,33,14,0xada5c8,m.system)
@@ -1156,6 +1176,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32) needs {Win} {
  if btn(p,899,24,168,"Fullscreen   F11",false) {a.full=true}
  box(d,31,79,660,596,18,0x262338)
  box(d,733,79,334,549,23,0x1b1c26)
+ if mark.y>=79 {box(d,mark.x-3,mark.y-3,mark.w+6,mark.h+6,17,0xffffff)}
  if k==32 || (e&PAD_R3)!=0 {a.paused= !a.paused}
  if a.paused && a.settings && (e&PAD_B)!=0 {a.settings=false;a.graphics=false}
  if a.graphics {graphicsPanel(mut a,m,p)} else if a.settings {displayPanel(mut a,mut m,p)} else {
@@ -1193,7 +1214,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32) needs {Win} {
   }
  }
  box(d,41,89,640,576,0,0x08090e)
- label(d,752,650,16,0xff7287,if m.fault {"Stopped: invalid instruction"} else if a.rewinding {"Rewinding"} else if a.paused {"Paused"} else if a.fast {"Fast forward   /   Muted"} else {"Playing     /     ${m.width} x ${m.height}"})
+ label(d,752,650,16,0xff7287,if m.fault {"Stopped: invalid instruction"} else if a.rewinding {"Rewinding"} else if a.paused {if a.padded {"Paused     /     A  Choose     B  Back"} else {"Paused"}} else if a.fast {"Fast forward   /   Muted"} else {"Playing     /     ${m.width} x ${m.height}"})
 }
 priv fn limit(v:i32,lo:i32,hi:i32)->i32 {if v<lo {lo} else if v>hi {hi} else {v}}
 
