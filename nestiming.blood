@@ -16,8 +16,9 @@ priv fn screenText(n:Nes)->str {
  r
 }
 // Newer programs report through cartridge RAM: a marker, a status and text.
-priv fn verdict(mut n:Nes,rom:Vec<u8>)->str {
+priv fn verdict(mut n:Nes,rom:Vec<u8>,pal:bool)->str {
  if !loadNes(mut n,rom) {return "refused"}
+ setRegion(mut n,pal)
  let wait:u64=0
  for i in 0..2400 {
   nesFrame(mut n)
@@ -102,7 +103,28 @@ priv fn nesPrograms()->Vec<str> {
   "sprite_overflow_tests/2.Details.nes",
   "sprite_overflow_tests/3.Timing.nes",
   "sprite_overflow_tests/4.Obscure.nes",
-  "sprite_overflow_tests/5.Emulator.nes"
+  "sprite_overflow_tests/5.Emulator.nes",
+  "blargg_apu_2005.07.30/01.len_ctr.nes",
+  "blargg_apu_2005.07.30/02.len_table.nes",
+  "blargg_apu_2005.07.30/03.irq_flag.nes",
+  "blargg_apu_2005.07.30/04.clock_jitter.nes",
+  "blargg_apu_2005.07.30/05.len_timing_mode0.nes",
+  "blargg_apu_2005.07.30/06.len_timing_mode1.nes",
+  "blargg_apu_2005.07.30/07.irq_flag_timing.nes",
+  "blargg_apu_2005.07.30/08.irq_timing.nes",
+  "blargg_apu_2005.07.30/09.reset_timing.nes",
+  "blargg_apu_2005.07.30/10.len_halt_timing.nes",
+  "blargg_apu_2005.07.30/11.len_reload_timing.nes",
+  "pal_apu_tests/01.len_ctr.nes",
+  "pal_apu_tests/02.len_table.nes",
+  "pal_apu_tests/03.irq_flag.nes",
+  "pal_apu_tests/04.clock_jitter.nes",
+  "pal_apu_tests/05.len_timing_mode0.nes",
+  "pal_apu_tests/06.len_timing_mode1.nes",
+  "pal_apu_tests/07.irq_flag_timing.nes",
+  "pal_apu_tests/08.irq_timing.nes",
+  "pal_apu_tests/10.len_halt_timing.nes",
+  "pal_apu_tests/11.len_reload_timing.nes"
  ]
 }
 priv fn nesPart(k:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
@@ -114,7 +136,7 @@ priv fn nesPart(k:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
  for i in 0..names.len() {
   if i%4!=k {continue}
   let n=Nes{}
-  let result=verdict(mut n,std.sys.Fs.read("$root/${names[i]}")?)
+  let result=verdict(mut n,std.sys.Fs.read("$root/${names[i]}")?,names[i].starts_with("pal_"))
   if result!="ok" {good=false}
   log="$log$result  ${names[i]}\n"
  }

@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color and NES. The current release is **0.6.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color and NES. The current release is **0.6.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library and 0.6.0 NES work. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES and 0.6.1 NES additions. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.6.0 work has 76 tests. 75 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.6.1 work has 91 tests. 90 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -48,6 +48,8 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | drive.blood, covers.blood | OAuth, read-only browsing and folder links, library artwork |
 | nes.blood, cpu.blood | NES bus, DMA, controller port, frame loop and 6502 |
 | ppu.blood, apu.blood, pak.blood | NES picture, sound and cartridge boards |
+| mmc5.blood, chips.blood, setup.blood | MMC5 board, extra sound chips, light gun and TV choices per game |
+| nesmore.blood | Tests for the 0.6.1 boards, PAL, gun, second controller and chips |
 | state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
@@ -104,10 +106,21 @@ Session owns both a handheld Machine and an Nes. Its tv flag says which one is i
 - Nes.fixed (Parts) holds the cartridge image, tables, finished pixels and samples. Snapshots swap it out, so anything that must survive a load belongs outside it. ppu.screen stores 9-bit colour numbers, which keeps checkpoints near 150 KB.
 - arrange() in pak.blood works out every bank window from regs. To add a board, extend boardName, arrange and pakRegister. validNes must bound any new field, because snapshot files can be damaged.
 - MMC3 counts lines through ppuBus, which only runs when pak.watch is set. MMC2 and MMC4 use tileLatch.
-- The 61 public programs in nestiming.blood and the nestest trace passed on Linux. No commercial NES game was tested.
+- The 82 public programs in nestiming.blood and the nestest trace passed on Linux. No commercial NES game was tested.
 - nesdemo.blood stores assembled 6502 bytes with a comment per routine. Tile 4 is the ship, 8 the gem and 16 onwards the digits.
 - Tabs are 0 Library, 1 Favorites, 2 Recent, 3 to 5 systems, 6 Drive and 7 Settings. The first four games in every list are the demos.
 - Graphics has no colour setting for a console, so menuItems has a separate kind 3 for it.
+
+### 0.6.1 NES additions
+
+- Bank offsets at or above MARK mean cartridge RAM. In pak.nt they mean tile ROM. traits() derives the per-board flags, and it runs on mounting and on loading a snapshot, so add new flags there.
+- MMC5 keeps its extra RAM at ppu.names 2048 and its fill screen at 3072. mixed routes tile fetches through fiveTile and fiveByte. The line counter hooks in at dot 4.
+- ppu.last is 261 for American and 311 for European machines. It selects the PAL dot ratio, sound tables, frame counter and emphasis bits. tune() in session.blood sets it with the session rate. installNes keeps the player's TV and gun choice.
+- chipLevel runs once per CPU cycle for boards in chipKind. Levels use the same scale as the console mixer. VRC7 is not written.
+- NES Player 2 is a row in systemNames but not a system a game can have. Swapping exchanges both inputs in player().
+- With the gun on, a click in fullscreen fires. aiming() decides this. gameArea() gives the picture rectangle for both drawing and aiming.
+- nes.local.json is separate from the catalog so older versions never see fields they do not know.
+- MMC5 was checked with two public demos and a bank test. The other new boards have only generated tests, because no public programs for them were at hand.
 
 ## Local data and releases
 
@@ -119,6 +132,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Test commercial NES games on the user's PC and fix what turns up. After that, MMC5, a second controller and PAL timing would widen NES support.
+Test commercial NES games on the user's PC and fix what turns up. After that, VRC7 sound or a four-player adapter would widen NES support.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

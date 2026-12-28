@@ -12,35 +12,58 @@ pub fn validNes(n:Nes,s:Nes)->bool {
  let c=s.pak
  let p=s.ppu
  if s.fixed.rom.len()!=0 || s.bad || c.name!=n.pak.name || c.kind!=n.pak.kind || c.code!=n.pak.code || c.codeSize!=n.pak.codeSize ||
- c.art!=n.pak.art || c.artSize!=n.pak.artSize || c.soft!=n.pak.soft || c.watch!=n.pak.watch || c.latched!=n.pak.latched ||
- c.ram.len()!=n.pak.ram.len() || c.tiles.len()!=n.pak.tiles.len() || c.regs.len()!=16 || c.prg.len()!=4 || c.chr.len()!=8 || c.nt.len()!=4 ||
- c.mirror>4 || c.bank>255 || c.count>4 || c.shift>31 || c.counter>65535 || c.latch>255 || c.last>s.ticks || c.fell>p.clock {return false}
- for i in 0..16 {if c.regs[i]>255 {return false}}
+ c.art!=n.pak.art || c.artSize!=n.pak.artSize || c.soft!=n.pak.soft ||
+ c.battery!=n.pak.battery || c.ram.len()!=n.pak.ram.len() || c.tiles.len()!=n.pak.tiles.len() || c.regs.len()!=n.pak.regs.len() || c.prg.len()!=4 || c.chr.len()!=8 || c.nt.len()!=4 ||
+ c.rich>255 || c.scale>400 || c.mirror>4 || c.bank>255 || c.count>4 || c.shift>31 || c.counter>65535 || c.latch>255 || c.last>s.ticks || c.fell>p.clock {return false}
+ for i in 0..c.regs.len() {if c.regs[i]>1023 {return false}}
  if s.ram.len()!=2048 || s.open>255 || s.pad>255 || s.shift>255 || s.page>65535 || s.ticks>1000000000000000 || p.clock>4000000000000000 {return false}
  let r=s.cpu
  if r.a>255 || r.x>255 || r.y>255 || r.s>255 || r.p>255 || r.pc>65535 {return false}
  if p.oam.len()!=256 || p.colors.len()!=32 || p.names.len()!=4096 || p.objects.len()!=256 || p.found.len()!=8 || p.screen.len()!=61440 ||
- p.ctrl>255 || p.mask>255 || p.latch>255 || p.v>32767 || p.t>32767 || p.fine>7 || p.buffer>255 || p.slot>255 || p.line>261 || p.at>340 ||
+ p.ctrl>255 || p.mask>255 || p.latch>255 || p.v>32767 || p.t>32767 || p.fine>7 || p.buffer>255 || p.slot>255 || p.line>311 || (p.last!=261 && p.last!=311) || p.fifth>5 || p.at>340 ||
  p.name>255 || p.attr>3 || p.lo>65535 || p.count>8 {return false}
  for i in 0..8 {if p.found[i]>63 {return false}}
  for i in 0..61440 {if p.screen[i]>511 {return false}}
  for i in 0..32 {if p.colors[i]>63 {return false}}
  let a=s.apu
  let d=a.dmc
- if a.voices.len()!=4 || a.clock>40000 || a.delay>4 || a.taken<0 || a.taken>60 || a.phase>1789773 || a.sum<0 || a.sum>4000000 || a.drift>4000000 || a.drift<0-4000000 ||
- d.rate<54 || d.rate>428 || d.timer>428 || d.level>127 || d.at<0x8000 || d.at>65535 || d.left>4081 || d.size>4081 || d.start<0xc000 || d.start>65535 || d.bits<1 || d.bits>8 || d.shift>255 || d.byte>255 || d.soon>3 {return false}
+ if a.voices.len()!=4 || a.clock>42000 || a.delay>4 || a.taken<0 || a.taken>60 || a.sum>9000000 || a.phase>1789773 || a.sum<0 || a.drift>9000000 || a.drift<0-9000000 ||
+ d.rate<50 || d.rate>428 || d.timer>428 || d.level>127 || d.at<0x8000 || d.at>65535 || d.left>4081 || d.size>4081 || d.start<0xc000 || d.start>65535 || d.bits<1 || d.bits>8 || d.shift>255 || d.byte>255 || d.soon>3 {return false}
  for i in 0..4 {
   let t=a.voices[i]
-  if t.left>255 || t.timer>4096 || t.period>4068 || t.step>31 || (i<2 && t.step>7) || t.duty>3 || t.level>15 || t.decay>15 || t.divider>15 || t.sweep>255 || t.wait>7 || t.count>127 || t.fill>127 || t.bits>32767 {return false}
+  if t.left>255 || t.timer>4096 || t.period>4068 || t.step>31 || (i<2 && t.step>7) || t.duty>3 || t.level>15 || t.decay>15 || t.divider>15 || t.sweep>255 || t.wait>7 || t.count>127 || t.fill>127 || t.fresh>255 || t.was>255 || t.bits>32767 {return false}
+ }
+ // Snapshots from before 0.6.1 have no extra sound chip.
+ let k=s.chip
+ if k.regs.is_empty() {return true}
+ if k.regs.len()!=128 || k.timers.len()!=8 || k.steps.len()!=8 || k.tones.len()!=2 || k.at>255 || k.wait>7457 || k.noise>131071 || k.level<0 || k.level>40000 {return false}
+ for i in 0..128 {if k.regs[i]>255 {return false}}
+ for i in 0..8 {if k.timers[i]>200000 || k.steps[i]>47 {return false}}
+ for i in 0..2 {
+  let t=k.tones[i]
+  if t.left>255 || t.timer>4096 || t.period>2047 || t.step>7 || t.duty>3 || t.level>15 || t.decay>15 || t.divider>15 {return false}
  }
  true
 }
 pub fn installNes(mut n:Nes,move s:Nes) {
  let fixed=std.mem.replace(mut n.fixed,Parts{})
+ // The player owns these choices, not the snapshot.
+ let last=n.ppu.last
+ let gun=n.gun
+ let old=s.chip.regs.is_empty()
  n=move s
+ n.gun=gun
+ n.trigger=0
+ n.aimX=999
+ n.ppu.last=last
+ if old {
+  startChip(mut n.chip)
+  for i in 0..4 {n.apu.voices[i].stay=n.apu.voices[i].hold}
+ }
  n.fixed=move fixed
  n.pak.changed=true
  // Bank windows follow from the registers, so never trust stored ones.
+ traits(mut n.pak)
  arrange(mut n.pak)
  paint(mut n)
 }
@@ -148,7 +171,7 @@ test "NES boards switch program and tile banks" {
  nesWrite(mut n,0x8000,10)
  nesWrite(mut n,0xa000,7)
  assert bankAt(mut n,0xa000)==7 && bankAt(mut n,0xe000)==15
- assert !loadNes(mut n,board(5,8,4))
+ assert !loadNes(mut n,board(6,8,4))
 }
 test "NES battery RAM survives a new session" {
  provide {std.sys.MemFs} {

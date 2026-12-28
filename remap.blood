@@ -11,7 +11,7 @@ priv fn loadProfiles(lines:Vec<str>,swapped:bool)->Vec<Profile> {
   for line in lines {if line.starts_with(head) {known=true}}
   let p=readProfile(lines,system,controls)
   // Versions before 0.5.3 stored one swap choice for the keyboard.
-  if swapped && !known {swapKeys(mut p)}
+  if swapped && !known && system!=secondPlayer() {swapKeys(mut p)}
   all.push(move p)
  }
  all
@@ -45,7 +45,7 @@ priv fn moveLabel(p:Profile)->str {
 }
 // Reads the mapped keys and buttons. A key message covers a tap that began
 // and ended between two frames.
-priv fn gameInput(mut a:App,mine:u64,controls:Vec<Control>,tapped:u64,buttons:u32,frame:u64)->u64 needs {Win} {
+priv fn gameInput(mut a:App,mine:u64,controls:Vec<Control>,tapped:u64,buttons:u32,frame:u64,second:bool)->u64 needs {Win} {
  let steady:u64=0
  let quick:u64=0
  for i in 0..controls.len() {
@@ -53,7 +53,7 @@ priv fn gameInput(mut a:App,mine:u64,controls:Vec<Control>,tapped:u64,buttons:u3
   let on=(b.key!=0 && (down(b.key) || tapped==b.key.to_u64())) || (buttons&b.pad)!=0
   if on {if controls[i].turbo {quick|=controls[i].mask} else {steady|=controls[i].mask}}
  }
- steady|turboInput(mut a.turbo,quick,frame,a.turboHalf)
+ steady|(if second {turboInput(mut a.turbo2,quick,frame,a.turboHalf)} else {turboInput(mut a.turbo,quick,frame,a.turboHalf)})
 }
 
 priv fn openRemap(mut a:App,system:str) {
@@ -156,7 +156,7 @@ priv fn remapPress(mut a:App,row:u64,col:u64,now:u64) {
  }
  a.remap.ask=0
  if col==1 {
-  let target=(a.remap.system+1)%a.profiles.len()
+  let target=copyTarget(a)
   a.profiles[target].binds=a.profiles[a.remap.system].binds.clone()
   a.remap.message="Copied to ${a.profiles[target].system}."
  } else {
@@ -164,7 +164,12 @@ priv fn remapPress(mut a:App,row:u64,col:u64,now:u64) {
   a.remap.message="$system controls are back to the defaults."
  }
 }
-priv fn otherSystem(a:App)->str {a.profiles[(a.remap.system+1)%a.profiles.len()].system.clone()}
+// The second player keeps separate keys, so copying passes over that list.
+priv fn copyTarget(a:App)->u64 {
+ let next=(a.remap.system+1)%a.profiles.len()
+ if a.profiles[next].system==secondPlayer() {(next+1)%a.profiles.len()} else {next}
+}
+priv fn otherSystem(a:App)->str {a.profiles[copyTarget(a)].system.clone()}
 priv fn remapCell(p:Pen,x:i32,y:i32,s:str,on:bool,listening:bool)->bool needs {Win} {
  let hot=hit(p,x,y,300,37)
  box(p.dc,x,y,300,37,12,if listening {0xeb3654} else if on {0xff5372} else if hot {0x4a4a60} else {0x272837})
@@ -188,7 +193,7 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
  for j in 0..a.profiles.len() {
   if btn(q,x+j.to_i32()*182,84,170,a.profiles[j].system,a.remap.system==j) {showSystem(mut a,j)}
  }
- label(d,x+562,94,15,0xaaaac1,"Tab or LB / RB switches system")
+ label(d,x+738,94,15,0xaaaac1,"Tab or LB / RB switches system")
  label(d,x+322,133,14,0x9092a6,"KEYBOARD")
  label(d,x+650,133,14,0x9092a6,"CONTROLLER")
  let controls=controlsFor(a.profiles[a.remap.system].system)
@@ -267,10 +272,10 @@ priv fn typistView(a:App,p:Pen) needs {Win} {
 
 test "old swap choice carries into both systems and back to the old line" {
  let old=loadProfiles("0\ntrue\n\n\n75\n".lines(),true)
- for p in old {assert p.binds[4].key==90 && p.binds[5].key==88 && p.binds[8].key==65 && p.binds[9].key==83}
+ for p in old {if p.system==secondPlayer() {assert p.binds[4].key==79;continue};assert p.binds[4].key==90 && p.binds[5].key==88 && p.binds[8].key==65 && p.binds[9].key==83}
  assert swapLine(old)
  let fresh=loadProfiles([],false)
- assert fresh.len()==3 && !swapLine(fresh) && fresh[1].binds[4].key==88
+ assert fresh.len()==4 && !swapLine(fresh) && fresh[1].binds[4].key==88
  // A saved profile wins over the old swap line.
  let lines:Vec<str> = [profileLine(fresh[0])]
  let mixed=loadProfiles(lines,true)

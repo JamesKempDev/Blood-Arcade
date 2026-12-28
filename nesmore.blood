@@ -1,0 +1,376 @@
+namespace orbit
+
+// Tests for the 0.6.1 boards, television standards, light gun, second
+// controller and extra sound chips.
+priv fn plug(kind:u64,banks:u64,art:u64)->Nes {
+ let n=Nes{}
+ let _=loadNes(mut n,board(kind,banks,art))
+ n
+}
+priv fn poke(mut n:Nes,a:u64,v:u64) {nesWrite(mut n,a,v)}
+priv fn tileAt(n:Nes,a:u64)->u64 {tileByte(n,a)}
+test "Konami boards sort out their register wiring" {
+ // Each board reaches register 1 and 2 of a page through other lines.
+ let kinds:Vec<u64> = [21,22,23,25]
+ let ones:Vec<u64> = [2,2,1,2]
+ let twos:Vec<u64> = [4,1,2,1]
+ for i in 0..4 {
+  let n=plug(kinds[i],8,16)
+  poke(mut n,0x8000,5)
+  poke(mut n,0xa000,6)
+  assert bankAt(mut n,0x8000)==5 && bankAt(mut n,0xa000)==6 && bankAt(mut n,0xe000)==15
+  poke(mut n,0xb000,0xa)
+  poke(mut n,0xb000+ones[i],2)
+  poke(mut n,0xb000+twos[i],4)
+  poke(mut n,0xb000+ones[i]+twos[i],0)
+  let shift:u64=if kinds[i]==22 {1} else {0}
+  assert tileAt(n,0)==0x2a>>shift && tileAt(n,0x400)==4>>shift
+ }
+ let n=plug(23,8,16)
+ poke(mut n,0x8000,5)
+ poke(mut n,0x9002,2)
+ assert bankAt(mut n,0x8000)==14 && bankAt(mut n,0xc000)==5
+}
+test "Konami counters interrupt by cycle and by line" {
+ for kind in [21u64,23,25,24,26] {
+  let n=plug(kind,8,16)
+  let vrc4=vrc2(kind)
+  let step:u64=if kind==21 || kind==25 || kind==26 {2} else {1}
+  let next:u64=if step==2 {if kind==21 {4} else {1}} else {2}
+  if vrc4 {poke(mut n,0xf000,0);poke(mut n,0xf000+step,15);poke(mut n,0xf000+next,6)} else {poke(mut n,0xf000,0xf0);poke(mut n,0xf000+step,6)}
+  let ran:u64=0
+  while !n.pak.irq && ran<100 {let _=nesRead(mut n,0);ran+=1}
+  assert ran>=14 && ran<=17
+  if vrc4 {poke(mut n,0xf000+next+step,0)} else {poke(mut n,0xf000+next,0)}
+  assert !n.pak.irq
+  if vrc4 {poke(mut n,0xf000+next,2)} else {poke(mut n,0xf000+step,2)}
+  ran=0
+  while !n.pak.irq && ran<9000 {let _=nesRead(mut n,0);ran+=1}
+  assert ran>1800 && ran<1850
+ }
+}
+test "MMC3 relatives choose outer banks, tile RAM and name tables" {
+ let n=plug(37,16,32)
+ assert bankAt(mut n,0xe000)==7
+ poke(mut n,0x6000,3)
+ assert bankAt(mut n,0xe000)==15
+ poke(mut n,0x6000,4)
+ assert bankAt(mut n,0xe000)==31 && tileAt(n,0)==128
+ n=plug(47,16,32)
+ poke(mut n,0x6000,1)
+ assert bankAt(mut n,0xe000)==31 && tileAt(n,0x400)==129
+ n=plug(118,8,16)
+ poke(mut n,0x8000,0)
+ poke(mut n,0x8001,128)
+ assert n.pak.nt[0]==1024 && n.pak.nt[1]==1024 && n.pak.nt[2]==0
+ n=plug(119,8,8)
+ poke(mut n,0x8000,2)
+ poke(mut n,0x8001,67)
+ assert n.pak.chr[4]==MARK+3072
+ n.ppu.v=0x1005
+ ppuWrite(mut n,7,99)
+ assert tileAt(n,0x1005)==99 && n.pak.tiles[3077]==99 && tileAt(n,0)==0
+ n=plug(64,8,16)
+ poke(mut n,0x8000,0x2f)
+ poke(mut n,0x8001,9)
+ assert bankAt(mut n,0xc000)==9
+ poke(mut n,0x8000,0x28)
+ poke(mut n,0x8001,7)
+ assert tileAt(n,0x400)==7
+}
+test "smaller boards switch their banks" {
+ let n=plug(68,8,32)
+ poke(mut n,0x8000,3)
+ poke(mut n,0xf000,2)
+ poke(mut n,0xc000,5)
+ poke(mut n,0xd000,6)
+ assert bankAt(mut n,0x8000)==4 && bankAt(mut n,0xc000)==14 && tileAt(n,0x400)==7
+ poke(mut n,0xe000,0x10)
+ assert nameByte(n,0x2000)==133 && nameByte(n,0x2400)==134
+ n=plug(79,4,8)
+ poke(mut n,0x4100,0xb)
+ assert bankAt(mut n,0x8000)==4 && tileAt(n,0)==24
+ n=plug(87,2,4)
+ poke(mut n,0x6000,1)
+ assert tileAt(n,0)==16
+ n=plug(94,8,0)
+ poke(mut n,0x8000,0xc)
+ assert bankAt(mut n,0x8000)==6 && bankAt(mut n,0xc000)==14
+ n=plug(180,8,0)
+ poke(mut n,0x8000,3)
+ assert bankAt(mut n,0x8000)==0 && bankAt(mut n,0xc000)==6
+ n=plug(232,16,0)
+ poke(mut n,0x8000,0x10)
+ poke(mut n,0xc000,1)
+ assert bankAt(mut n,0x8000)==18 && bankAt(mut n,0xc000)==22
+ n=plug(24,8,16)
+ poke(mut n,0x8000,2)
+ poke(mut n,0xc000,7)
+ poke(mut n,0xe003,40)
+ assert bankAt(mut n,0x8000)==4 && bankAt(mut n,0xc000)==7 && tileAt(n,0x1c00)==40
+ n=plug(26,8,16)
+ poke(mut n,0xd001,41)
+ assert tileAt(n,0x800)==41
+}
+test "Namco 163 maps name tables, counts cycles and holds sound memory" {
+ let n=plug(19,8,16)
+ poke(mut n,0xe000,3)
+ poke(mut n,0x8800,9)
+ poke(mut n,0xc000,0xe1)
+ poke(mut n,0xc800,17)
+ assert bankAt(mut n,0x8000)==3 && tileAt(n,0x400)==9 && n.pak.nt[0]==1024 && nameByte(n,0x2400)==17
+ // Tile ROM behind a name table cannot be written.
+ n.ppu.v=0x2400
+ ppuWrite(mut n,7,55)
+ assert nameByte(n,0x2400)==17
+ poke(mut n,0xf800,0x80)
+ poke(mut n,0x4800,12)
+ poke(mut n,0x4800,34)
+ poke(mut n,0xf800,0x80)
+ assert busGet(mut n,0x4800)==12 && busGet(mut n,0x4800)==34
+ poke(mut n,0x5000,0xf0)
+ poke(mut n,0x5800,0xff)
+ let ran:u64=0
+ while !n.pak.irq && ran<100 {let _=nesRead(mut n,0);ran+=1}
+ assert ran>=13 && ran<=16
+}
+test "MMC5 banks, multiplies, fills and shows its extra memory" {
+ let n=plug(5,8,16)
+ assert bankAt(mut n,0xe000)==15 && n.pak.regs.len()==64 && n.pak.ram.len()==65536
+ poke(mut n,0x5114,0x83)
+ poke(mut n,0x5115,2)
+ assert bankAt(mut n,0x8000)==3
+ // RAM in a program window needs both unlock values.
+ poke(mut n,0xa010,77)
+ assert busGet(mut n,0xa010)==0
+ poke(mut n,0x5102,2)
+ poke(mut n,0x5103,1)
+ poke(mut n,0xa010,77)
+ assert busGet(mut n,0xa010)==77 && busPeek(n,0xa010)==77
+ poke(mut n,0x5100,0)
+ poke(mut n,0x5117,0x84)
+ assert bankAt(mut n,0x8000)==4 && bankAt(mut n,0xe000)==7
+ poke(mut n,0x5205,200)
+ poke(mut n,0x5206,150)
+ assert busGet(mut n,0x5205)==30000&255 && busGet(mut n,0x5206)==30000>>8
+ poke(mut n,0x5101,3)
+ poke(mut n,0x5120,33)
+ poke(mut n,0x5128,44)
+ assert tileAt(n,0)==33 && fiveByte(n,0)==33 && ppuGet(n,0)==33
+ n.ppu.ctrl|=32
+ assert tileAt(n,0)==33 && fiveByte(n,0)==44 && fiveByte(n,0x1000)==44 && ppuGet(n,0)==44
+ poke(mut n,0x5120,33)
+ assert ppuGet(n,0)==33
+ poke(mut n,0x5105,0xe4)
+ poke(mut n,0x5106,91)
+ poke(mut n,0x5107,2)
+ assert nameByte(n,0x2c00)==91 && nameByte(n,0x2fc0)==0xaa
+ poke(mut n,0x5104,2)
+ poke(mut n,0x5c05,66)
+ assert busGet(mut n,0x5c05)==66 && nameByte(n,0x2805)==66
+ poke(mut n,0x5104,3)
+ poke(mut n,0x5c05,1)
+ assert busGet(mut n,0x5c05)==66
+ // Each tile takes its own bank and colours in extended mode.
+ poke(mut n,0x5104,1)
+ n.ppu.names[2048]=0x82
+ n.ppu.v=0
+ n.ppu.name=0
+ fiveTile(mut n,0,3)
+ assert n.ppu.attr==2 && fiveByte(n,0)==8
+}
+test "MMC5 interrupts on its line and splits the screen" {
+ let n=plug(5,8,16)
+ poke(mut n,0x5203,100)
+ poke(mut n,0x5204,0x80)
+ n.ppu.mask=8
+ n.ppu.line=90
+ n.ppu.at=0
+ let ran:u64=0
+ while !n.pak.irq && ran<9000 {let _=nesRead(mut n,0);ran+=1}
+ assert n.pak.irq && n.ppu.line==100 && n.ppu.at<16
+ assert busGet(mut n,0x5204)==0xc0 && !n.pak.irq && busGet(mut n,0x5204)==0x40
+ poke(mut n,0x5200,0x84)
+ poke(mut n,0x5201,8)
+ poke(mut n,0x5202,3)
+ n.ppu.names[2048+32+2]=0x41
+ fiveTile(mut n,0,3)
+ assert n.pak.split && n.ppu.name==0x41
+ fiveTile(mut n,0,19)
+ assert !n.pak.split
+}
+test "MMC5 snapshots restore the board and refuse foreign ones" {
+ let n=plug(5,8,16)
+ poke(mut n,0x5114,0x83)
+ poke(mut n,0x5000,0x9f)
+ for i in 0..3 {nesFrame(mut n)}
+ let point=nesPoint(mut n)
+ let text=std.json.encode(point)
+ let .Ok(back)=(try std.json.decode<Nes>(text)) else {assert false;return}
+ assert validNes(n,back)
+ let bad=back.clone()
+ bad.chip.regs[3]=300
+ assert !validNes(n,bad)
+ bad=back.clone()
+ bad.pak.regs[20]=5000
+ assert !validNes(n,bad)
+ bad=back.clone()
+ bad.ppu.last=290
+ assert !validNes(n,bad)
+ poke(mut n,0x5114,0x81)
+ installNes(mut n,back.clone())
+ assert bankAt(mut n,0x8000)==3 && n.chip.tones[0].level==15
+ let other=plug(4,8,16)
+ assert !validNes(other,back)
+ // A snapshot from 0.6.0 has no chip and still loads.
+ let old=nesPoint(mut other)
+ old.chip=Chip{}
+ assert validNes(other,old)
+ installNes(mut other,move old)
+ assert other.chip.regs.len()==128
+}
+test "European machines run 312 lines and 50 frames" {
+ let s=Session{}
+ assert boot(mut s,nesDemo())
+ assert s.rate/s.period==60
+ advance(mut s,0,0,1)
+ let from=s.nes.ticks
+ for i in 0..10 {advance(mut s,0,0,1)}
+ let quick=s.nes.ticks-from
+ tune(mut s,Wanted{pal:true})
+ assert s.nes.ppu.last==311 && s.rate/s.period==50
+ advance(mut s,0,0,1)
+ from=s.nes.ticks
+ for i in 0..10 {advance(mut s,0,0,1)}
+ let slow=s.nes.ticks-from
+ assert quick>297700 && quick<297900 && slow>332400 && slow<332560
+ // Loading a state keeps the chosen standard.
+ let point=nesPoint(mut s.nes)
+ tune(mut s,Wanted{})
+ installNes(mut s.nes,move point)
+ assert s.nes.ppu.last==261 && !s.nes.gun
+}
+test "European games and light gun games are recognised" {
+ let rom=board(0,1,1)
+ for name in ["Elite (Europe).nes","Asterix (E) [!].nes","Game (PAL).zip","Aussie Rules Footy (Australia).nes"] {assert europeanRom(rom,name)}
+ for name in ["Zelda (USA).nes","Mega (World).nes","Some (USA, Europe).nes","Plain.nes"] {assert !europeanRom(rom,name)}
+ assert gunRom(rom,"Duck Hunt (World).nes") && gunRom(rom,"HOGANS_ALLEY.nes") && !gunRom(rom,"Tetris.nes")
+ rom[9]=1
+ assert europeanRom(rom,"Plain.nes") && !europeanRom(rom,"Plain (USA).nes")
+ rom[7]=8
+ rom[9]=0
+ rom[12]=1
+ rom[15]=8
+ assert europeanRom(rom,"Plain (USA).nes") && gunRom(rom,"Plain.nes")
+}
+test "the light gun sees bright spots just after they are drawn" {
+ let n=Nes{}
+ assert loadNes(mut n,nesDemo())
+ n.gun=true
+ n.aimX=100
+ n.aimY=50
+ for i in 0..61440 {n.ppu.screen[i]=if i/256>=45 && i/256<56 {0x30} else {0x0f}}
+ n.ppu.line=49
+ assert !gunLight(n)
+ n.ppu.line=50
+ n.ppu.at=200
+ assert gunLight(n)
+ n.ppu.line=68
+ assert gunLight(n)
+ n.ppu.line=80
+ assert !gunLight(n)
+ n.ppu.line=60
+ n.aimX=999
+ assert !gunLight(n)
+ n.aimX=100
+ n.aimY=40
+ assert !gunLight(n)
+ n.trigger=6
+ n.pad2=0
+ assert (busGet(mut n,0x4017)&0x18)==0x18
+ n.trigger=0
+ n.aimY=50
+ n.ppu.line=55
+ assert (busGet(mut n,0x4017)&0x18)==0
+}
+test "both controllers report their own buttons" {
+ let n=Nes{}
+ assert loadNes(mut n,nesDemo())
+ n.pad=16
+ n.pad2=128
+ poke(mut n,0x4016,1)
+ poke(mut n,0x4016,0)
+ let one:u64=0
+ let two:u64=0
+ for i in 0..8 {one|=(busGet(mut n,0x4016)&1)<<i;two|=(busGet(mut n,0x4017)&1)<<i}
+ assert one==1 && two==8 && (busGet(mut n,0x4017)&1)==1
+}
+// The number of times a level crosses its middle over a stretch of cycles.
+priv fn swings(mut c:Chip,kind:u64,cycles:u64)->u64 {
+ let count:u64=0
+ let high=false
+ let top:i64=0
+ for i in 0..cycles {let v=chipLevel(mut c,kind);if v>top {top=v}}
+ for i in 0..cycles {
+  let on=chipLevel(mut c,kind)*2>top
+  if on && !high {count+=1}
+  high=on
+ }
+ count
+}
+test "extra sound chips play the pitch their registers ask for" {
+ // VRC6 pulse and saw at 1789773/(16*254) and /(14*290), about 440 Hz.
+ let n=plug(24,8,16)
+ poke(mut n,0x9000,0x7f)
+ poke(mut n,0x9001,253)
+ poke(mut n,0x9002,0x80)
+ let a=swings(mut n.chip,24,1789773)
+ assert a>=439 && a<=442
+ poke(mut n,0x9002,0)
+ poke(mut n,0xb000,30)
+ poke(mut n,0xb001,33)
+ poke(mut n,0xb002,0x81)
+ a=swings(mut n.chip,24,1789773)
+ assert a>=439 && a<=442
+ // Sunsoft 5B tone at 1789773/(32*127).
+ n=plug(69,8,16)
+ for pair in [[0u64,127],[7,0x3e],[8,15]] {poke(mut n,0xc000,pair[0]);poke(mut n,0xe000,pair[1])}
+ a=swings(mut n.chip,69,1789773)
+ assert a>=439 && a<=442
+ // MMC5 pulse at 1789773/(16*254).
+ n=plug(5,8,16)
+ poke(mut n,0x5015,1)
+ poke(mut n,0x5000,0xbf)
+ poke(mut n,0x5002,253)
+ poke(mut n,0x5003,0)
+ a=swings(mut n.chip,5,1789773)
+ assert a>=439 && a<=442
+ // One Namco channel with a 32 step square wave.
+ n=plug(19,8,16)
+ poke(mut n,0xf800,0x80)
+ for i in 0..16 {poke(mut n,0x4800,if i<8 {0xff} else {0})}
+ for pair in [[0x78u64,0],[0x7a,0x1e],[0x7c,0xe0],[0x7e,0],[0x7f,15]] {poke(mut n,0xf800,pair[0]);poke(mut n,0x4800,pair[1])}
+ a=swings(mut n.chip,19,1789773)
+ assert a>=434 && a<=446
+}
+test "the 5B envelope follows every shape" {
+ let shapes:Vec<u64> = [0,4,8,10,11,12,13,14]
+ let ends:Vec<str> = ["down,0,0","up,0,0","down,down,down","down,up,down","down,15,15","up,up,up","up,15,15","up,down,up"]
+ for i in 0..8 {
+  let c=Chip{}
+  startChip(mut c)
+  c.regs[7]=0x3f
+  c.regs[8]=16
+  c.regs[11]=1
+  c.regs[13]=shapes[i]
+  let want=ends[i].split(",")
+  for lap in 0..3 {
+   // Settle on the first step of this lap, then read the middle of it.
+   let first:i64=0
+   let final:i64=0
+   for k in 0..512 {let v=chipLevel(mut c,69);if k==60 {first=v};if k==470 {final=v}}
+   let shape=if first<final {"up"} else if first>final {"down"} else if final==0 {"0"} else {"15"}
+   assert shape==want[lap]
+  }
+ }
+}

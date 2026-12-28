@@ -1,4 +1,4 @@
-# Blood Arcade 0.6.0 for Windows x64
+# Blood Arcade 0.6.1 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -21,7 +21,7 @@ These choices follow the cartridge contents, like saves, and live in library.loc
 
 ## Controls
 
-Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Game Boy, Game Boy Color and NES keep separate mappings for the keyboard and controller, stored in orbit.ini.
+Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Game Boy, Game Boy Color and NES keep separate mappings for the keyboard and controller, stored in orbit.ini. NES Player 2 has its own list too.
 
 - Pick a cell and press Enter or A, then press the new key or button. Esc cancels, and listening stops after 8 seconds.
 - A key or button already used by another game button trades places with it. Delete or X clears a cell.
@@ -45,6 +45,16 @@ The keys on this screen are fixed, and Esc, F6 and the other player shortcuts ca
 LB, RB, Y and right stick click are reserved during a game. The rest can be mapped. Setting up or disconnecting Google Drive still needs a mouse or keyboard.
 
 **While paused**, the controller works the player's own menus. Click the right stick to pause, move the white outline with the D-pad or left stick and press A to choose. This covers Graphics, Display, Controls, save and load, volume, save slots, fullscreen and End session. B goes back one step: out of fullscreen, then out of a panel, then to the library. In Graphics, hold X to compare with the original frame. Press the right stick again to resume from anywhere.
+
+## NES setup
+
+Press **F7** or click **Setup** while an NES game is open.
+
+- **Second player:** a second XInput controller plays as player 2. On the keyboard, player 2 uses I, J, K and L to move, O and U for A and B, P for Start and Y for Select. Change any of these under NES Player 2 in Controls. **Your controls** swaps the two players, which helps when a game wants one person on the second controller.
+- **Light gun:** aim with the mouse. Left click fires. Right click fires away from the screen, which some games use to reload. While the gun is on, clicking the picture in fullscreen fires instead of leaving, so use Esc or F11 to return. Auto turns the gun on for games known to use one, going by the cartridge header or file name.
+- **TV standard:** European games ran at 50 Hz and slower music speed. Auto goes by the cartridge header, then by names such as (Europe) or (E). Choose 50 Hz or 60 Hz if it guesses wrong.
+
+The gun and TV choices are kept for each game in nes.local.json beside the executable. Loading a save does not change them.
 
 ## Google Drive
 
@@ -105,7 +115,17 @@ For cartridges with a battery, use the game's own save command. Blood Arcade wri
 
 ### NES
 
-Reads iNES and NES 2.0 files. Supported boards are NROM, MMC1, UxROM, CNROM, MMC3, AxROM, MMC2, MMC4, Color Dreams, BNROM, GxROM, FME-7, Camerica and DxROM, which are mappers 0, 1, 2, 3, 4, 7, 9, 10, 11, 34, 66, 69, 71 and 206. The library shows the board of each game and marks the ones it cannot run. MMC5 games such as Castlevania III, the Famicom Disk System, extra sound chips, a second controller, the Zapper and PAL timing are not supported. European games run at the American speed. The picture is the full 256 by 240 frame, so some games show clutter at the edges that a television would have hidden. Choose 4:3 scaling for the shape of a television picture.
+Reads iNES and NES 2.0 files. Supported boards:
+
+| Family | Mappers |
+| --- | --- |
+| Nintendo: NROM, MMC1, UxROM, CNROM, MMC3, MMC5, AxROM, MMC2, MMC4, BNROM, GxROM, TxSROM, TQROM, two multicarts | 0, 1, 2, 3, 4, 5, 7, 9, 10, 34, 37, 47, 66, 94, 118, 119, 180 |
+| Konami: VRC2, VRC4, VRC6 | 21, 22, 23, 24, 25, 26 |
+| Namco: Namco 163, DxROM | 19, 206 |
+| Sunsoft: Sunsoft-4, FME-7 | 68, 69 |
+| Others: Color Dreams, RAMBO-1, Camerica, NINA-003, Jaleco CNROM, Camerica Quattro | 11, 64, 71, 79, 87, 232 |
+
+The extra sound channels of MMC5, VRC6, Namco 163 and Sunsoft 5B are included. Their loudness against the console's own sound is approximate. The library shows the board of each game and marks the ones it cannot run. Not supported: the Famicom Disk System, which needs Nintendo's own firmware, the VRC7 sound chip, adapters for four players and the rarer boards missing from the table. The picture is the full 256 by 240 frame, so some games show clutter at the edges that a television would have hidden. Choose 4:3 scaling for the shape of a television picture.
 
 ### Game Boy and Game Boy Color
 
@@ -124,7 +144,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - display.blood handles frame layout, player preferences and the performance meter. Each session supplies its source dimensions and native frame rate as rate divided by period.
 - timeline.blood owns a bounded generic rewind buffer. slots.blood defines the generic save container, preview model and slot controls. Future cores provide checkpoint capture, validation, restoration and a frame with its own dimensions.
 - gameboy.blood, color.blood and video.blood implement the interpreter and display.
-- nes.blood holds the NES bus, DMA and frame loop. cpu.blood, ppu.blood, apu.blood and pak.blood hold its processor, picture, sound and cartridge boards. state.blood handles its snapshots and battery files. nesdemo.blood is the Nova Drop cartridge.
+- nes.blood holds the NES bus, DMA and frame loop. cpu.blood, ppu.blood, apu.blood and pak.blood hold its processor, picture, sound and cartridge boards. mmc5.blood holds the MMC5 board and chips.blood the extra sound chips. state.blood handles snapshots and battery files. setup.blood keeps the light gun and TV choices. nesdemo.blood is the Nova Drop cartridge.
 - cartridge.blood and save.blood handle banking, RTC, battery files and states.
 - audio.blood generates samples and stream.blood submits them to Windows.
 - zip.blood decodes archives. demo.blood and verification.blood provide cartridge fixtures and tests.
@@ -135,4 +155,4 @@ The core advances the divider, timer and sprite DMA on CPU machine cycles. Displ
 
 For optional hardware checks, extract the [Mooneye test suite](https://gekkio.fi/files/mooneye-test-suite/mts-20260714-0944-31510e1/) ZIP into work/timing/mts so that mts-20260714-0944-31510e1/acceptance is underneath it. Run blood test "mooneye timing" --release. With the directory present the runner requires all 113 selected cases to report success, and writes work/timing/results.txt with model 0 for DMG and 1 for CGB. Without the directory the optional test does nothing. The ROMs are not bundled.
 
-For optional NES checks, extract the [nes-test-roms](https://github.com/christopherpow/nes-test-roms) repository into work/nes so that work/nes/nes-test-roms-master/other/nestest.nes exists, then run blood test "nes hardware checks" and blood test "nes processor trace" with --release. The runner in nestiming.blood requires all 61 listed programs to report success and writes work/nes/results0.txt to results3.txt. The trace compares every register and the cycle count with the nestest log. Three programs in that collection are left out: MMC3_alt describes a different chip revision, ppu_open_bus expects bus decay, which is not emulated, and nestest itself needs a menu choice. Without the directory the checks do nothing. The programs are not bundled.
+For optional NES checks, extract the [nes-test-roms](https://github.com/christopherpow/nes-test-roms) repository into work/nes so that work/nes/nes-test-roms-master/other/nestest.nes exists, then run blood test "nes hardware checks" and blood test "nes processor trace" with --release. The runner in nestiming.blood requires all 82 listed programs to report success and writes work/nes/results0.txt to results3.txt. The trace compares every register and the cycle count with the nestest log. Three programs in that collection are left out: MMC3_alt describes a different chip revision, ppu_open_bus expects bus decay, which is not emulated, and nestest itself needs a menu choice. Without the directory the checks do nothing. The programs are not bundled.
