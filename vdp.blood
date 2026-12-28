@@ -1,0 +1,270 @@
+namespace orbit
+
+// Master System and Game Gear picture unit. A scanline is drawn when it
+// starts, so a register written during one line shows from the next.
+@derive(std.Json)
+pub struct Vdp {
+ ram:Vec<u8> = [], colors:Vec<u16> = [], regs:Vec<u64> = [], screen:Vec<u16> = [],
+ a:u64=0, code:u64=0, buffer:u64=0, low:u64=0, second:bool=false, hold:u64=0,
+ status:u64=0, lineIrq:bool=false, count:u64=255, line:u64=0, lines:u64=262, at:u64=0, scroll:u64=0,
+ latched:u64=0, phase:u64=0, frame:bool=false, hit:u64=999, tall:u64=192, small:bool=false
+}
+const LINE:u64=228
+pub fn startVdp(mut v:Vdp,small:bool) {
+ // These are the values the console's own start-up program leaves behind.
+ v=Vdp{ram:Vec.filled<u8>(16384,0),colors:Vec.filled<u16>(32,0),regs:[0x36,0x80,0xff,0xff,0xff,0xff,0xfb,0,0,0,0xff,0,0,0,0,0],
+ screen:Vec.filled<u16>(61440,0),small:small}
+}
+pub fn vdpIrq(v:Vdp)->bool {(v.frame && (v.regs[1]&32)!=0) || (v.lineIrq && (v.regs[0]&16)!=0)}
+priv fn vdpHeight(v:Vdp)->u64 {
+ if (v.regs[0]&6)!=6 {return 192}
+ let m=v.regs[1]&24
+ if m==16 {224} else if m==8 {240} else {192}
+}
+// The line counter skips back near the end so a frame fits in eight bits.
+pub fn lineNumber(v:Vdp)->u64 {
+ let y=v.line
+ if v.lines==262 {
+  let last:u64=if v.tall==192 {0xda} else if v.tall==224 {0xea} else {255}
+  return if y<=last {y} else {(y+250)&255}
+ }
+ let last:u64=if v.tall==192 {0xf2} else if v.tall==224 {0x102} else {0x10a}
+ if y<=last {y&255} else {(y+199)&255}
+}
+// Two pixels per step, with a jump during the horizontal blank.
+pub fn dotNumber(v:Vdp)->u64 {
+ let i=(3*((v.at+212)%LINE)+2)/4
+ if i<148 {i} else {i+85}
+}
+pub fn vdpControl(mut v:Vdp,x:u64) {
+ if !v.second {
+  v.second=true
+  v.low=x
+  v.a=(v.a&0x3f00)|x
+  return
+ }
+ v.second=false
+ v.code=x>>6
+ v.a=((x&63)<<8)|v.low
+ if v.code==0 {
+  v.buffer=v.ram[v.a].to_u64()
+  v.a=(v.a+1)&16383
+ } else if v.code==2 && (x&15)<11 {v.regs[x&15]=v.low}
+}
+pub fn vdpStatus(mut v:Vdp)->u64 {
+ let x=v.status|31
+ v.status=0
+ v.frame=false
+ v.lineIrq=false
+ v.second=false
+ x
+}
+pub fn vdpRead(mut v:Vdp)->u64 {
+ let x=v.buffer
+ v.second=false
+ v.buffer=v.ram[v.a].to_u64()
+ v.a=(v.a+1)&16383
+ x
+}
+pub fn vdpWrite(mut v:Vdp,x:u64) {
+ v.second=false
+ v.buffer=x
+ if v.code!=3 {v.ram[v.a]=x.to_u8()}
+ else if !v.small {v.colors[v.a&31]=(x&63).to_u16()}
+ else if (v.a&1)==0 {v.hold=x}
+ else {v.colors[(v.a>>1)&31]=(v.hold|((x&15)<<8)).to_u16()}
+ v.a=(v.a+1)&16383
+}
+// Moves the beam. Returns true when the visible part of the frame ends. The
+// frame interrupt comes as the line number changes, the line interrupt a cycle
+// later and the frame flag two cycles after that.
+pub fn vdpRun(mut v:Vdp,cycles:u64)->bool {
+ v.at+=cycles
+ if v.at>=v.hit {v.status|=32;v.hit=999}
+ if v.phase==0 {
+  if v.at<LINE {return false}
+  v.at-=LINE
+  v.phase=1
+  vdpLine(mut v)
+  if v.line==v.tall+1 {v.frame=true}
+ }
+ if v.phase==1 {
+  if v.at<1 {return false}
+  v.phase=2
+  // Lines 0 to the one after the picture count down as they begin.
+  if v.line<=v.tall {
+   if v.count==0 {v.count=v.regs[10];v.lineIrq=true} else {v.count-=1}
+  } else {v.count=v.regs[10]}
+ }
+ if v.at<3 {return false}
+ v.phase=0
+ if v.line!=v.tall+1 {return false}
+ v.status|=128
+ true
+}
+priv fn vdpLine(mut v:Vdp) {
+ v.line+=1
+ if v.line>=v.lines {v.line=0;v.scroll=v.regs[9];v.tall=vdpHeight(v)}
+ if v.line<v.tall {drawLine(mut v)}
+ else if (v.regs[1]&64)!=0 && (v.regs[0]&4)!=0 {
+  // Sprites in the border still collide.
+  let line=Vec.filled<u64>(256,0)
+  let y=v.line
+  drawSprites(mut v,mut line,y)
+ }
+}
+priv fn drawLine(mut v:Vdp) {
+ let y=v.line
+ let row=y*256
+ let border=v.colors[16+(v.regs[7]&15)]
+ if (v.regs[1]&64)==0 {
+  for x in 0..256 {v.screen[row+x]=border}
+  if (v.regs[0]&4)!=0 {let _=findSprites(mut v,y)}
+  return
+ }
+ if (v.regs[0]&4)==0 {drawOld(mut v);return}
+ // Colour numbers for the line. Bit 6 marks a tile drawn over sprites.
+ let line=Vec.filled<u64>(256,0)
+ let slide=if (v.regs[0]&64)!=0 && y<16 {0} else {v.regs[8]}
+ let big=v.tall!=192
+ let base=if big {((v.regs[2]&12)<<10)|0x700} else {(v.regs[2]&14)<<10}
+ let wrap:u64=if big {256} else {224}
+ let fine=slide&7
+ for column in 0..33 {
+  // The right eight columns can stay still while the rest scroll.
+  let down=if (v.regs[0]&128)!=0 && column>=24 {y} else {(y+v.scroll)%wrap}
+  let cell=(column+32-(slide>>3)+31)&31
+  let at=(base+(down>>3)*64+cell*2)&16383
+  let entry=v.ram[at].to_u64()|(v.ram[at+1].to_u64()<<8)
+  let r=if (entry&0x400)!=0 {7-(down&7)} else {down&7}
+  let from=(entry&511)*32+r*4
+  let p0=v.ram[from].to_u64()
+  let p1=v.ram[from+1].to_u64()
+  let p2=v.ram[from+2].to_u64()
+  let p3=v.ram[from+3].to_u64()
+  let bank=((entry>>7)&16)|((entry>>6)&64)
+  for i in 0..8 {
+   let x=column*8+fine+i
+   if x<8 || x>=264 {continue}
+   let s=if (entry&0x200)!=0 {i} else {7-i}
+   line[x-8]=((p0>>s)&1)|(((p1>>s)&1)<<1)|(((p2>>s)&1)<<2)|(((p3>>s)&1)<<3)|bank
+  }
+ }
+ drawSprites(mut v,mut line,y)
+ if (v.regs[0]&32)!=0 {for x in 0..8 {line[x]=16+(v.regs[7]&15)}}
+ for x in 0..256 {v.screen[row+x]=v.colors[line[x]&31]}
+}
+priv fn findSprites(mut v:Vdp,y:u64)->Vec<u64> {
+ let table=(v.regs[5]&126)<<7
+ let zoom:u64=if (v.regs[1]&1)!=0 {1} else {0}
+ let tiles:u64=if (v.regs[1]&2)!=0 {2} else {1}
+ let tall=(tiles*8)<<zoom
+ let found=Vec.new<u64>()
+ for i in 0..64 {
+  let top=v.ram[table+i].to_u64()
+  if top==208 && v.tall==192 {break}
+  if ((y+511-top)&255)>=tall {continue}
+  if found.len()==8 {if y<v.tall {v.status|=64};break}
+  found.push(i)
+ }
+ found
+}
+priv fn drawSprites(mut v:Vdp,mut line:Vec<u64>,y:u64) {
+ let found=findSprites(mut v,y)
+ let table=(v.regs[5]&126)<<7
+ let zoom:u64=if (v.regs[1]&1)!=0 {1} else {0}
+ let tiles:u64=if (v.regs[1]&2)!=0 {2} else {1}
+ if found.is_empty() {return}
+ let used=Vec.filled<bool>(256,false)
+ let shift:u64=if (v.regs[0]&8)!=0 {8} else {0}
+ for i in found {
+  let r=((y+511-v.ram[table+i].to_u64())&255)>>zoom
+  let left=v.ram[table+128+i*2].to_u64()
+  let tile=v.ram[table+129+i*2].to_u64()
+  if tiles==2 {tile&=254}
+  let from=((v.regs[6]&4)<<11)+tile*32+r*4
+  let p0=v.ram[from].to_u64()
+  let p1=v.ram[from+1].to_u64()
+  let p2=v.ram[from+2].to_u64()
+  let p3=v.ram[from+3].to_u64()
+  if (p0|p1|p2|p3)==0 {continue}
+  for k in 0..8<<zoom {
+   let s=7-(k>>zoom)
+   let c=((p0>>s)&1)|(((p1>>s)&1)<<1)|(((p2>>s)&1)<<2)|(((p3>>s)&1)<<3)
+   let x=left+k
+   if c==0 || x<shift || x-shift>255 {continue}
+   x-=shift
+   if used[x] {let at=(x+36)*2/3;if at<v.hit {v.hit=at};continue}
+   used[x]=true
+   if (line[x]&64)!=0 && (line[x]&15)!=0 {continue}
+   line[x]=16+c
+  }
+ }
+}
+// The older TMS9918 modes, which a few early games use.
+priv fn oldColor(i:u64,back:u64)->u16 {
+ let table:Vec<u16> = [0,0,8,12,16,48,1,60,2,3,5,15,4,51,21,63]
+ table[if i==0 {back} else {i}]
+}
+priv fn drawOld(mut v:Vdp) {
+ let y=v.line
+ let row=y*256
+ let back=v.regs[7]&15
+ let names=(v.regs[2]&15)<<10
+ let second=(v.regs[0]&2)!=0
+ let line=Vec.filled<u64>(256,back)
+ if (v.regs[1]&24)==0 {
+  for column in 0..32 {
+   let name=v.ram[names+(y>>3)*32+column].to_u64()
+   let bits:u64=0
+   let color:u64=0
+   if second {
+    let i=(((y>>6)<<8)|name)*8+(y&7)
+    bits=v.ram[((v.regs[4]&4)<<11)|(i&(((v.regs[4]&3)<<11)|0x7ff))].to_u64()
+    color=v.ram[((v.regs[3]&128)<<6)|(i&(((v.regs[3]&127)<<6)|63))].to_u64()
+   } else {
+    bits=v.ram[((v.regs[4]&7)<<11)+name*8+(y&7)].to_u64()
+    color=v.ram[((v.regs[3]&255)<<6)+(name>>3)].to_u64()
+   }
+   for i in 0..8 {line[column*8+i]=if ((bits>>(7-i))&1)==1 {color>>4} else {color&15}}
+  }
+ }
+ let table=(v.regs[5]&127)<<7
+ let zoom:u64=if (v.regs[1]&1)!=0 {1} else {0}
+ let size:u64=if (v.regs[1]&2)!=0 {16} else {8}
+ let used=Vec.filled<bool>(256,false)
+ let shown:u64=0
+ for i in 0..32 {
+  let at=table+i*4
+  let top=v.ram[at].to_u64()
+  if top==208 {break}
+  let r=(y+511-top)&255
+  if r>=size<<zoom {continue}
+  if shown==4 {v.status|=64;break}
+  shown+=1
+  r>>=zoom
+  let tile=v.ram[at+2].to_u64()
+  if size==16 {tile&=252}
+  let from=((v.regs[6]&7)<<11)+tile*8+r
+  let bits=(v.ram[from].to_u64()<<8)|if size==16 {v.ram[(from+16)&16383].to_u64()} else {0}
+  let color=v.ram[at+3].to_u64()
+  let x=v.ram[at+1].to_u64()
+  for k in 0..size<<zoom {
+   let px=x+k
+   if (color&128)!=0 {if px<32 {continue};px-=32}
+   if px>255 || ((bits>>(15-(k>>zoom)))&1)==0 {continue}
+   if used[px] {v.status|=32;continue}
+   used[px]=true
+   if (color&15)!=0 {line[px]=color&15}
+  }
+ }
+ for x in 0..256 {
+  let c=oldColor(line[x],back)
+  // The handheld has more shades per channel, so spread the two bits out.
+  v.screen[row+x]=if v.small {((c&3)*5)|(((c&12)>>2)*80)|(((c&48)>>4)*1280)} else {c}
+ }
+}
+// Shell colours for a stored value: two bits a channel, or four on Game Gear.
+pub fn segaColor(c:u32,small:bool)->u32 {
+ if small {((c&15)*17<<16)|(((c>>4)&15)*17<<8)|((c>>8)&15)*17} else {((c&3)*85<<16)|(((c>>2)&3)*85<<8)|((c>>4)&3)*85}
+}

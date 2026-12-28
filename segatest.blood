@@ -1,0 +1,171 @@
+namespace orbit
+
+// Small Z80 programs and whole-session checks for the Sega machines.
+priv fn program(code:Vec<u64>)->Vec<u8> {
+ let rom=Vec.filled<u8>(65536,0)
+ for i in 0..code.len() {rom[i]=code[i].to_u8()}
+ // Each bank carries its own number at $3ffe.
+ for bank in 0..4 {rom[bank*16384+0x3ffe]=(bank+16).to_u8()}
+ rom
+}
+priv fn runCode(code:Vec<u64>,steps:u64)->Sega {
+ let s=Sega{}
+ let _=loadSega(mut s,program(code),false)
+ for _ in 0..steps {stepZ80(mut s)}
+ s
+}
+test "Z80 arithmetic, blocks, index registers and undocumented flags" {
+ // ld a,$45  add a,$38  daa
+ let s=runCode([0x3e,0x45,0xc6,0x38,0x27],3)
+ assert s.cpu.r[7]==0x83 && (s.cpu.r[6]&1)==0
+ // ld hl,$c000  ld (hl),7  ld de,$c001  ld bc,4  ldir
+ s=runCode([0x21,0,0xc0,0x36,7,0x11,1,0xc0,1,4,0,0xed,0xb0],8)
+ assert s.ram[4]==7 && s.ram[5]==0 && s.cpu.r[0]==0 && s.cpu.r[1]==0 && s.cpu.pc==13
+ // ld ix,$c010  ld (ix-2),9  ld b,(ix-2)  rlc (ix-2),c
+ s=runCode([0xdd,0x21,0x10,0xc0,0xdd,0x36,0xfe,9,0xdd,0x46,0xfe,0xdd,0xcb,0xfe,1],4)
+ assert s.cpu.r[0]==9 && s.cpu.r[1]==18 && s.ram[14]==18
+ // xor a  sub 1 leaves borrow, half borrow, sign and both copied bits.
+ s=runCode([0xaf,0xd6,1],2)
+ assert s.cpu.r[7]==255 && s.cpu.r[6]==0xbb
+}
+test "Sega cartridges switch banks, map RAM and keep it as a battery save" {
+ provide {std.sys.MemFs} {
+  let s=Sega{}
+  let rom=program([])
+  assert loadSega(mut s,rom,false) && restoreSega(mut s,"game")?
+  assert segaRead(s,0x7ffe)==17 && segaRead(s,0xbffe)==18
+  segaWrite(mut s,0xffff,3)
+  segaWrite(mut s,0xfffe,2)
+  assert segaRead(s,0x7ffe)==18 && segaRead(s,0xbffe)==19 && segaRead(s,0xdfff)==3
+  segaWrite(mut s,0xfffd,3)
+  assert segaRead(s,0x3ffe)==19 && segaRead(s,0x3ff)==0
+  persistSega(mut s)?
+  assert !std.sys.Fs.exists("game.sav")?
+  segaWrite(mut s,0xfffc,8)
+  segaWrite(mut s,0x8005,77)
+  segaWrite(mut s,0xfffc,12)
+  assert segaRead(s,0x8005)==0
+  segaWrite(mut s,0xfffc,0)
+  assert segaRead(s,0xbffe)==19
+  persistSega(mut s)?
+  let next=Sega{}
+  assert loadSega(mut next,rom,false) && restoreSega(mut next,"game")? && next.battery
+  segaWrite(mut next,0xfffc,8)
+  assert segaRead(next,0x8005)==77
+  std.sys.Fs.write("game.sav",[1,2])?
+  assert !restoreSega(mut next,"game")?
+ }
+}
+test "Codemasters and copier files are recognised, odd sizes are safe" {
+ let rom=program([])
+ rom[0x7fe6]=0x34
+ rom[0x7fe7]=0x12
+ rom[0x7fe8]=0xcc
+ rom[0x7fe9]=0xed
+ let s=Sega{}
+ assert loadSega(mut s,rom,false) && s.board==1 && segaBoardName(rom)=="Codemasters"
+ assert segaRead(s,0xbffe)==16
+ segaWrite(mut s,0x8000,3)
+ segaWrite(mut s,0,2)
+ assert segaRead(s,0xbffe)==19 && segaRead(s,0x3ffe)==18
+ let copied=Vec.filled<u8>(512,1)
+ for b in program([0x3e,5]) {copied.push(b)}
+ assert loadSega(mut s,copied,false) && s.size==65536 && segaRead(s,0)==0x3e
+ let odd=Vec.filled<u8>(9000,3)
+ assert loadSega(mut s,odd,true) && s.size==16384
+ for a in 0..0xc000 {let _=segaRead(s,a)}
+ assert !loadSega(mut s,Vec.filled<u8>(100,0),false)
+}
+test "Sega files are told apart by name, then by header" {
+ let rom=program([])
+ assert systemOf(rom,"Game.SMS")=="Master System" && systemOf(rom,"game.gg")=="Game Gear" && systemOf(rom,"game.zip")=="Game Boy"
+ let mark:Vec<u8> = [84,77,82,32,83,69,71,65]
+ for i in 0..8 {rom[0x7ff0+i]=mark[i]}
+ rom[0x7fff]=0x4c
+ assert systemOf(rom,"game.zip")=="Master System"
+ rom[0x7fff]=0x7c
+ assert systemOf(rom,"")=="Game Gear" && systemOf(rom,"a.gb")=="Game Boy"
+ for name in ["a.sms","A.SMS","b.gg","c.GB","d.nes","e.Zip"] {assert valid(name)}
+ assert !valid("a.txt") && trimmedTitle("My_Game (World).sms")=="My Game" && trimmedTitle("Up.GG")=="Up"
+ assert nameRegion("Sonic (USA, Europe).sms")=="America" && nameRegion("Alex (Europe).sms")=="Europe" && nameRegion("X (Japan).sms")=="Japan"
+}
+test "the Sega machines play, rewind, save and change places with others" {
+ provide {std.sys.MemFs} {
+  for j in 0..2 {
+   let small=j==1
+   let s=Session{}
+   assert boot(mut s,segaDemo(small)) && openBattery(mut s,"sega",0)?
+   assert television(s)== !small && !monochrome(s) && s.system==(if small {"Game Gear"} else {"Master System"})
+   assert s.width==(if small {160} else {256}) && s.height==(if small {144} else {192})
+   setDuration(mut s,5)
+   advance(mut s,1,0,24)
+   assert s.history.count==6 && s.sound().len()>1000 && s.picture().len()==(s.width*s.height).to_u64()
+   let at=s.sega.ticks
+   let shown=s.picture().to_vec()
+   assert stageSlot(mut s,slotPath("sega",0),9)
+   storeQuick(mut s)?
+   suspend(mut s)?
+   advance(mut s,2,0,12)
+   let after=s.sega.ticks
+   assert rewindFrame(mut s) && s.sega.ticks>at
+   let card=previewSlot(s,0)
+   assert card.saved==9 && card.width==s.width && card.height==s.height && card.pixels.len()==shown.len()
+   assert loadSlot(mut s,0) && s.sega.ticks==at && s.history.count==0
+   for i in 0..shown.len() {assert shown[i]==s.picture()[i] && shown[i]==card.pixels[i]}
+   advance(mut s,2,0,12)
+   assert s.sega.ticks==after
+   assert recallQuick(mut s,0) && s.sega.ticks==at
+   let other=Session{}
+   assert boot(mut other,segaDemo(small)) && openBattery(mut other,"sega",0)?
+   resumeSuspended(mut other,0)
+   assert other.sega.ticks==at
+   assert boot(mut s,nesDemo()) && s.system=="NES" && s.rate==3579546
+   advance(mut s,0,0,4)
+   assert rewindFrame(mut s)
+  }
+ }
+}
+test "damaged Sega snapshots are refused" {
+ let s=Sega{}
+ assert loadSega(mut s,segaDemo(false),false)
+ for _ in 0..5 {segaFrame(mut s)}
+ let good=segaPoint(mut s)
+ assert validSega(s,good)
+ for i in 0..8 {
+  let bad=good.clone()
+  if i==0 {bad.cpu.pc=65536} else if i==1 {bad.vdp.a=16384} else if i==2 {bad.banks=[0]} else if i==3 {bad.vdp.screen[9]=64}
+  else if i==4 {bad.psg.loud[2]=9000} else if i==5 {bad.vdp.tall=200} else if i==6 {bad.ram=[]} else {bad.size=8192}
+  assert !validSega(s,bad)
+ }
+}
+test "a Master System can change picture height and television standard" {
+ let s=Session{}
+ assert boot(mut s,segaDemo(false))
+ advance(mut s,0,0,4)
+ // Taller pictures need the second mode bit.
+ s.sega.vdp.regs[0]=6
+ s.sega.vdp.regs[1]=0x72
+ advance(mut s,0,0,2)
+ assert s.height==224 && s.picture().len()==57344
+ assert shotArea("Master System",57344).h==224 && shotArea("Master System",49152).h==192 && shotArea("NES",61440).h==240
+ tune(mut s,Wanted{pal:true})
+ assert s.rate==3546893 && s.period==71364
+ let from=s.sega.ticks
+ advance(mut s,0,0,10)
+ let spent=s.sega.ticks-from
+ assert spent>71364*9 && spent<71364*11
+ tune(mut s,Wanted{home:true})
+ assert s.period==59736 && !s.sega.abroad
+}
+test "controls copy between systems by what each button does" {
+ let all=loadProfiles([],false)
+ all[2].binds[4].key=75
+ let target=freshProfile("Game Gear",controlsFor("Game Gear"))
+ copyProfile(all[2],mut target)
+ assert target.binds[5].key==75 && target.binds[4].key==90 && target.binds[6].key==13
+ let old:Vec<str> = ["NES Player 2=49:1,75:2,74:4,76:8,79:4096,85:8192,89:32,80:16,0:131072,0:65536"]
+ let kept=loadProfiles(old,false)
+ assert kept[5].system=="Player 2" && kept[5].binds[0].key==49
+ for name in systemNames() {assert soundProfile(freshProfile(name,controlsFor(name)),controlsFor(name).len())}
+ assert pairLabel(all[4],128,64)=="Enter" && pairLabel(all[3],32,16)=="Z / X"
+}

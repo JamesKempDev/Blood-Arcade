@@ -10,8 +10,14 @@ priv fn loadProfiles(lines:Vec<str>,swapped:bool)->Vec<Profile> {
   let known=false
   for line in lines {if line.starts_with(head) {known=true}}
   let p=readProfile(lines,system,controls)
+  // 0.6.1 kept the second player under the NES.
+  if system==secondPlayer() && !known {
+   let old=Vec.new<str>()
+   for line in lines {old.push(line.replace("NES Player 2=",head))}
+   p=readProfile(old,system,controls)
+  }
   // Versions before 0.5.3 stored one swap choice for the keyboard.
-  if swapped && !known && system!=secondPlayer() {swapKeys(mut p)}
+  if swapped && !known && all.len()<3 {swapKeys(mut p)}
   all.push(move p)
  }
  all
@@ -28,9 +34,32 @@ priv fn profileFor(all:Vec<Profile>,system:str)->u64 {
  for i in 0..all.len() {if all[i].system==system {return i}}
  0
 }
+// The row for one button, or 99 when this system does not have it.
+priv fn rowOf(controls:Vec<Control>,mask:u64,turbo:bool)->u64 {
+ for i in 0..controls.len() {if controls[i].mask==mask && controls[i].turbo==turbo {return i}}
+ 99
+}
+// Buttons are matched by what they do, because systems list different ones.
+priv fn copyProfile(from:Profile,mut to:Profile) {
+ let theirs=controlsFor(from.system)
+ let ours=controlsFor(to.system)
+ for i in 0..ours.len() {to.binds[i]=Bind{}}
+ for i in 0..ours.len() {
+  let row=rowOf(theirs,ours[i].mask,ours[i].turbo)
+  if row<theirs.len() {to.binds[i]=from.binds[row]}
+ }
+}
 priv fn keyLabel(k:i32)->str {if k==0 {"Not set"} else {keyName(k)}}
 priv fn padLabel(b:u32)->str {if b==0 {"Not set"} else {padName(b)}}
-priv fn pairLabel(p:Profile,a:u64,b:u64)->str {clip("${keyLabel(p.binds[a].key)} / ${keyLabel(p.binds[b].key)}",16)}
+// Two buttons for the player panel, or one where the system has only one.
+priv fn pairLabel(p:Profile,first:u64,second:u64)->str {
+ let controls=controlsFor(p.system)
+ let a=rowOf(controls,first,false)
+ let b=rowOf(controls,second,false)
+ let text=if a<controls.len() {keyLabel(p.binds[a].key)} else {""}
+ if b<controls.len() && p.binds[b].key!=0 {text.push(" / ");text.push(keyLabel(p.binds[b].key))}
+ clip(text,16)
+}
 priv fn moveLabel(p:Profile)->str {
  let keys:Vec<i32> = [p.binds[0].key,p.binds[2].key,p.binds[1].key,p.binds[3].key]
  let arrows:Vec<i32> = [38,37,40,39]
@@ -157,7 +186,8 @@ priv fn remapPress(mut a:App,row:u64,col:u64,now:u64) {
  a.remap.ask=0
  if col==1 {
   let target=copyTarget(a)
-  a.profiles[target].binds=a.profiles[a.remap.system].binds.clone()
+  let source=a.profiles[a.remap.system].binds.clone()
+  copyProfile(Profile{system:system.clone(),binds:move source},mut a.profiles[target])
   a.remap.message="Copied to ${a.profiles[target].system}."
  } else {
   a.profiles[a.remap.system]=freshProfile(system,controls)
@@ -191,9 +221,9 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
  label(d,x,29,32,0xffffff,"Controls")
  if btn(q,x+820,29,148,"Back     Esc / B",false) {a.remap.open=false;return}
  for j in 0..a.profiles.len() {
-  if btn(q,x+j.to_i32()*182,84,170,a.profiles[j].system,a.remap.system==j) {showSystem(mut a,j)}
+  if btn(q,x+j.to_i32()*163,84,153,a.profiles[j].system,a.remap.system==j) {showSystem(mut a,j)}
  }
- label(d,x+738,94,15,0xaaaac1,"Tab or LB / RB switches system")
+ label(d,x+16,133,14,0xaaaac1,"Tab or LB / RB switches system")
  label(d,x+322,133,14,0x9092a6,"KEYBOARD")
  label(d,x+650,133,14,0x9092a6,"CONTROLLER")
  let controls=controlsFor(a.profiles[a.remap.system].system)
@@ -237,9 +267,9 @@ priv fn closeTypist(mut a:App) {
  a.cloud.typing=false
 }
 priv fn openTypist(mut a:App) {
- if a.details || a.tab==7 || (a.tab==6 && a.cloud.token.is_empty()) {return}
+ if a.details || a.tab==TAB_SETTINGS || (a.tab==TAB_DRIVE && a.cloud.token.is_empty()) {return}
  a.typist=Typist{open:true}
- if a.tab==6 {a.cloud.typing=true} else {a.typing=true}
+ if a.tab==TAB_DRIVE {a.cloud.typing=true} else {a.typing=true}
 }
 priv fn typistArea(a:App)->Viewport {Viewport{x:239+(a.width-271-620)/2,y:a.height-262,w:620,h:232}}
 priv fn typistClick(a:App,p:Pen)->u64 {
@@ -272,10 +302,11 @@ priv fn typistView(a:App,p:Pen) needs {Win} {
 
 test "old swap choice carries into both systems and back to the old line" {
  let old=loadProfiles("0\ntrue\n\n\n75\n".lines(),true)
- for p in old {if p.system==secondPlayer() {assert p.binds[4].key==79;continue};assert p.binds[4].key==90 && p.binds[5].key==88 && p.binds[8].key==65 && p.binds[9].key==83}
+ assert old[5].binds[4].key==79 && old[3].binds[4].key==90
+ for i in 0..3 {let p=old[i];assert p.binds[4].key==90 && p.binds[5].key==88 && p.binds[8].key==65 && p.binds[9].key==83}
  assert swapLine(old)
  let fresh=loadProfiles([],false)
- assert fresh.len()==4 && !swapLine(fresh) && fresh[1].binds[4].key==88
+ assert fresh.len()==6 && !swapLine(fresh) && fresh[1].binds[4].key==88
  // A saved profile wins over the old swap line.
  let lines:Vec<str> = [profileLine(fresh[0])]
  let mixed=loadProfiles(lines,true)
@@ -338,7 +369,7 @@ test "on-screen letters feed the library search" {
  assert typistClick(a,Pen{dc:0,x:r.x+1,y:r.y+1,click:true})==38
  assert typistClick(a,Pen{dc:0,x:1,y:1,click:true})==39
  assert typistInput(mut a,PAD_START)==0 && !a.typing && !a.typist.open
- a.tab=7
+ a.tab=TAB_SETTINGS
  openTypist(mut a)
  assert !a.typist.open
 }

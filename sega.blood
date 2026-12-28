@@ -1,0 +1,211 @@
+namespace orbit
+
+// Master System and Game Gear: memory, cartridge banking, ports and the frame
+// loop. The two machines share everything except colours, screen size, sound
+// sides and the Start button.
+@derive(std.Json)
+pub struct Sega {
+ cpu:Z80=Z80{}, vdp:Vdp=Vdp{}, psg:Psg=Psg{}, fixed:SegaParts=SegaParts{},
+ ram:Vec<u8> = [], sram:Vec<u8> = [], banks:Vec<u64> = [], map:Vec<u64> = [], board:u64=0, size:u64=0,
+ pad:u64=0, pad2:u64=0, pressed:bool=false, io:u64=255, ports:Vec<u64> = [],
+ ticks:u64=0, clock:u64=3579545, small:bool=false, abroad:bool=true, done:bool=false, bad:bool=false,
+ battery:bool=false, changed:bool=false, name:str=""
+}
+// Left out of snapshots, like the NES parts.
+@derive(std.Json)
+pub struct SegaParts {rom:Vec<u8> = [], rgb:Vec<u32> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = []}
+
+// Some dumps start with 512 bytes from a copier.
+priv fn segaStart(rom:Vec<u8>)->u64 {if rom.len()%16384==512 {512} else {0}}
+// The header sits near the end of the first bank and names the region.
+priv fn segaHeader(rom:Vec<u8>)->u64 {
+ let from=segaStart(rom)
+ let mark:Vec<u8> = [84,77,82,32,83,69,71,65]
+ for at in [0x7ff0u64,0x3ff0,0x1ff0] {
+  if rom.len()<from+at+16 {continue}
+  let same=true
+  for i in 0..8 {if rom[from+at+i]!=mark[i] {same=false}}
+  if same {return (rom[from+at+15]>>4).to_u64()}
+ }
+ 0
+}
+// Regions 5 to 7 are Game Gear. Many games have no header at all, so the file
+// name decides first.
+pub fn segaSystem(rom:Vec<u8>,name:str)->str {
+ let s=name.lower()
+ if s.ends_with(".gg") {return "Game Gear"}
+ if s.ends_with(".sms") {return "Master System"}
+ if s.ends_with(".gb") || s.ends_with(".gbc") || gameBoyLogo(rom) {return ""}
+ let kind=segaHeader(rom)
+ if kind>=5 {"Game Gear"} else if kind>=3 {"Master System"} else {""}
+}
+priv fn gameBoyLogo(rom:Vec<u8>)->bool {rom.len()>0x108 && rom[0x104]==0xce && rom[0x105]==0xed && rom[0x106]==0x66 && rom[0x107]==0x66}
+pub fn segaFits(rom:Vec<u8>)->bool {
+ let n=rom.len()-segaStart(rom)
+ n>=8192 && n<=4194304
+}
+// Codemasters games carry their own checksum and its complement. A few Korean
+// games bank through $a000, which shows in how often the program writes there.
+priv fn segaBoard(rom:Vec<u8>)->u64 {
+ let from=segaStart(rom)
+ if rom.len()>=from+32768 {
+  let sum=rom[from+0x7fe6].to_u64()+256*rom[from+0x7fe7].to_u64()
+  let other=rom[from+0x7fe8].to_u64()+256*rom[from+0x7fe9].to_u64()
+  if sum!=0 && sum+other==65536 {return 1}
+ }
+ if rom.len()<=from+49152 {return 0}
+ let sega:u64=0
+ let korea:u64=0
+ for i in from..from+32766 {
+  if rom[i]!=0x32 {continue}
+  if rom[i+1]==0xff && rom[i+2]==0xff {sega+=1}
+  if rom[i+1]==0 && rom[i+2]==0xa0 {korea+=1}
+ }
+ if korea>sega {2} else {0}
+}
+pub fn segaBoardName(rom:Vec<u8>)->str {
+ let k=segaBoard(rom)
+ if k==1 {"Codemasters"} else if k==2 {"Korean board"} else {"Sega board"}
+}
+pub fn loadSega(mut s:Sega,rom:Vec<u8>,small:bool)->bool {
+ if !segaFits(rom) {return false}
+ let from=segaStart(rom)
+ let image=rom.slice(from,rom.len())
+ // Odd sizes are padded so a bank window never runs past the end.
+ while image.len()%8192!=0 {image.push(255)}
+ let pixels:u64=if small {23040} else {49152}
+ let rgb=Vec.new<u32>()
+ let shades:u64=if small {4096} else {64}
+ for i in 0..shades {rgb.push(segaColor(i.to_u32(),small))}
+ s=Sega{ram:Vec.filled<u8>(8192,0),sram:Vec.filled<u8>(32768,0),banks:[0,0,1,2],map:Vec.filled<u64>(6,0),
+ board:segaBoard(rom),size:image.len(),small:small,ports:[0xc0,0x7f,0xff,0,0xff,0,0xff],
+ fixed:SegaParts{rom:move image,rgb:move rgb,pixels:Vec.filled<u32>(pixels,0)}}
+ if s.board==1 {s.banks=[0,0,1,0]}
+ startZ80(mut s.cpu)
+ startVdp(mut s.vdp,small)
+ startPsg(mut s.psg)
+ segaMap(mut s)
+ paintSega(mut s)
+ true
+}
+// Works out the six 8 KB windows below work RAM.
+pub fn segaMap(mut s:Sega) {
+ for i in 0..6 {
+  let slot=i/2
+  let bank=s.banks[slot+1]
+  if s.board==1 && slot==1 && bank>=128 && i==3 {bank=1}
+  s.map[i]=(bank*16384+(i&1)*8192)%s.size
+ }
+ if s.board==0 && (s.banks[0]&8)!=0 {
+  let half:u64=if (s.banks[0]&4)!=0 {16384} else {0}
+  s.map[4]=MARK+half
+  s.map[5]=MARK+half+8192
+ }
+ // One Codemasters game has 8 KB of RAM in the top half of its last window.
+ if s.board==1 && s.banks[2]>=128 {s.map[5]=MARK}
+}
+pub fn segaRead(s:Sega,a:u64)->u64 {
+ if a>=0xc000 {return s.ram[a&8191].to_u64()}
+ // The first kilobyte never moves, so interrupts always work.
+ if a<1024 && s.board==0 {return s.fixed.rom[a].to_u64()}
+ let at=s.map[a>>13]+(a&8191)
+ if at>=MARK {s.sram[at-MARK].to_u64()} else {s.fixed.rom[at].to_u64()}
+}
+pub fn segaWrite(mut s:Sega,a:u64,v:u64) {
+ if a>=0xc000 {
+  s.ram[a&8191]=v.to_u8()
+  if a>=0xfffc && s.board==0 {
+   s.banks[a&3]=v
+   if a==0xfffc && (v&8)!=0 {s.battery=true}
+   segaMap(mut s)
+  }
+  return
+ }
+ let at=s.map[a>>13]
+ if at>=MARK {
+  let i=at-MARK+(a&8191)
+  if s.sram[i]!=v.to_u8() {s.sram[i]=v.to_u8();s.changed=true}
+  return
+ }
+ if s.board==1 && (a&0x3fff)==0 {
+  s.banks[(a>>14)+1]=v
+  if a==0x4000 && v>=128 {s.battery=true}
+  segaMap(mut s)
+ }
+ if s.board==2 && a==0xa000 {s.banks[3]=v;segaMap(mut s)}
+}
+pub fn segaIrq(s:Sega)->bool {vdpIrq(s.vdp)}
+pub fn spend(mut s:Sega,n:u64) {
+ s.ticks+=n
+ if s.board==9 {return}
+ psgRun(mut s.psg,n,s.clock,mut s.fixed.pcm)
+ if vdpRun(mut s.vdp,n) {s.done=true}
+}
+// The shell reports Right, Left, Up, Down, A, B, Select, Start from bit 0. The
+// port wants Up, Down, Left, Right, 1, 2 with a zero for each held button.
+priv fn segaPad(pad:u64)->u64 {
+ let p=pad
+ if (p&3)==3 {p&=252}
+ if (p&12)==12 {p&=243}
+ 63^((p>>2)&3|((p&2)<<1)|((p&1)<<3)|((p&32)>>1)|((p&16)<<1))
+}
+pub fn segaIn(mut s:Sega,port:u64)->u64 {
+ if s.small && port<7 {
+  if port==0 {return (if (s.pad&128)!=0 {0} else {128})|if s.abroad {64} else {0}}
+  return s.ports[port]
+ }
+ if port<0x40 {return 255}
+ if port<0x80 {return if (port&1)==0 {lineNumber(s.vdp)} else {s.vdp.latched}}
+ if port<0xc0 {return if (port&1)==0 {vdpRead(mut s.vdp)} else {vdpStatus(mut s.vdp)}}
+ if s.small && port!=0xc0 && port!=0xc1 && port!=0xdc && port!=0xdd {return 255}
+ let two=segaPad(s.pad2)
+ if (port&1)==0 {return segaPad(s.pad)|((two&3)<<6)}
+ let v=(two>>2)|48
+ if (s.pad&64)!=0 && !s.small {v&=0xef}
+ // Games tell a Japanese console apart by what these two lines return.
+ let io=s.io
+ let a=if (io&2)!=0 {true} else {((io&32)!=0)==s.abroad}
+ let b=if (io&8)!=0 {true} else {((io&128)!=0)==s.abroad}
+ v|flag(a,64)|flag(b,128)
+}
+pub fn segaOut(mut s:Sega,port:u64,v:u64) {
+ if s.small && port<7 {
+  s.ports[port]=v
+  if port==6 {s.psg.sides=v}
+  return
+ }
+ if port<0x40 {
+  if (port&1)==1 {
+   // Raising a light gun line stores the beam position.
+   let before=(s.io|(s.io<<4))
+   let next=(v|(v<<4))
+   let rise=(next&(before^255))&0xa0
+   if rise!=0 {s.vdp.latched=dotNumber(s.vdp)}
+   s.io=v
+  }
+ } else if port<0x80 {psgWrite(mut s.psg,v)}
+ else if port<0xc0 {if (port&1)==0 {vdpWrite(mut s.vdp,v)} else {vdpControl(mut s.vdp,v)}}
+}
+// One call runs to the end of the visible picture.
+pub fn segaFrame(mut s:Sega) {
+ s.fixed.pcm.clear()
+ s.done=false
+ // The Pause button on the console raises an interrupt that cannot be masked.
+ let pause=(s.pad&128)!=0 && !s.small
+ if pause && !s.pressed {s.cpu.nmi=true}
+ s.pressed=pause
+ let stop=s.ticks+80000
+ while !s.done && s.ticks<stop {stepZ80(mut s)}
+ paintSega(mut s)
+}
+pub fn segaTall(s:Sega)->u64 {if s.small {144} else {s.vdp.tall}}
+pub fn paintSega(mut s:Sega) {
+ if s.small {
+  let top=(s.vdp.tall-144)/2
+  for y in 0..144 {for x in 0..160 {s.fixed.pixels[y*160+x]=s.fixed.rgb[s.vdp.screen[(y+top)*256+x+48].to_u64()]}}
+  return
+ }
+ let n=s.vdp.tall*256
+ if s.fixed.pixels.len()!=n {s.fixed.pixels=Vec.filled<u32>(n,0)}
+ for i in 0..n {s.fixed.pixels[i]=s.fixed.rgb[s.vdp.screen[i].to_u64()]}
+}

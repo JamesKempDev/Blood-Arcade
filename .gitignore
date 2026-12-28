@@ -11,6 +11,8 @@
 *.gb
 *.gbc
 *.nes
+*.sms
+*.gg
 *.sav
 *.rtc
 *.orbit
