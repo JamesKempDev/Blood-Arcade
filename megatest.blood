@@ -1,0 +1,298 @@
+namespace orbit
+
+priv fn testMega()->Mega {
+ let g=Mega{}
+ assert loadMega(mut g,megaDemo())
+ g
+}
+// Puts a short program in work RAM and runs it.
+priv fn run68k(mut g:Mega,code:Vec<u64>,steps:u64) {
+ for i in 0..code.len() {megaWrite(mut g,0xff0000+i*2,code[i])}
+ g.cpu.pc=0xff0000
+ g.cpu.high=0x27
+ for _ in 0..steps {step68(mut g)}
+}
+priv fn command(mut g:Mega,a:u64,code:u64) {
+ mdpControl(mut g,(a&0x3fff)|((code&3)<<14))
+ mdpControl(mut g,(a>>14)|((code&0x3c)<<2))
+}
+priv fn register68(mut g:Mega,r:u64,v:u64) {mdpControl(mut g,0x8000|(r<<8)|v)}
+priv fn listen(mut f:Fm,t:FmTables,samples:u64)->Vec<i64> {
+ let out=Vec.new<i64>()
+ for _ in 0..samples {
+  fmRun(mut f,t,1008)
+  out.push(f.left)
+  f.left=0
+  f.right=0
+ }
+ out
+}
+priv fn fmSet(mut f:Fm,r:u64,v:u64) {fmAddress(mut f,0,r);fmWrite(mut f,v)}
+
+test "the Mega Drive demo runs, steers and keeps score" {
+ let g=testMega()
+ for _ in 0..30 {megaFrame(mut g)}
+ assert g.vdp.wide==320 && g.fixed.pixels.len()==71680 && g.side.fixed.pcm.len()>900
+ let x=megaRead(mut g,0xff8002)
+ g.pad=1
+ for _ in 0..10 {megaFrame(mut g)}
+ assert megaRead(mut g,0xff8002)==x+30
+ // A star just above the boat is worth a point.
+ g.pad=0
+ megaWrite(mut g,0xff8020,150)
+ megaWrite(mut g,0xff8022,x+30)
+ megaFrame(mut g)
+ megaFrame(mut g)
+ assert megaRead8(mut g,0xff800e)==1
+ g.pad=128
+ megaFrame(mut g)
+ g.pad=0
+ megaFrame(mut g)
+ let still=megaRead(mut g,0xff8004)
+ for _ in 0..4 {megaFrame(mut g)}
+ assert megaRead(mut g,0xff8004)==still && !g.bad
+}
+test "68000 arithmetic, flags, stack and exceptions" {
+ let g=testMega()
+ g.cpu.r[0]=0x7fff
+ // ADDQ.W #1,D0 overflows into the sign.
+ run68k(mut g,[0x5240],1)
+ assert g.cpu.r[0]==0x8000 && g.cpu.f==10
+ // DIVS.W #-7,D1 gives a signed quotient and remainder.
+ g.cpu.r[1]=100
+ run68k(mut g,[0x83fc,0xfff9],1)
+ assert g.cpu.r[1]==0x2fff2
+ // ABCD D2,D3 adds in decimal.
+ g.cpu.r[2]=0x48
+ g.cpu.r[3]=0x57
+ g.cpu.f=0
+ run68k(mut g,[0xc702],1)
+ assert g.cpu.r[3]==0x105&255 && (g.cpu.f&17)==17
+ // MOVEM.L D0-D1,-(A7), then back into A0-A1.
+ g.cpu.r[15]=0xfffff000
+ run68k(mut g,[0x48e7,0xc000,0x4cdf,0x0300],2)
+ assert g.cpu.r[8]==0x8000 && g.cpu.r[9]==0x2fff2 && g.cpu.r[15]==0xfffff000
+ // A divide by zero goes through its vector.
+ g.cpu.r[2]=0
+ run68k(mut g,[0x82c2],1)
+ assert g.cpu.pc==long(g.side.fixed.rom,20) && g.cpu.r[15]==0xffffeffa
+}
+test "picture memory transfers from the cartridge, fills and copies" {
+ let g=testMega()
+ register68(mut g,1,0x14)
+ register68(mut g,15,2)
+ register68(mut g,19,8)
+ register68(mut g,20,0)
+ register68(mut g,21,0x80)
+ register68(mut g,22,0)
+ register68(mut g,23,0)
+ command(mut g,0x4000,0x21)
+ for i in 0..16 {assert g.vdp.ram[0x4000+i]==g.side.fixed.rom[0x100+i]}
+ // Fill ten bytes, then copy them elsewhere.
+ register68(mut g,15,1)
+ register68(mut g,19,9)
+ register68(mut g,23,0x80)
+ command(mut g,0x5000,0x21)
+ mdpWrite(mut g,0xabab)
+ for i in 0..10 {assert g.vdp.ram[0x5000+i]==0xab}
+ assert (mdpStatus(mut g)&2)!=0
+ register68(mut g,19,10)
+ register68(mut g,20,0)
+ register68(mut g,21,0)
+ register68(mut g,22,0x50)
+ register68(mut g,23,0xc0)
+ command(mut g,0x6000,0x30)
+ for i in 0..10 {assert g.vdp.ram[0x6000+i]==0xab}
+ assert g.vdp.ram[0x600a]==0
+}
+test "sprites collide, stop at the line limit and hide behind a mask" {
+ let g=testMega()
+ startMdp(mut g.vdp)
+ register68(mut g,1,0x44)
+ register68(mut g,12,0x81)
+ register68(mut g,5,0x78)
+ register68(mut g,15,2)
+ command(mut g,32,1)
+ for _ in 0..16 {mdpWrite(mut g,0x1111)}
+ command(mut g,2,3)
+ mdpWrite(mut g,0xe)
+ command(mut g,0xf000,1)
+ for i in 0..24 {
+  mdpWrite(mut g,128)
+  mdpWrite(mut g,if i<23 {i+1} else {0})
+  mdpWrite(mut g,1)
+  mdpWrite(mut g,128+i*8)
+ }
+ g.vdp.line=0
+ drawMdp(mut g.vdp,mut g.fixed.strips)
+ assert g.vdp.screen[159]==7 && g.vdp.screen[160]==0 && g.vdp.over && !g.vdp.hit
+ // Two in one place collide.
+ command(mut g,0xf00e,1)
+ mdpWrite(mut g,128)
+ drawMdp(mut g.vdp,mut g.fixed.strips)
+ assert g.vdp.hit && g.vdp.screen[8]==0
+ // The third moves to the far left and hides the rest.
+ command(mut g,0xf016,1)
+ mdpWrite(mut g,0)
+ drawMdp(mut g.vdp,mut g.fixed.strips)
+ assert g.vdp.screen[0]==7 && g.vdp.screen[24]==0
+}
+test "shadow and highlight change brightness, not colour" {
+ assert mdpColor(7)==0xff0000 && mdpColor(512+7)==0x820000 && mdpColor(1024)==0x828282
+ assert mdpColor(0x1ff)==0xffffff && mdpColor(512)==0
+}
+test "FM plays the right pitch, fades after release and runs its timers" {
+ let t=fmTables()
+ assert t.sine[0]==2137 && t.sine[255]==0 && t.power[0]==2042 && t.power[255]==1024
+ let f=Fm{}
+ startFm(mut f)
+ // Only the last operator is heard: A above middle C.
+ for i in 0..4 {
+  fmSet(mut f,0x30+i*4,1)
+  fmSet(mut f,0x40+i*4,if i==3 {0} else {127})
+  fmSet(mut f,0x50+i*4,31)
+  fmSet(mut f,0x80+i*4,15)
+ }
+ fmSet(mut f,0xb0,0)
+ fmSet(mut f,0xb4,0xc0)
+ fmSet(mut f,0xa4,0x24)
+ fmSet(mut f,0xa0,0x3b)
+ fmSet(mut f,0x28,0xf0)
+ let heard=listen(mut f,t,53267)
+ let rises:u64=0
+ let top:i64=0
+ for i in 1..heard.len() {
+  if heard[i-1]<0 && heard[i]>=0 {rises+=1}
+  if heard[i]>top {top=heard[i]}
+ }
+ assert rises>=439 && rises<=441 && top>8000 && top<8192
+ fmSet(mut f,0x28,0)
+ let _=listen(mut f,t,2000)
+ let rest=listen(mut f,t,200)
+ for v in rest {assert v==0}
+ // Timer A counts to 1024, then raises its flag.
+ fmSet(mut f,0x24,255)
+ fmSet(mut f,0x25,0)
+ fmSet(mut f,0x27,5)
+ let _=listen(mut f,t,3)
+ assert f.flags==0
+ let _=listen(mut f,t,1)
+ assert f.flags==1
+ // Samples replace the sixth voice.
+ fmSet(mut f,0x2b,128)
+ fmSet(mut f,0x2a,192)
+ assert listen(mut f,t,1)[0]==4096
+}
+test "six-button pads answer in turn and reset after a pause" {
+ let g=testMega()
+ g.pad=1|32|256|512|64
+ megaWrite8(mut g,0xa10003,0x40)
+ megaWrite8(mut g,0xa10009,0x40)
+ let seen=Vec.new<u64>()
+ for i in 0..8 {
+  megaWrite8(mut g,0xa10003,if i%2==0 {0x40} else {0})
+  seen.push(megaRead8(mut g,0xa10003))
+ }
+ assert seen[0]==(0x7f^0x18) && (seen[1]&0x3f)==(0x33^0x10)
+ assert (seen[5]&15)==0 && (seen[6]&15)==(15^12) && (seen[7]&15)==15
+ g.ticks+=20000
+ megaWrite8(mut g,0xa10003,0x40)
+ assert megaRead8(mut g,0xa10003)==seen[0]
+}
+test "Mega Drive files are recognised, straightened out and placed by region" {
+ let rom=megaDemo()
+ assert systemOf(rom,"")=="Mega Drive" && systemOf(rom,"game.bin")=="Mega Drive" && supported(rom,"a.md")
+ assert !isMega(demo(0),"") && !strayFile("a.md",rom) && strayFile("notes.md",std.bytes.of_str("# Notes")) && !strayFile("a.gb",demo(0))
+ // Rebuild the layout a copier used.
+ let copy=Vec.filled<u8>(512,0)
+ for block in 0..4 {
+  for i in 0..8192 {copy.push(rom[block*16384+i*2+1])}
+  for i in 0..8192 {copy.push(rom[block*16384+i*2])}
+ }
+ let back=plainMega(copy)
+ assert isMega(copy,"a.smd") && back.len()==rom.len()
+ for i in 0..rom.len() {assert back[i]==rom[i]}
+ assert megaRegions(rom)==7 && megaRegions(copy)==7
+ let s=Session{}
+ assert bootAs(mut s,rom,"Mega Drive")
+ assert !wantedBy(s,rom,"a.md").pal && wantedBy(s,rom,"a (Europe).md").pal && wantedBy(s,rom,"a (Japan).md").home
+ rom[0x1f0]=69
+ rom[0x1f1]=32
+ rom[0x1f2]=32
+ assert wantedBy(s,rom,"a.md").pal && wantedBy(s,rom,"a (USA).md").pal
+ for name in ["a.md","A.GEN","b.smd","c.bin","d.68k"] {assert valid(name)}
+ assert trimmedTitle("Up_Down (World).md")=="Up Down"
+}
+test "cartridge RAM survives through a save file and large cartridges bank" {
+ provide {std.sys.MemFs} {
+  let rom=megaDemo()
+  let head:Vec<u8> = [82,65,0xf8,32,0,32,0,1,0,32,0x3f,255]
+  for i in 0..12 {rom[0x1b0+i]=head[i]}
+  let g=Mega{}
+  assert loadMega(mut g,rom) && g.battery && g.sram.len()==0x4000
+  assert restoreMega(mut g,"k")?
+  megaWrite8(mut g,0x200101,77)
+  persistMega(mut g)?
+  let next=Mega{}
+  assert loadMega(mut next,rom) && restoreMega(mut next,"k")?
+  assert megaRead8(mut next,0x200101)==77
+  let big=Vec.filled<u8>(0x500000,0)
+  for i in 0..rom.len() {big[i]=rom[i]}
+  big[0x480000]=9
+  assert loadMega(mut g,big)
+  megaWrite8(mut g,0xa130f3,9)
+  assert megaRead8(mut g,0x80000)==9 && g.size==0x80000
+ }
+}
+test "the Mega Drive rewinds, saves and refuses damaged snapshots" {
+ provide {std.sys.MemFs} {
+  let s=Session{}
+  assert boot(mut s,megaDemo()) && openBattery(mut s,"md",0)?
+  assert s.system=="Mega Drive" && s.width==320 && s.height==224 && television(s) && !monochrome(s)
+  setDuration(mut s,5)
+  advance(mut s,1,0,24)
+  assert s.history.count==6 && s.sound().len()>1000
+  let at=s.mega.ticks
+  assert stageSlot(mut s,slotPath("md",0),9)
+  storeQuick(mut s)?
+  suspend(mut s)?
+  advance(mut s,2,0,12)
+  let after=s.mega.ticks
+  assert rewindFrame(mut s) && s.mega.ticks>at && s.mega.side.fixed.rom.len()==131072
+  let card=previewSlot(s,0)
+  assert card.width==320 && card.height==224 && card.pixels.len()==71680
+  assert loadSlot(mut s,0) && s.mega.ticks==at
+  advance(mut s,2,0,12)
+  assert s.mega.ticks==after
+  assert recallQuick(mut s,0) && s.mega.ticks==at
+  let other=Session{}
+  assert boot(mut other,megaDemo()) && openBattery(mut other,"md",0)?
+  resumeSuspended(mut other,0)
+  assert other.mega.ticks==at
+  let point=megaPoint(mut s.mega)
+  assert validMega(s.mega,point)
+  point.vdp.line=400
+  assert !validMega(s.mega,point)
+  point.vdp.line=1
+  point.side.fm.ops[3].level=5000
+  assert !validMega(s.mega,point)
+  tune(mut s,Wanted{pal:true})
+  advance(mut s,0,0,3)
+  assert s.mega.vdp.lines==313 && s.rate/s.period==49 && !s.fault
+ }
+ let area=shotArea("Mega Drive",61440)
+ assert area.w==256 && area.h==240 && shotArea("Mega Drive",71680).w==320
+}
+test "every default button is free, and shorter lines from older versions still load" {
+ for system in systemNames() {
+  let controls=controlsFor(system)
+  assert soundProfile(freshProfile(system,controls),controls.len()) && controls.len()<=15
+ }
+ let old="Player 2=73:1,75:2,74:4,76:8,79:4096,85:8192,89:32,78:16,0:131072,0:65536"
+ let p=readProfile([old],"Player 2",controlsFor("Player 2"))
+ assert p.binds.len()==14 && p.binds[7].key==78 && p.binds[10].key==0 && p.binds[10].pad==PAD_X
+ // Copying keeps the buttons that only this system has.
+ let mega=freshProfile("Mega Drive",controlsFor("Mega Drive"))
+ copyProfile(freshProfile("Game Boy",controlsFor("Game Boy")),mut mega)
+ assert soundProfile(mega,15) && mega.binds[5].key==90 && mega.binds[6].key==88 && mega.binds[8].key==81
+}

@@ -7,7 +7,7 @@ namespace orbit
 pub struct Menu {at:u64=0,kind:u64=0}
 // Kind 3 is Graphics for a console, which has no colour setting. Kind 4 is the
 // player with a console game. Kind 5 is the NES setup panel and kind 6 the
-// Master System one, which has no light gun.
+// Sega one, which has no light gun.
 pub fn menuItems(kind:u64)->Vec<Viewport> {
  if kind==6 {return [Viewport{x:754,y:150,w:292,h:49},Viewport{x:754,y:208,w:292,h:49},Viewport{x:754,y:554,w:292,h:38}]}
  if kind==5 {

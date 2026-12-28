@@ -9,11 +9,14 @@ pub struct Sega {
  ram:Vec<u8> = [], sram:Vec<u8> = [], banks:Vec<u64> = [], map:Vec<u64> = [], board:u64=0, size:u64=0,
  pad:u64=0, pad2:u64=0, pressed:bool=false, io:u64=255, ports:Vec<u64> = [],
  ticks:u64=0, clock:u64=3579545, small:bool=false, abroad:bool=true, done:bool=false, bad:bool=false,
- battery:bool=false, changed:bool=false, name:str=""
+ battery:bool=false, changed:bool=false, name:str="",
+ // Board 8 is the sound half of a Mega Drive, which adds FM and a window into
+ // the cartridge.
+ fm:Fm=Fm{}, window:u64=0, ring:bool=false
 }
 // Left out of snapshots, like the NES parts.
 @derive(std.Json)
-pub struct SegaParts {rom:Vec<u8> = [], rgb:Vec<u32> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = []}
+pub struct SegaParts {rom:Vec<u8> = [], rgb:Vec<u32> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = [], fm:FmTables=FmTables{}}
 
 // Some dumps start with 512 bytes from a copier.
 priv fn segaStart(rom:Vec<u8>)->u64 {if rom.len()%16384==512 {512} else {0}}
@@ -105,6 +108,7 @@ pub fn segaMap(mut s:Sega) {
  if s.board==1 && s.banks[2]>=128 {s.map[5]=MARK}
 }
 pub fn segaRead(s:Sega,a:u64)->u64 {
+ if s.board==8 {return megaSoundRead(s,a)}
  if a>=0xc000 {return s.ram[a&8191].to_u64()}
  // The first kilobyte never moves, so interrupts always work.
  if a<1024 && s.board==0 {return s.fixed.rom[a].to_u64()}
@@ -112,6 +116,7 @@ pub fn segaRead(s:Sega,a:u64)->u64 {
  if at>=MARK {s.sram[at-MARK].to_u64()} else {s.fixed.rom[at].to_u64()}
 }
 pub fn segaWrite(mut s:Sega,a:u64,v:u64) {
+ if s.board==8 {megaSoundWrite(mut s,a,v);return}
  if a>=0xc000 {
   s.ram[a&8191]=v.to_u8()
   if a>=0xfffc && s.board==0 {
@@ -134,10 +139,13 @@ pub fn segaWrite(mut s:Sega,a:u64,v:u64) {
  }
  if s.board==2 && a==0xa000 {s.banks[3]=v;segaMap(mut s)}
 }
-pub fn segaIrq(s:Sega)->bool {vdpIrq(s.vdp)}
+pub fn segaIrq(s:Sega)->bool {if s.board==8 {s.ring} else {vdpIrq(s.vdp)}}
 pub fn spend(mut s:Sega,n:u64) {
  s.ticks+=n
- if s.board==9 {return}
+ if s.board>=8 {
+  if s.board==8 {megaSound(mut s,n)}
+  return
+ }
  psgRun(mut s.psg,n,s.clock,mut s.fixed.pcm)
  if vdpRun(mut s.vdp,n) {s.done=true}
 }
@@ -150,6 +158,7 @@ priv fn segaPad(pad:u64)->u64 {
  63^((p>>2)&3|((p&2)<<1)|((p&1)<<3)|((p&32)>>1)|((p&16)<<1))
 }
 pub fn segaIn(mut s:Sega,port:u64)->u64 {
+ if s.board==8 {return 255}
  if s.small && port<7 {
   if port==0 {return (if (s.pad&128)!=0 {0} else {128})|if s.abroad {64} else {0}}
   return s.ports[port]
@@ -169,6 +178,7 @@ pub fn segaIn(mut s:Sega,port:u64)->u64 {
  v|flag(a,64)|flag(b,128)
 }
 pub fn segaOut(mut s:Sega,port:u64,v:u64) {
+ if s.board==8 {return}
  if s.small && port<7 {
   s.ports[port]=v
   if port==6 {s.psg.sides=v}

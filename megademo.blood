@@ -1,0 +1,279 @@
+namespace orbit
+
+// Aurora Reef, an original Mega Drive cartridge. The program is assembled
+// 68000 code. The scenery is worked out here instead of being drawn by hand.
+priv fn megaCode()->Vec<u8> {
+ [
+  // Unlock the picture unit, clear memory, load tiles, maps and colours.
+  70,252,39,0,16,57,0,161,0,1,2,0,0,15,103,10,35,252,83,69,71,65,0,161,64,0,65,249,
+  0,255,0,0,48,60,63,255,66,152,81,200,255,252,75,249,0,192,0,4,77,249,0,192,0,0,65,249,
+  0,0,6,200,50,60,128,0,112,18,18,24,58,129,6,65,1,0,81,200,255,246,51,252,1,0,0,161,
+  18,0,51,252,1,0,0,161,17,0,19,252,0,64,0,161,0,9,112,0,42,188,64,0,0,0,50,60,
+  127,255,60,128,81,201,255,252,42,188,64,0,0,16,114,39,60,128,81,201,255,252,65,249,0,0,32,0,
+  34,60,64,0,0,128,52,60,64,0,97,0,1,74,65,249,0,0,192,0,34,60,96,0,0,131,52,60,
+  7,0,97,0,1,54,65,249,0,0,208,0,34,60,64,0,0,131,52,60,7,0,97,0,1,34,65,248,
+  24,0,34,60,192,0,0,128,116,64,97,0,1,18,97,0,3,204,49,252,0,144,128,2,33,252,29,135,
+  43,65,128,8,69,248,128,32,126,3,124,0,
+  // Scatter the four falling stars and draw the first picture.
+  97,0,1,66,52,134,4,70,0,56,88,138,81,207,255,242,97,0,1,198,97,0,2,96,58,188,129,116,
+  70,252,35,0,
+  // One pass per frame: send sprites and scroll values, then play unless paused.
+  74,56,128,0,103,250,66,56,128,0,65,248,129,0,34,60,112,0,0,131,116,64,97,0,0,190,65,248,
+  130,0,34,60,116,0,0,131,52,60,1,192,97,0,0,172,97,0,2,136,97,0,1,54,8,56,0,7,
+  128,16,102,196,82,120,128,4,97,0,0,20,97,0,0,60,97,0,1,110,97,0,2,8,97,0,2,130,
+  96,170,
+  // Move the boat, staying inside the picture.
+  16,56,128,16,50,56,128,2,8,0,0,2,103,6,87,65,106,2,114,0,8,0,0,3,103,12,86,65,
+  12,65,1,32,111,4,50,60,1,32,49,193,128,2,78,117,
+  // Move each star. A catch scores, a miss starts again from the top.
+  69,248,128,32,126,3,48,18,82,64,8,7,0,0,103,10,8,56,0,0,128,5,103,2,82,64,52,128,
+  12,64,0,146,109,42,12,64,0,162,110,24,50,42,0,2,146,120,128,2,6,65,0,12,12,65,0,40,
+  98,18,97,0,0,142,96,6,12,64,0,208,109,6,66,82,97,0,0,88,88,138,81,207,255,182,78,117,
+  // Send D2 words from A0 to the picture memory address in D1.
+  58,188,143,2,48,2,2,64,0,255,0,64,147,0,58,128,224,74,0,66,148,0,58,130,32,8,226,136,
+  52,0,2,66,0,255,0,66,149,0,58,130,224,136,52,0,2,66,0,255,0,66,150,0,58,130,224,136,
+  2,64,0,127,0,64,151,0,58,128,72,65,58,129,72,65,63,1,58,159,78,117,
+  // Pick a new column.
+  32,56,128,8,192,252,65,167,6,128,0,0,48,57,238,152,33,192,128,8,2,128,0,0,255,255,128,252,
+  1,40,72,64,88,64,53,64,0,2,78,117,
+  // Three decimal digits.
+  49,252,0,16,128,6,65,248,128,15,114,2,82,32,12,16,0,10,109,6,66,16,81,201,255,244,78,117,
+  // Read the pad. Start flips the pause bit once per press.
+  65,249,0,161,0,3,16,188,0,64,78,113,78,113,16,16,66,16,78,113,78,113,18,16,70,0,2,0,
+  0,63,70,1,2,1,0,48,229,9,128,1,20,56,128,16,22,0,2,3,0,128,24,56,128,17,17,195,
+  128,17,70,4,198,4,2,2,0,128,183,2,2,0,0,127,128,2,17,192,128,16,78,117,
+  // Build the sprite list: boat, stars, score.
+  65,248,129,0,118,1,48,56,128,4,230,72,2,64,0,3,12,64,0,3,102,2,112,1,6,64,1,24,
+  48,192,16,252,0,15,16,195,48,252,67,128,48,56,128,2,6,64,0,128,48,192,69,248,128,32,126,3,
+  82,67,48,26,6,64,0,112,48,192,16,252,0,5,16,195,48,56,128,4,228,72,208,71,2,64,0,3,
+  229,72,6,64,67,144,48,192,48,26,6,64,0,128,48,192,81,207,255,210,69,248,128,12,126,2,52,60,
+  0,140,82,67,12,67,0,8,102,2,118,0,48,252,0,136,16,252,0,5,16,195,112,0,16,26,229,72,
+  6,64,195,160,48,192,48,194,6,66,0,13,81,207,255,216,78,117,
+  // A sideways shift for every line: aurora, waves and reef.
+  65,248,130,0,67,248,27,0,60,56,128,4,58,6,226,77,68,69,126,0,48,197,12,71,0,128,108,26,
+  48,7,226,72,50,6,228,73,208,65,2,64,0,63,38,73,214,192,18,19,72,129,232,65,96,30,48,7,
+  229,72,208,70,2,64,0,63,38,73,214,192,18,19,72,129,48,7,4,64,0,120,195,192,224,65,226,65,
+  48,193,82,71,12,71,0,224,102,182,78,117,
+  // Cycle one star colour.
+  48,56,128,4,230,72,2,64,0,7,208,64,65,248,24,128,42,188,192,18,0,0,38,72,214,192,60,147,
+  78,117,
+  // A falling tone for a catch, and three FM voices reading one tune.
+  48,56,128,6,103,44,83,64,49,192,128,6,226,72,114,15,146,0,0,1,0,144,19,193,0,192,0,17,
+  19,252,0,133,0,192,0,17,48,56,128,6,226,72,86,64,19,192,0,192,0,17,48,56,128,4,2,64,
+  0,7,102,38,52,56,128,4,230,74,2,66,0,63,69,248,26,0,212,194,118,0,24,18,103,4,97,0,
+  0,16,212,252,0,64,82,67,12,67,0,3,102,236,78,117,
+  // Start a note on voice D3. Octave in the upper half, semitone below.
+  112,40,50,3,97,0,0,60,122,0,26,4,2,69,0,15,218,69,67,248,28,0,38,73,214,197,58,19,
+  18,4,232,9,231,9,48,5,224,72,130,0,48,3,6,64,0,164,97,18,18,5,48,3,6,64,0,160,
+  97,8,112,40,50,3,0,1,0,240,73,249,0,160,64,0,74,20,107,252,24,128,78,113,78,113,74,20,
+  107,252,25,65,0,1,78,117,
+  // Silence the tone chip and load the FM settings.
+  65,249,0,0,6,219,116,3,19,216,0,192,0,17,81,202,255,248,69,248,25,0,16,26,103,6,18,26,
+  97,200,96,246,78,117,
+  // The frame interrupt raises a flag for the main loop.
+  80,248,128,0,78,115,
+  // Picture unit registers, then four silent volumes.
+  4,20,48,0,7,120,0,0,0,0,255,3,129,61,0,2,1,0,0,159,191,223,255
+ ]
+}
+priv fn put16(mut rom:Vec<u8>,at:u64,v:u64) {
+ rom[at]=((v>>8)&255).to_u8()
+ rom[at+1]=(v&255).to_u8()
+}
+priv fn put32(mut rom:Vec<u8>,at:u64,v:u64) {put16(mut rom,at,v>>16);put16(mut rom,at+2,v&65535)}
+priv fn writeText(mut rom:Vec<u8>,at:u64,s:str) {
+ let v=std.bytes.of_str(s)
+ for i in 0..v.len() {rom[at+i]=v[i]}
+}
+// Tiles start at $2000 and hold two pixels to a byte.
+priv fn dotAt(mut rom:Vec<u8>,tile:u64,x:u64,y:u64,c:u64) {
+ let at=0x2000+tile*32+(y&7)*4+(x&7)/2
+ let old=rom[at].to_u64()
+ rom[at]=(if (x&1)==0 {(old&15)|(c<<4)} else {(old&240)|c}).to_u8()
+}
+// Sixty-four steps to a turn, from -127 to 127.
+priv fn turnOf(i:u64)->i64 {
+ let a=(i&63).to_f64()*0.0981747704246810387
+ let v=if a>3.14159265358979324 {0.0-sineOf(a-3.14159265358979324)} else {sineOf(a)}
+ (v*127.0).to_i64()
+}
+priv fn grain(x:u64,y:u64)->u64 {((x*7349+y*9151+(x*y%251)*53)^(x*31+y*17))%251}
+// Ordered dots that fade one shade into the next, from 0 to 15.
+priv fn weave(x:u64,y:u64)->i64 {
+ let order:Vec<i64> = [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5]
+ order[(y&3)*4+(x&3)]
+}
+priv fn skyDot(x:u64,y:u64)->u64 {
+ // Two curtains of light with soft tops and sharp lower edges.
+ let best:i64=0
+ for band in 0..2 {
+  let edge=if band==0 {74+turnOf(x/4+9)*15/127+turnOf(x/2+3)*6/127} else {50+turnOf(x/4+40)*13/127+turnOf(x*3/4)*4/127}
+  let ray=(grain(x/3,band+5)%5).to_i64()*8+turnOf(x/2+band*21)*14/127
+  let high=y.to_i64()
+  let v=if high<=edge {(if band==0 {118} else {84})+ray-(edge-high)*2} else {(if band==0 {96} else {66})-(high-edge)*13}
+  if v>best {best=v}
+ }
+ let shade=(best+weave(x,y))/16
+ let k=grain(x,y+300)
+ if shade<=0 {
+  if k==7 && y<118 {return if (x&3)==1 {9} else {13}}
+  return if y>96 && (y.to_i64()-96)/2>weave(x,y) {1} else {0}
+ }
+ let level=if shade>7 {7} else {shade.to_u64()}
+ // The upper fringe leans to violet.
+ if level<=2 && y<46 {return if level==1 {12} else {8}}
+ level
+}
+priv fn seaDot(x:u64,y:u64)->u64 {
+ let crest=turnOf(x/2+y*11)*3/127+turnOf(x+y*7)*2/127
+ let v=(95-y.to_i64())*5+crest*16*(y.to_i64()+24)/60+weave(x,y)*2
+ if y<2 {return 5}
+ if grain(x/3,y)<9 && y<60 {return if y<26 {7} else {5}}
+ if v>430 {5} else if v>330 {4} else if v>200 {3} else if v>80 {2} else {1}
+}
+priv fn reefDot(x:u64,y:u64)->u64 {
+ let top=26+turnOf(x/2)*9/127+turnOf(x*3/2+11)*4/127
+ let high=y.to_i64()
+ if high>=top {
+  if high<top+2 {return 12}
+  return if grain(x/2,y/2)<16 {9} else {8}
+ }
+ // Branching coral, a stem every 24 dots with three arms.
+ let mid=(x%24).to_i64()-12
+ let side=if mid<0 {0-mid} else {mid}
+ let tall=7+(grain(x/24,3)%9).to_i64()
+ let up=top-high
+ if up<tall && (side<=1 || (up>=3 && side==(up+1)/2+1) || (up>=5 && side==(up-1)/2)) {return if up+2>=tall {11} else {10}}
+ 0
+}
+priv fn boatArt()->Vec<str> {
+ [
+  "................................","...............11...............","..............1551..............","..............1551..............",
+  "...............1551.............","...............155a1............","...............1555a1...........","...............15555a1..........",
+  "...............155555a1.........","......11.......1555555a1........",".....1771......15555555a1.......",".....1761......155c5555551......",
+  "....177661.....15ccc5555551.....","....176661.....155c555555551....","....1777711....155555555555a1...",".....1111.1....11111111111111...",
+  "......1...1....15...............","......1....1...15...............",".11111111111111551111111111111..","1444444444444444444444444444441.",
+  "1333333333333333333333333333331.",".13883388338833883388338833881..",".13333333333333333333333333331..","..122222222222222222222222221...",
+  "...12222222222222222222222221...","....111111111111111111111111....","......bb99bbb999bbbb999bb9......","........bbbb..bbbbbb..bbb.......",
+  "................................","................................","................................","................................"
+ ]
+}
+// The star turns through four widths.
+priv fn starDot(turn:u64,x:u64,y:u64)->u64 {
+ let widths:Vec<i64> = [16,11,5,11]
+ let dy=y.to_i64()*2-15
+ let dx=(x.to_i64()*2-15)*16/widths[turn]
+ let ax=if dx<0 {0-dx} else {dx}
+ let ay=if dy<0 {0-dy} else {dy}
+ let near=ax+ay
+ let round=ax*ax+ay*ay
+ if ax<=15 && ay<=15 && ax*ay<12 {return if near<9 {10} else {6}}
+ if near<13 {return if near<8 {10} else {6}}
+ if round<120 {7} else if round<150 && ax<14 {1} else {0}
+}
+priv fn storeMega(mut rom:Vec<u8>,at:u64,all:Vec<u64>) {
+ // Written as red, green, blue with one digit from 0 to 7 each.
+ for i in 0..all.len() {
+  let c=all[i]
+  put16(mut rom,at+i*2,((c/100)<<1)|(((c/10)%10)<<5)|((c%10)<<9))
+ }
+}
+priv fn megaMusic(mut rom:Vec<u8>) {
+ // Register, value. Three voices share the shape and differ in loudness.
+ let at:u64=0x1900
+ let base:Vec<u64> = [
+  0x30,0x04,0x34,0x02,0x38,0x01,0x3c,0x01,0x40,0x2a,0x44,0x2e,0x48,0x14,0x4c,0x18,0x50,0x1f,0x54,0x1f,0x58,0x1f,0x5c,0x1f,
+  0x60,0x0c,0x64,0x0a,0x68,0x08,0x6c,0x07,0x70,0x05,0x74,0x04,0x78,0x03,0x7c,0x03,0x80,0x25,0x84,0x25,0x88,0x26,0x8c,0x26,0xb0,0x1c,0xb4,0xc0
+ ]
+ for v in 0..3 {
+  for i in 0..base.len()/2 {
+   let reg=base[i*2]
+   let x=base[i*2+1]
+   // The first voice is the bass: plain ratios and a long ring.
+   if v==0 {if reg==0x30 || reg==0x34 {x=1};if reg==0x40 || reg==0x44 {x=0x1c};if reg==0x48 || reg==0x4c {x=0x10}}
+   if v==2 {if reg==0x48 {x=0x1c};if reg==0x4c {x=0x20};if reg==0xb4 {x=0x80}}
+   if v==1 && reg==0x34 {x=0x32}
+   rom[at]=(reg+v).to_u8()
+   rom[at+1]=x.to_u8()
+   at+=2
+  }
+ }
+ let pitches:Vec<u64> = [644,682,723,766,811,859,910,964,1021,1081,1146,1214]
+ for i in 0..12 {put16(mut rom,0x1c00+i*2,pitches[i])}
+ // Four bars of four chords: A minor, F, C and G. Each step is eight frames.
+ let roots:Vec<u64> = [0x19,0x15,0x20,0x17]
+ let chords:Vec<Vec<u64>> = [[0x39,0x40,0x44,0x49],[0x35,0x39,0x40,0x45],[0x40,0x44,0x47,0x50],[0x37,0x3b,0x42,0x47]]
+ let tune:Vec<u64> = [
+  0x54,0,0,0x52,0x50,0,0x4b,0,0x49,0,0,0,0x4b,0,0x50,0,
+  0x50,0,0,0x4b,0x49,0,0x45,0,0x47,0,0,0,0x49,0,0x4b,0,
+  0x54,0,0,0x55,0x57,0,0x54,0,0x50,0,0,0,0x52,0,0x54,0,
+  0x52,0,0,0x50,0x4b,0,0x47,0,0x4b,0,0,0,0,0,0,0
+ ]
+ for i in 0..64 {
+  let bar=i/16
+  let k=i%16
+  rom[0x1a00+i]=(if k==0 || k==6 || k==10 {roots[bar]} else if k==14 {roots[bar]+0x10} else {0}).to_u8()
+  rom[0x1a40+i]=(if tune[i]!=0 {tune[i]} else {0}).to_u8()
+  let up:Vec<u64> = [0,1,2,3,2,1,2,1]
+  rom[0x1a80+i]=(chords[bar][up[k%8]]).to_u8()
+ }
+}
+pub fn megaDemo()->Vec<u8> {
+ let rom=Vec.filled<u8>(65536,0)
+ for i in 0..64 {put32(mut rom,i*4,0x6c2)}
+ put32(mut rom,0,0xfffffe00)
+ put32(mut rom,4,0x200)
+ for i in 0x100u64..0x200 {rom[i]=32}
+ writeText(mut rom,0x100,"SEGA MEGA DRIVE")
+ writeText(mut rom,0x110,"BLOOD ARCADE")
+ writeText(mut rom,0x120,"AURORA REEF")
+ writeText(mut rom,0x150,"AURORA REEF")
+ writeText(mut rom,0x180,"GM 00000001-00")
+ writeText(mut rom,0x190,"J")
+ writeText(mut rom,0x1f0,"JUE")
+ put32(mut rom,0x1a0,0)
+ put32(mut rom,0x1a4,0xffff)
+ put32(mut rom,0x1a8,0xff0000)
+ put32(mut rom,0x1ac,0xffffff)
+ let code=megaCode()
+ for i in 0..code.len() {rom[0x200+i]=code[i]}
+ storeMega(mut rom,0x1800,[
+  1,2,12,22,33,53,164,475,214,777,776,554,103,225,0,0,
+  1,2,13,24,35,146,256,44,1,102,513,734,203,54,0,0,
+  0,1,310,521,742,765,772,750,55,376,777,125,734,0,0,0,
+  0,0,0,0,0,0,0,0,0,0,777,0,0,0,0,777
+ ])
+ storeMega(mut rom,0x1880,[777,777,666,445,223,334,556,667])
+ megaMusic(mut rom)
+ for i in 0..64 {rom[0x1b00+i]=((turnOf(i)+256)&255).to_u8()}
+ // Sky, sea and reef, then a map that repeats each across a wide plane.
+ for y in 0..128 {for x in 0..256 {dotAt(mut rom,1+(y/8)*32+x/8,x,y,skyDot(x,y))}}
+ for y in 0..96 {for x in 0..128 {dotAt(mut rom,513+(y/8)*16+x/8,x,y,seaDot(x,y))}}
+ for y in 0..56 {for x in 0..128 {dotAt(mut rom,705+(y/8)*16+x/8,x,y,reefDot(x,y))}}
+ for y in 0..28 {
+  for x in 0..64 {
+   put16(mut rom,0xc000+(y*64+x)*2,if y<16 {1+y*32+x%32} else {0x2000+513+(y-16)*16+x%16})
+   if y>=21 {put16(mut rom,0xd000+(y*64+x)*2,0x2000+705+(y-21)*16+x%16)}
+  }
+ }
+ // Sprite tiles run down each column before moving right.
+ let boat=boatArt()
+ for y in 0..32 {
+  for x in 0..32 {
+   let c=boat[y].byte(x)
+   let shade:u8=if c==46 {0} else if c>=97 {c-87} else {c-48}
+   dotAt(mut rom,0x380+(x/8)*4+y/8,x,y,shade.to_u64())
+  }
+ }
+ for turn in 0..4 {for y in 0..16 {for x in 0..16 {dotAt(mut rom,0x390+turn*4+(x/8)*2+y/8,x,y,starDot(turn,x,y))}}}
+ let digits:Vec<u64> = [0x7b6f,0x2492,0x73e7,0x73cf,0x5bc9,0x79cf,0x79ef,0x7249,0x7bef,0x7bcf]
+ for n in 0..10 {
+  for y in 0..15 {
+   for x in 0..12 {
+    let on=x<11 && ((digits[n]>>(14-(y/3)*3-x/4))&1)==1
+    if on {dotAt(mut rom,0x3a0+n*4+(x/8)*2+y/8,x,y,if y<9 {10} else {5})}
+   }
+  }
+ }
+ rom
+}

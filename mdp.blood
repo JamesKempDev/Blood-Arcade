@@ -1,0 +1,401 @@
+namespace orbit
+
+// Mega Drive picture unit. Two scrolling planes, a window and up to eighty
+// sprites, drawn one line at a time as each line begins.
+@derive(std.Json)
+pub struct Mdp {
+ ram:Vec<u8> = [],colors:Vec<u16> = [],slide:Vec<u16> = [],regs:Vec<u64> = [],list:Vec<u8> = [],screen:Vec<u16> = [],
+ a:u64=0,code:u64=0,second:bool=false,fill:bool=false,busy:u64=0,fetched:u64=0,
+ line:u64=0,lines:u64=262,start:u64=0,span:u64=488,part:u64=0,phase:u64=0,count:u64=0,lineIrq:bool=false,frame:bool=false,
+ over:bool=false,hit:bool=false,odd:bool=false,latched:u64=0,wide:u64=320,tall:u64=224,mask:bool=false
+}
+// Work space for the line being drawn, left out of snapshots.
+@derive(std.Json)
+pub struct Strips {back:Vec<u8> = [],front:Vec<u8> = [],figures:Vec<u8> = []}
+const DOTS:u64=488
+pub fn startMdp(mut v:Mdp) {
+ v=Mdp{ram:Vec.filled<u8>(65536,0),colors:Vec.filled<u16>(64,0),slide:Vec.filled<u16>(64,0),regs:Vec.filled<u64>(32,0),
+ list:Vec.filled<u8>(1024,0),screen:Vec.filled<u16>(76800,0)}
+ v.regs[15]=2
+ v.regs[12]=0x81
+ v.regs[1]=4
+}
+pub fn startStrips(mut s:Strips) {s=Strips{back:Vec.filled<u8>(400,0),front:Vec.filled<u8>(400,0),figures:Vec.filled<u8>(400,0)}}
+pub fn mdpLevel(v:Mdp)->u64 {if v.frame && (v.regs[1]&32)!=0 {6} else if v.lineIrq && (v.regs[0]&16)!=0 {4} else {0}}
+pub fn mdpTaken(mut v:Mdp,level:u64) {if level==6 {v.frame=false} else if level==4 {v.lineIrq=false}}
+priv fn listBase(v:Mdp)->u64 {(v.regs[5]&if v.wide==320 {126} else {127})<<9}
+// Every byte written also feeds the copy of the sprite list kept in the chip.
+priv fn pokeMdp(mut v:Mdp,a:u64,x:u64) {
+ v.ram[a]=x.to_u8()
+ let from=listBase(v)
+ if a>=from && a<from+640 {v.list[a-from]=x.to_u8()}
+}
+// Red, green and blue with three bits each, packed together.
+priv fn packed(x:u64)->u16 {(((x>>1)&7)|((x>>2)&0x38)|((x>>3)&0x1c0)).to_u16()}
+priv fn placeMdp(mut v:Mdp,x:u64) {
+ let kind=v.code&15
+ let a=v.a
+ if kind==1 {
+  if (a&1)==0 {pokeMdp(mut v,a,x>>8);pokeMdp(mut v,a^1,x&255)} else {pokeMdp(mut v,a,x>>8);pokeMdp(mut v,a^1,x&255)}
+ } else if kind==3 {v.colors[(a>>1)&63]=packed(x)}
+ else if kind==5 {if (a&127)<80 {v.slide[(a>>1)&63]=(x&0x7ff).to_u16()}}
+ v.a=(a+v.regs[15])&65535
+}
+pub fn mdpRead(mut v:Mdp)->u64 {
+ v.second=false
+ let a=v.a
+ let kind=v.code&15
+ v.a=(a+v.regs[15])&65535
+ if kind==0 {return (v.ram[a&0xfffe].to_u64()<<8)|v.ram[a|1].to_u64()}
+ if kind==8 {let c=v.colors[(a>>1)&63].to_u64();return ((c&7)<<1)|((c&0x38)<<2)|((c&0x1c0)<<3)}
+ if kind==4 {return if (a&127)<80 {v.slide[(a>>1)&63].to_u64()} else {0}}
+ 0
+}
+// Words per line the chip can move while showing a picture, and while not.
+priv fn pace(v:Mdp,resting:bool)->u64 {
+ let wide=v.wide==320
+ if resting {if wide {205} else {167}} else if wide {18} else {16}
+}
+priv fn resting(v:Mdp)->bool {(v.regs[1]&64)==0 || v.line>=v.tall}
+pub fn mdpWrite(mut g:Mega,x:u64) {
+ g.vdp.second=false
+ if g.vdp.fill {
+  // The first word arms a fill, which then repeats its high byte.
+  g.vdp.fill=false
+  placeMdp(mut g.vdp,x)
+  let n=g.vdp.regs[19]|(g.vdp.regs[20]<<8)
+  if n==0 {n=65536}
+  let high=x>>8
+  let kind=g.vdp.code&15
+  for _ in 0..n {
+   if kind==1 {let a=g.vdp.a^1;pokeMdp(mut g.vdp,a,high);g.vdp.a=(g.vdp.a+g.vdp.regs[15])&65535} else {placeMdp(mut g.vdp,x)}
+  }
+  g.vdp.regs[19]=0
+  g.vdp.regs[20]=0
+  let from=(g.vdp.regs[21]+n)&65535
+  g.vdp.regs[21]=from&255
+  g.vdp.regs[22]=from>>8
+  g.vdp.busy=g.ticks+n*DOTS/pace(g.vdp,resting(g.vdp))
+  return
+ }
+ placeMdp(mut g.vdp,x)
+}
+pub fn mdpControl(mut g:Mega,x:u64) {
+ if !g.vdp.second {
+  if (x&0xc000)==0x8000 {
+   let r=(x>>8)&31
+   if r<24 && ((g.vdp.regs[1]&4)!=0 || r<11) {setMdp(mut g,r,x&255)}
+   return
+  }
+  g.vdp.second=true
+  g.vdp.code=(g.vdp.code&0x3c)|(x>>14)
+  g.vdp.a=(g.vdp.a&0xc000)|(x&0x3fff)
+  return
+ }
+ g.vdp.second=false
+ g.vdp.code=(g.vdp.code&3)|((x>>2)&0x3c)
+ g.vdp.a=(g.vdp.a&0x3fff)|((x&3)<<14)
+ if (g.vdp.code&32)!=0 && (g.vdp.regs[1]&16)!=0 {
+  let kind=g.vdp.regs[23]>>6
+  if kind<2 {fetchMdp(mut g)} else if kind==2 {g.vdp.fill=true} else {duplicate(mut g)}
+  g.vdp.code&=31
+ }
+}
+priv fn setMdp(mut g:Mega,r:u64,x:u64) {
+ if r==0 && (x&2)!=0 && (g.vdp.regs[0]&2)==0 {g.vdp.latched=beam(g)}
+ g.vdp.regs[r]=x
+ if r==12 || r==1 {
+  // A new width or height starts with the next frame, or at once if hidden.
+  if g.vdp.line>=g.vdp.tall || (g.vdp.regs[1]&64)==0 {fitMdp(mut g.vdp)}
+ }
+}
+priv fn fitMdp(mut v:Mdp) {
+ let wide:u64=if (v.regs[12]&1)!=0 {320} else {256}
+ let tall:u64=if (v.regs[1]&8)!=0 && v.lines==313 {240} else {224}
+ v.wide=wide
+ v.tall=tall
+}
+// A transfer from cartridge or work RAM stops the processor until it is done.
+priv fn fetchMdp(mut g:Mega) {
+ let n=g.vdp.regs[19]|(g.vdp.regs[20]<<8)
+ if n==0 {n=65536}
+ let from=((g.vdp.regs[23]&127)<<17)|(g.vdp.regs[22]<<9)|(g.vdp.regs[21]<<1)
+ let units=if (g.vdp.code&15)==1 {n*2} else {n}
+ for _ in 0..n {
+  let x=megaRead(mut g,from)
+  placeMdp(mut g.vdp,x)
+  // Only the low bits count up, so a transfer wraps inside 128 KB.
+  from=(from&0xfe0000)|((from+2)&0x1ffff)
+ }
+ g.vdp.regs[19]=0
+ g.vdp.regs[20]=0
+ g.vdp.regs[21]=(from>>1)&255
+ g.vdp.regs[22]=(from>>9)&255
+ // Walk the lines it covers, because a hidden line moves far more.
+ let line=g.vdp.line
+ let left=DOTS-(if g.ticks>g.vdp.start {g.ticks-g.vdp.start} else {0})%DOTS
+ let hidden=(g.vdp.regs[1]&64)==0
+ while units>0 {
+  let rate=pace(g.vdp,hidden || line>=g.vdp.tall)
+  let room=rate*left/DOTS
+  if units<=room {g.ticks+=units*DOTS/rate;units=0} else {
+   units-=room
+   g.ticks+=left
+   left=DOTS
+   line+=1
+   if line>=g.vdp.lines {line=0}
+  }
+ }
+ g.vdp.busy=g.ticks
+}
+priv fn duplicate(mut g:Mega) {
+ let n=g.vdp.regs[19]|(g.vdp.regs[20]<<8)
+ if n==0 {n=65536}
+ let from=g.vdp.regs[21]|(g.vdp.regs[22]<<8)
+ for _ in 0..n {
+  let x=g.vdp.ram[from^1].to_u64()
+  let a=g.vdp.a^1
+  pokeMdp(mut g.vdp,a,x)
+  g.vdp.a=(g.vdp.a+g.vdp.regs[15])&65535
+  from=(from+1)&65535
+ }
+ g.vdp.regs[19]=0
+ g.vdp.regs[20]=0
+ g.vdp.regs[21]=from&255
+ g.vdp.regs[22]=from>>8
+ g.vdp.busy=g.ticks+n*2*DOTS/pace(g.vdp,resting(g.vdp))
+}
+priv fn since(g:Mega)->u64 {
+ let t=if g.ticks>g.vdp.start {g.ticks-g.vdp.start} else {0}
+ if t>=DOTS {DOTS-1} else {t}
+}
+// The two beam counters. Both jump while the beam flies back.
+priv fn beam(g:Mega)->u64 {
+ let t=since(g)
+ let h=if g.vdp.wide==320 {let i=(166+t*211/DOTS)%211;if i<183 {i} else {i+45}} else {let i=(133+t*171/DOTS)%171;if i<148 {i} else {i+85}}
+ let y=g.vdp.line
+ let top:u64=if g.vdp.lines==262 {235} else if g.vdp.tall==240 {267} else {259}
+ let v=if y<top {y} else {y+512-g.vdp.lines}
+ // Double height shows the ninth bit in place of the first.
+ if (g.vdp.regs[12]&2)!=0 {v=if (g.vdp.regs[12]&4)!=0 {((v<<1)&0xfe)|((v>>7)&1)} else {(v&0xfe)|((v>>8)&1)}}
+ ((v&255)<<8)|h
+}
+pub fn mdpBeam(g:Mega)->u64 {if (g.vdp.regs[0]&2)!=0 {g.vdp.latched} else {beam(g)}}
+pub fn mdpStatus(mut g:Mega)->u64 {
+ g.vdp.second=false
+ let t=since(g)
+ let x=0x3600|flag(g.vdp.frame || g.vdp.mask,128)|flag(g.vdp.over,64)|flag(g.vdp.hit,32)|flag(g.vdp.odd && (g.vdp.regs[12]&2)!=0,16)|
+ flag(resting(g.vdp),8)|flag(t<110,4)|flag(g.ticks<g.vdp.busy,2)|flag(g.vdp.lines==313,1)
+ g.vdp.over=false
+ g.vdp.hit=false
+ x
+}
+// Moves on to the present moment. Each line begins as the previous picture
+// ends, so a line handler has the blank to prepare the next one.
+pub fn mdpRun(mut g:Mega) {
+ while true {
+  let t=if g.ticks>g.vdp.start {g.ticks-g.vdp.start} else {0}
+  if g.vdp.phase==0 {
+   if t<110 {return}
+   g.vdp.phase=1
+   if g.vdp.line==g.vdp.tall {
+    g.vdp.frame=true
+    g.vdp.mask=true
+    g.side.ring=true
+    g.done=true
+   } else if g.vdp.line==g.vdp.tall+1 {g.side.ring=false}
+   if g.vdp.line<g.vdp.tall {drawMdp(mut g.vdp,mut g.fixed.strips)}
+  }
+  if t<g.vdp.span {return}
+  // A line is 3420 clock ticks, which is four sevenths of a cycle over 488.
+  g.vdp.start+=g.vdp.span
+  g.vdp.part+=4
+  g.vdp.span=DOTS
+  if g.vdp.part>=7 {g.vdp.part-=7;g.vdp.span=DOTS+1}
+  g.vdp.phase=0
+  g.vdp.line+=1
+  if g.vdp.line>=g.vdp.lines {
+   g.vdp.line=0
+   g.vdp.mask=false
+   g.vdp.odd= !g.vdp.odd
+   fitMdp(mut g.vdp)
+  }
+  if g.vdp.line<=g.vdp.tall && g.vdp.line>0 {
+   if g.vdp.count==0 {g.vdp.count=g.vdp.regs[10];g.vdp.lineIrq=true} else {g.vdp.count-=1}
+  } else {g.vdp.count=g.vdp.regs[10]}
+ }
+}
+
+// One cell row at a place in a strip. The strips start 32 pixels early.
+priv fn cellRow(ram:Vec<u8>,mut strip:Vec<u8>,entry:u64,row:u64,x:u64,double:bool) {
+ let tall:u64=if double {15} else {7}
+ let y=if (entry&0x1000)!=0 {tall-row} else {row}
+ let from=if double {((entry&0x3ff)<<6)+y*4} else {((entry&0x7ff)<<5)+y*4}
+ let look=((entry>>9)&0x70).to_u8()
+ let bits=(ram[from].to_u32()<<24)|(ram[from+1].to_u32()<<16)|(ram[from+2].to_u32()<<8)|ram[from+3].to_u32()
+ if bits==0 {
+  let edge=look&64
+  for i in 0..8 {strip[x+i]=edge}
+  return
+ }
+ let flip=(entry&0x800)!=0
+ for i in 0..8 {
+  let shift:u32=if flip {i.to_u32()*4} else {28-i.to_u32()*4}
+  let c=((bits>>shift)&15).to_u8()
+  strip[x+i]=look|c
+ }
+}
+priv fn cellsOf(code:u64)->u64 {if code==1 {64} else if code==3 {128} else {32}}
+priv fn drawPlane(v:Mdp,mut strip:Vec<u8>,which:u64,y:u64,double:bool) {
+ let base=if which==0 {(v.regs[2]&56)<<10} else {(v.regs[4]&7)<<13}
+ let across=cellsOf(v.regs[16]&3)
+ let down=cellsOf((v.regs[16]>>4)&3)
+ // The chip cannot hold more than 4096 cells.
+ if across==128 {down=32} else if across==64 && down==128 {down=64}
+ let table=(v.regs[13]&63)<<10
+ let mode=v.regs[11]&3
+ let row=if mode==3 {v.line} else if mode==2 {v.line&0xf8} else if mode==1 {v.line&7} else {0}
+ let at=(table+row*4+which*2)&65535
+ let slide=((v.ram[at].to_u64()<<8)|v.ram[at+1].to_u64())&1023
+ let fine=slide&15
+ let shift=(slide>>4)*2
+ let columns=v.wide/16+1
+ let split=(v.regs[11]&4)!=0
+ let size:u64=if double {4} else {3}
+ for c in 0..columns {
+  let up=if !split {v.slide[which].to_u64()} else if c==0 {if v.wide==320 {(v.slide[38]&v.slide[39]).to_u64()} else {0}} else {v.slide[(c-1)*2+which].to_u64()}
+  let line=y+up
+  let cy=(line>>size)&(down-1)
+  let ry=line&((1<<size)-1)
+  for half in 0..2 {
+   let cx=(c*2+half+254+1024-shift)&(across-1)
+   let p=(base+(cy*across+cx)*2)&65534
+   let entry=(v.ram[p].to_u64()<<8)|v.ram[p+1].to_u64()
+   cellRow(v.ram,mut strip,entry,ry,16+c*16+fine+half*8,double)
+  }
+ }
+}
+priv fn drawWindow(v:Mdp,mut strip:Vec<u8>,y:u64,double:bool) {
+ let edge=(v.regs[18]&31)*8
+ let whole=if (v.regs[18]&128)!=0 {v.line>=edge} else {v.line<edge}
+ let cut=(v.regs[17]&31)*2
+ let last=v.wide/8
+ if cut>last {cut=last}
+ let from:u64=if whole {0} else if (v.regs[17]&128)!=0 {cut} else {0}
+ let to=if whole || (v.regs[17]&128)!=0 {last} else {cut}
+ let across:u64=if v.wide==320 {64} else {32}
+ let base=(v.regs[3]&if v.wide==320 {60} else {62})<<10
+ let size:u64=if double {4} else {3}
+ for c in from..to {
+  let p=(base+((y>>size)*across+c)*2)&65534
+  let entry=(v.ram[p].to_u64()<<8)|v.ram[p+1].to_u64()
+  cellRow(v.ram,mut strip,entry,y&((1<<size)-1),32+c*8,double)
+ }
+}
+priv fn drawFigures(mut v:Mdp,mut strip:Vec<u8>,y:u64,double:bool) {
+ let limit:u64=if v.wide==320 {80} else {64}
+ let room=v.wide/16
+ let dots=v.wide
+ let base=listBase(v)
+ let next:u64=0
+ let seen:u64=0
+ let far=false
+ for _ in 0..limit {
+  let i=next*8
+  let top=((v.list[i].to_u64()<<8)|v.list[i+1].to_u64())&if double {1023} else {511}
+  let shape=v.list[i+2].to_u64()
+  next=v.list[i+3].to_u64()&127
+  let high=(shape&3)+1
+  let wide=((shape>>2)&3)+1
+  let step:u64=if double {16} else {8}
+  let line=y+if double {256} else {128}
+  if line>=top && line<top+high*step {
+   if seen==room {v.over=true;return}
+   seen+=1
+   let a=(base+i+4)&65535
+   let entry=(v.ram[a].to_u64()<<8)|v.ram[a+1].to_u64()
+   let x=((v.ram[a+2].to_u64()<<8)|v.ram[a+3].to_u64())&511
+   // A figure at the far left hides everything after it on this line.
+   if x==0 {if far {return}} else {far=true}
+   let row=line-top
+   if (entry&0x1000)!=0 {row=high*step-1-row}
+   for c in 0..wide {
+    if dots==0 {v.over=true;return}
+    dots-=8
+    let col=if (entry&0x800)!=0 {wide-1-c} else {c}
+    let left=x+c*8
+    if left<=120 || left>=128+v.wide {continue}
+    let cell=entry+col*high+row/step
+    let from=(if double {((cell&0x3ff)<<6)} else {((cell&0x7ff)<<5)})+(row&(step-1))*4
+    let look=((entry>>9)&0x70).to_u8()
+    for k in 0..8 {
+     let n=if (entry&0x800)!=0 {7-k} else {k}
+     let b=v.ram[from+n/2]
+     let color=if (n&1)==0 {b>>4} else {b&15}
+     if color==0 {continue}
+     let at=left+k-96
+     if (strip[at]&15)!=0 {v.hit=true} else {strip[at]=look|color}
+    }
+   }
+  }
+  if next==0 || next>=limit {return}
+ }
+}
+priv fn drawMdp(mut v:Mdp,mut s:Strips) {
+ let row=v.line*v.wide
+ let ground=(v.regs[7]&63)
+ if (v.regs[1]&64)==0 {
+  let c=v.colors[ground]
+  for x in 0..v.wide {v.screen[row+x]=c}
+  return
+ }
+ let double=(v.regs[12]&6)==6
+ let y=if double {v.line*2+if v.odd {1} else {0}} else {v.line}
+ drawPlane(v,mut s.back,1,y,double)
+ drawPlane(v,mut s.front,0,y,double)
+ drawWindow(v,mut s.front,y,double)
+ for x in 32..352 {s.figures[x]=0}
+ drawFigures(mut v,mut s.figures,y,double)
+ let deep=(v.regs[12]&8)!=0
+ let bare:u64=if (v.regs[0]&32)!=0 {8} else {0}
+ for x in 0..v.wide {
+  let b=s.back[x+32]
+  let a=s.front[x+32]
+  let f=s.figures[x+32]
+  let seenF=(f&15)!=0
+  let seenA=(a&15)!=0
+  let seenB=(b&15)!=0
+  if !deep {
+   let c=if seenF && (f&64)!=0 {f} else if seenA && (a&64)!=0 {a} else if seenB && (b&64)!=0 {b} else if seenF {f} else if seenA {a} else if seenB {b} else {ground.to_u8()}
+   v.screen[row+x]=v.colors[(c&63).to_u64()]
+   continue
+  }
+  // Shadow darkens cells without priority. Two sprite colours are not drawn
+  // but brighten or darken what lies under them.
+  let shade:u64=if ((a|b)&64)!=0 {1} else {0}
+  let under=if seenA && (a&64)!=0 {a} else if seenB && (b&64)!=0 {b} else if seenA {a} else if seenB {b} else {ground.to_u8()}
+  let shows=seenF && ((f&64)!=0 || !((seenA && (a&64)!=0) || (seenB && (b&64)!=0)))
+  let c=under
+  if shows {
+   let k=f&63
+   if k==62 {shade+=1} else if k==63 {shade=0}
+   else {
+    c=f
+    if (f&64)!=0 || (f&15)==14 {shade=1}
+   }
+  }
+  v.screen[row+x]=v.colors[(c&63).to_u64()]|(if shade==0 {512} else if shade==2 {1024} else {0})
+ }
+ if bare>0 {let c=v.colors[ground];for x in 0..8 {v.screen[row+x]=c}}
+}
+// Screen numbers hold nine bits of colour and two of shade.
+pub fn mdpColor(n:u64)->u32 {
+ let normal:Vec<u32> = [0,52,87,116,144,172,206,255]
+ let dark:Vec<u32> = [0,29,52,70,87,101,116,130]
+ let bright:Vec<u32> = [130,144,158,172,187,206,228,255]
+ let mode=n>>9
+ let r=n&7
+ let g=(n>>3)&7
+ let b=(n>>6)&7
+ if mode==1 {(dark[r]<<16)|(dark[g]<<8)|dark[b]} else if mode==2 {(bright[r]<<16)|(bright[g]<<8)|bright[b]} else {(normal[r]<<16)|(normal[g]<<8)|normal[b]}
+}

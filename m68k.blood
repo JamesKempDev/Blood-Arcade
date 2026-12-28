@@ -1,0 +1,824 @@
+namespace orbit
+
+// 68000 processor for the Mega Drive. Every bus access costs four cycles and
+// is charged as it happens. Instructions add only their internal time on top.
+@derive(std.Json)
+pub struct Cpu68 {
+ // Data registers 0 to 7, then address registers. The stack pointer that is
+ // not in use waits in spare.
+ r:Vec<u64> = [], spare:u64=0, pc:u64=0, high:u64=0x27,
+ // Extend 16, negative 8, zero 4, overflow 2, carry 1.
+ f:u64=0, stopped:bool=false, odd:bool=false, lost:u64=0, op:u64=0,
+ // The address found by the last memory operand.
+ at:u64=0
+}
+const ALL:u64=0xffffffff
+priv fn sized(z:u64)->u64 {if z==0 {255} else if z==1 {65535} else {ALL}}
+priv fn topBit(z:u64)->u64 {if z==0 {128} else if z==1 {32768} else {0x80000000}}
+priv fn widen16(v:u64)->u64 {if (v&0x8000)!=0 {v|0xffff0000} else {v}}
+priv fn widen8(v:u64)->u64 {if (v&0x80)!=0 {v|0xffffff00} else {v}}
+priv fn widen(v:u64,z:u64)->u64 {if z==0 {widen8(v)} else if z==1 {widen16(v)} else {v}}
+priv fn sum32(a:u64,b:u64)->u64 {(a+b)&ALL}
+priv fn less32(a:u64,b:u64)->u64 {(a+0x100000000-b)&ALL}
+
+priv fn word68(mut g:Mega)->u64 {
+ let pc=g.cpu.pc
+ g.ticks+=4
+ g.cpu.pc=(pc+2)&ALL
+ if pc<0x400000 && pc+1<g.size {
+  return (g.side.fixed.rom[pc].to_u64()<<8)|g.side.fixed.rom[pc+1].to_u64()
+ }
+ megaRead(mut g,pc&0xfffffe)
+}
+priv fn long68(mut g:Mega)->u64 {let hi=word68(mut g);(hi<<16)|word68(mut g)}
+priv fn get68(mut g:Mega,a:u64,z:u64)->u64 {
+ g.ticks+=4
+ if z==0 {
+  return megaRead8(mut g,a&0xffffff)
+ }
+ if (a&1)!=0 {g.cpu.odd=true;g.cpu.lost=a;return 0}
+ let w=megaRead(mut g,a&0xffffff)
+ if z==1 {return w}
+ g.ticks+=4
+ (w<<16)|megaRead(mut g,(a+2)&0xffffff)
+}
+priv fn put68(mut g:Mega,a:u64,z:u64,v:u64) {
+ g.ticks+=4
+ if z==0 {megaWrite8(mut g,a&0xffffff,v&255);return}
+ if (a&1)!=0 {g.cpu.odd=true;g.cpu.lost=a;return}
+ if z==1 {megaWrite(mut g,a&0xffffff,v&65535);return}
+ megaWrite(mut g,a&0xffffff,(v>>16)&65535)
+ g.ticks+=4
+ megaWrite(mut g,(a+2)&0xffffff,v&65535)
+}
+priv fn push68(mut g:Mega,v:u64,z:u64) {
+ let sp=less32(g.cpu.r[15],z*2)
+ g.cpu.r[15]=sp
+ put68(mut g,sp,z,v)
+}
+priv fn pop68(mut g:Mega,z:u64)->u64 {
+ let sp=g.cpu.r[15]
+ g.cpu.r[15]=sum32(sp,z*2)
+ get68(mut g,sp,z)
+}
+priv fn setStatus(mut c:Cpu68,v:u64) {
+ let next=(v>>8)&0xa7
+ if ((next^c.high)&32)!=0 {
+  let sp=c.r[15]
+  c.r[15]=c.spare
+  c.spare=sp
+ }
+ c.high=next
+ c.f=v&31
+}
+// Enters a handler. The extra time covers what is not a bus access.
+priv fn trap68(mut g:Mega,vector:u64,extra:u64) {
+ let old=(g.cpu.high<<8)|g.cpu.f
+ let next=((g.cpu.high|32)&0x27)<<8
+ setStatus(mut g.cpu,next|(old&31))
+ let pc=g.cpu.pc
+ push68(mut g,pc,2)
+ push68(mut g,old,1)
+ g.cpu.pc=get68(mut g,vector*4,2)
+ g.ticks+=extra
+}
+priv fn illegal68(mut g:Mega,vector:u64) {
+ g.cpu.pc=less32(g.cpu.pc,2)
+ trap68(mut g,vector,10)
+}
+priv fn indexed68(mut g:Mega,base:u64)->u64 {
+ let w=word68(mut g)
+ g.ticks+=2
+ let x=g.cpu.r[w>>12]
+ if (w&0x800)==0 {x=widen16(x&65535)}
+ sum32(sum32(base,widen8(w&255)),x)
+}
+// Works out where a memory operand lives. Immediate data is handled apart.
+priv fn place68(mut g:Mega,mode:u64,n:u64,z:u64)->u64 {
+ let a=if mode<7 {g.cpu.r[8+n]} else {0}
+ let step:u64=if z==0 {if n==7 {2} else {1}} else {z*2}
+ let at=if mode==2 {a}
+ else if mode==3 {g.cpu.r[8+n]=sum32(a,step);a}
+ else if mode==4 {
+  let to=less32(a,step)
+  g.cpu.r[8+n]=to
+  g.ticks+=2
+  to
+ } else if mode==5 {sum32(a,widen16(word68(mut g)))}
+ else if mode==6 {indexed68(mut g,a)}
+ else if n==0 {widen16(word68(mut g))}
+ else if n==1 {long68(mut g)}
+ else if n==2 {let pc=g.cpu.pc;sum32(pc,widen16(word68(mut g)))}
+ else {let pc=g.cpu.pc;indexed68(mut g,pc)}
+ g.cpu.at=at
+ at
+}
+priv fn read68(mut g:Mega,mode:u64,n:u64,z:u64)->u64 {
+ if mode<2 {return g.cpu.r[mode*8+n]&sized(z)}
+ if mode==7 && n==4 {return if z==2 {long68(mut g)} else {word68(mut g)&sized(z)}}
+ let a=place68(mut g,mode,n,z)
+ get68(mut g,a,z)
+}
+// Writes to the place the last read came from.
+priv fn back68(mut g:Mega,mode:u64,n:u64,z:u64,v:u64) {
+ if mode<2 {setReg68(mut g.cpu,mode*8+n,z,v)} else {let a=g.cpu.at;put68(mut g,a,z,v)}
+}
+priv fn setReg68(mut c:Cpu68,n:u64,z:u64,v:u64) {
+ let m=sized(z)
+ c.r[n]=if z==2 {v&m} else {(c.r[n]&(ALL^m))|(v&m)}
+}
+priv fn writes68(mode:u64,n:u64)->bool {mode<7 || n<2}
+priv fn nz(v:u64,z:u64)->u64 {(if v==0 {4} else {0})|if (v&topBit(z))!=0 {8} else {0}}
+priv fn plain68(mut c:Cpu68,v:u64,z:u64) {c.f=(c.f&16)|nz(v,z)}
+priv fn add68(mut c:Cpu68,s:u64,d:u64,z:u64)->u64 {
+ let m=sized(z)
+ let sum=s+d
+ let r=sum&m
+ c.f=nz(r,z)|(if sum>m {17} else {0})|if ((s^r)&(d^r)&topBit(z))!=0 {2} else {0}
+ r
+}
+priv fn sub68(mut c:Cpu68,s:u64,d:u64,z:u64)->u64 {
+ let m=sized(z)
+ let r=(d+m+1-s)&m
+ c.f=nz(r,z)|(if s>d {17} else {0})|if ((s^d)&(r^d)&topBit(z))!=0 {2} else {0}
+ r
+}
+priv fn cmp68(mut c:Cpu68,s:u64,d:u64,z:u64) {
+ let x=c.f&16
+ let _=sub68(mut c,s,d,z)
+ c.f=(c.f&15)|x
+}
+// The extended forms only ever clear the zero flag.
+priv fn addx68(mut c:Cpu68,s:u64,d:u64,z:u64)->u64 {
+ let m=sized(z)
+ let sum=s+d+((c.f>>4)&1)
+ let r=sum&m
+ let zero=if r==0 {c.f&4} else {0}
+ c.f=(nz(r,z)&8)|zero|(if sum>m {17} else {0})|if ((s^r)&(d^r)&topBit(z))!=0 {2} else {0}
+ r
+}
+priv fn subx68(mut c:Cpu68,s:u64,d:u64,z:u64)->u64 {
+ let m=sized(z)
+ let x=(c.f>>4)&1
+ let r=(d+m+1-s+m+1-x)&m
+ let zero=if r==0 {c.f&4} else {0}
+ c.f=(nz(r,z)&8)|zero|(if s+x>d {17} else {0})|if ((s^d)&(r^d)&topBit(z))!=0 {2} else {0}
+ r
+}
+priv fn addBcd(mut c:Cpu68,x:u64,y:u64)->u64 {
+ let ss=x+y+((c.f>>4)&1)
+ let no=ss^0x1ff
+ let bc=((x&y)|(no&x)|(no&y))&0x88
+ let dc=(((ss+0x66)^ss)&0x110)>>1
+ let fix=(bc|dc)-((bc|dc)>>2)
+ let rr=ss+fix
+ let r=rr&255
+ let carry=((bc|(ss&(rr^0xfff)))>>7)&1
+ c.f=(if r==0 {c.f&4} else {0})|(carry*17)|((((ss^0xfff)&rr)>>6)&2)|((r>>4)&8)
+ r
+}
+priv fn subBcd(mut c:Cpu68,y:u64,x:u64)->u64 {
+ let dd=(x+1024-y-((c.f>>4)&1))&0x3ff
+ let bc=(((x^255)&y)|(dd&(x^255))|(dd&y))&0x88
+ let fix=bc-(bc>>2)
+ let rr=(dd+1024-fix)&0x3ff
+ let r=rr&255
+ let carry=((bc|((dd^0x3ff)&rr))>>7)&1
+ c.f=(if r==0 {c.f&4} else {0})|(carry*17)|(((dd&(rr^0x3ff))>>6)&2)|((r>>4)&8)
+ r
+}
+priv fn holds68(f:u64,cc:u64)->bool {
+ let k=cc>>1
+ let n=(f>>3)&1
+ let v=(f>>1)&1
+ let yes=if k==0 {true} else if k==1 {(f&5)==0} else if k==2 {(f&1)==0} else if k==3 {(f&4)==0}
+ else if k==4 {v==0} else if k==5 {n==0} else if k==6 {n==v} else {n==v && (f&4)==0}
+ yes==((cc&1)==0)
+}
+// Shifts and rotations: kind 0 arithmetic, 1 logical, 2 through X, 3 plain.
+priv fn shift68(mut c:Cpu68,kind:u64,left:bool,n:u64,v:u64,z:u64)->u64 {
+ let m=sized(z)
+ let top=topBit(z)
+ let width:u64=8<<z
+ let x=c.f&16
+ if n==0 {
+  c.f=x|nz(v,z)|if kind==2 {x>>4} else {0}
+  return v
+ }
+ if kind==3 {
+  let k=n%width
+  let r=if left {((v<<k)|(v>>(width-k)))&m} else {((v>>k)|(v<<(width-k)))&m}
+  c.f=x|nz(r,z)|if left {r&1} else if (r&top)!=0 {1} else {0}
+  return r
+ }
+ if kind==2 {
+  let k=n%(width+1)
+  let all=v|((x>>4)<<width)
+  let whole=width+1
+  let r=if k==0 {all} else if left {(all<<k)|(all>>(whole-k))} else {(all>>k)|(all<<(whole-k))}
+  let carry=(r>>width)&1
+  r&=m
+  c.f=nz(r,z)|(carry*17)
+  return r
+ }
+ if left {
+  let r=if n<=width {(v<<n)&m} else {0}
+  let carry=if n<=width {(v>>(width-n))&1} else {0}
+  let over:u64=0
+  if kind==0 {
+   // Overflow means the sign changed at any point along the way.
+   if n>=width {if v!=0 {over=2}} else {
+    let seen=(m^(m>>(n+1)))&v
+    if seen!=0 && seen!=(m^(m>>(n+1))) {over=2}
+   }
+  }
+  c.f=nz(r,z)|(carry*17)|over
+  return r
+ }
+ let fill=kind==0 && (v&top)!=0
+ let r=if n>=width {if fill {m} else {0}} else {(v>>n)|if fill {m^(m>>n)} else {0}}
+ let carry=if n<=width {(v>>(n-1))&1} else if fill {1} else {0}
+ c.f=nz(r,z)|(carry*17)
+ r
+}
+priv fn onesIn(v:u64)->u64 {
+ let n:u64=0
+ let x=v
+ while x!=0 {n+=1;x&=x-1}
+ n
+}
+priv fn divideTime(top:u64,low:u64)->u64 {
+ let t:u64=38
+ let rest=top
+ let by=low<<16
+ for _ in 0..15 {
+  let was=rest
+  rest=(rest<<1)&ALL
+  if (was&0x80000000)!=0 {rest=less32(rest,by)}
+  else {
+   t+=2
+   if rest>=by {rest-=by;t-=1}
+  }
+ }
+ t*2
+}
+priv fn divide68(mut g:Mega,signed:bool,by:u64,n:u64) {
+ let top=g.cpu.r[n]
+ if by==0 {
+  g.cpu.f&=16
+  trap68(mut g,5,14)
+  return
+ }
+ if !signed {
+  if (top>>16)>=by {g.ticks+=6;g.cpu.f=(g.cpu.f&16)|10;return}
+  g.ticks+=divideTime(top,by)-4
+  let q=top/by
+  g.cpu.r[n]=((top%by)<<16)|q
+  plain68(mut g.cpu,q,1)
+  return
+ }
+ let minus=(top&0x80000000)!=0
+ let under=(by&0x8000)!=0
+ let a=if minus {0x100000000-top} else {top}
+ let b=if under {65536-by} else {by}
+ let time:u64=if minus {14} else {12}
+ if (a>>16)>=b {g.ticks+=time;g.cpu.f=(g.cpu.f&16)|10;return}
+ let q=a/b
+ let rest=a%b
+ time+=if under {106} else if minus {108} else {104}
+ let zeros=15-onesIn((q>>1)&0x7fff)
+ g.ticks+=time+zeros*2
+ let flip=minus!=under
+ if q>(if flip {0x8000} else {0x7fff}) {g.cpu.f=(g.cpu.f&16)|10;return}
+ if flip {q=(65536-q)&65535}
+ if minus {rest=(65536-rest)&65535}
+ g.cpu.r[n]=(rest<<16)|q
+ plain68(mut g.cpu,q,1)
+}
+pub fn reset68(mut g:Mega) {
+ g.cpu=Cpu68{r:Vec.filled<u64>(16,0)}
+ g.cpu.r[15]=get68(mut g,0,2)
+ g.cpu.pc=get68(mut g,4,2)
+}
+// Runs one instruction, or takes a waiting interrupt.
+pub fn step68(mut g:Mega) {
+ let level=megaLevel(g)
+ if level>(g.cpu.high&7) {
+  g.cpu.stopped=false
+  trap68(mut g,24+level,24)
+  g.cpu.high=(g.cpu.high&0xf8)|level
+  megaTaken(mut g,level)
+  return
+ }
+ if g.cpu.stopped {g.ticks+=4;return}
+ let tracing=(g.cpu.high&128)!=0 && !g.flat
+ let op=word68(mut g)
+ g.cpu.op=op
+ let line=op>>12
+ if line==0 {bits68(mut g,op)}
+ else if line<4 {move68(mut g,op,if line==1 {0} else if line==2 {2} else {1})}
+ else if line==4 {misc68(mut g,op)}
+ else if line==5 {quick68(mut g,op)}
+ else if line==6 {branch68(mut g,op)}
+ else if line==7 {
+  if (op&256)!=0 {illegal68(mut g,4)} else {
+   let v=widen8(op&255)
+   g.cpu.r[(op>>9)&7]=v
+   plain68(mut g.cpu,v,2)
+  }
+ }
+ else if line==8 || line==12 {logic68(mut g,op,line==12)}
+ else if line==9 || line==13 {sums68(mut g,op,line==13)}
+ else if line==11 {compare68(mut g,op)}
+ else if line==14 {turn68(mut g,op)}
+ else {illegal68(mut g,if line==10 {10} else {11})}
+ if g.cpu.odd {
+  // A word at an odd address. Few games do this on purpose.
+  g.cpu.odd=false
+  let lost=g.cpu.lost
+  let code=g.cpu.op
+  trap68(mut g,3,14)
+  push68(mut g,code,1)
+  push68(mut g,lost,2)
+  push68(mut g,5,1)
+  g.cpu.odd=false
+ }
+ if tracing {trap68(mut g,9,14)}
+}
+priv fn move68(mut g:Mega,op:u64,z:u64) {
+ let v=read68(mut g,(op>>3)&7,op&7,z)
+ let mode=(op>>6)&7
+ let n=(op>>9)&7
+ if mode==1 {
+  if z==0 {illegal68(mut g,4);return}
+  g.cpu.r[8+n]=widen(v,z)
+  return
+ }
+ if !writes68(mode,n) {illegal68(mut g,4);return}
+ plain68(mut g.cpu,v,z)
+ if mode==0 {setReg68(mut g.cpu,n,z,v);return}
+ let a=place68(mut g,mode,n,z)
+ if mode==4 {g.ticks-=2}
+ put68(mut g,a,z,v)
+}
+// Bit tests, immediate arithmetic and MOVEP share the first line.
+priv fn bits68(mut g:Mega,op:u64) {
+ let mode=(op>>3)&7
+ let n=op&7
+ let k=(op>>9)&7
+ if (op&256)!=0 && mode==1 {
+  let a=sum32(g.cpu.r[8+n],widen16(word68(mut g)))
+  let count:u64=if (op&64)!=0 {4} else {2}
+  if (op&128)!=0 {
+   for i in 0..count {let v=g.cpu.r[k]>>((count-1-i)*8);put68(mut g,(a+i*2)&ALL,0,v)}
+  } else {
+   let v:u64=0
+   for i in 0..count {v=(v<<8)|get68(mut g,(a+i*2)&ALL,0)}
+   setReg68(mut g.cpu,k,if count==4 {2} else {1},v)
+  }
+  return
+ }
+ if (op&256)!=0 || k==4 {
+  let bit=if (op&256)!=0 {g.cpu.r[k]} else {word68(mut g)}
+  let kind=(op>>6)&3
+  if mode==1 || (kind!=0 && !writes68(mode,n)) {illegal68(mut g,4);return}
+  if mode==0 {
+   bit&=31
+   let v=g.cpu.r[n]
+   let one=1<<bit
+   g.cpu.f=(g.cpu.f&27)|if (v&one)==0 {4} else {0}
+   g.ticks+=(if kind==0 || bit<16 {2} else {4})+if kind==2 {2} else {0}
+   g.cpu.r[n]=if kind==0 {v} else if kind==1 {v^one} else if kind==2 {v&(ALL^one)} else {v|one}
+   return
+  }
+  let v=read68(mut g,mode,n,0)
+  if mode==7 && n==4 {g.ticks+=2}
+  let one=1<<(bit&7)
+  g.cpu.f=(g.cpu.f&27)|if (v&one)==0 {4} else {0}
+  if kind!=0 {back68(mut g,mode,n,0,if kind==1 {v^one} else if kind==2 {v&(255^one)} else {v|one})}
+  return
+ }
+ let z=(op>>6)&3
+ if z==3 || k==7 {illegal68(mut g,4);return}
+ if mode==7 && n==4 && z==1 && (g.cpu.high&32)==0 {illegal68(mut g,8);return}
+ let s=if z==2 {long68(mut g)} else {word68(mut g)&sized(z)}
+ if mode==7 && n==4 && k!=6 && k!=2 && k!=3 {
+  // The status register takes the same three logic operations.
+  let old=(g.cpu.high<<8)|g.cpu.f
+  let part=if z==0 {s|if k==1 {0xff00} else {0}} else {s}
+  let v=if k==0 {old|part} else if k==1 {old&part} else {old^part}
+  g.ticks+=12
+  setStatus(mut g.cpu,v)
+  return
+ }
+ if mode==1 || (k!=6 && !writes68(mode,n)) {illegal68(mut g,4);return}
+ let d=read68(mut g,mode,n,z)
+ if z==2 && mode==0 {g.ticks+=if k==6 {2} else {4}}
+ if k==6 {cmp68(mut g.cpu,s,d,z);return}
+ let r=if k==2 {sub68(mut g.cpu,s,d,z)} else if k==3 {add68(mut g.cpu,s,d,z)}
+ else {
+  let v=if k==0 {d|s} else if k==1 {d&s} else {d^s}
+  plain68(mut g.cpu,v,z)
+  v
+ }
+ back68(mut g,mode,n,z,r)
+}
+priv fn quick68(mut g:Mega,op:u64) {
+ let mode=(op>>3)&7
+ let n=op&7
+ let z=(op>>6)&3
+ if z==3 {
+  let yes=holds68(g.cpu.f,(op>>8)&15)
+  if mode==1 {
+   let pc=g.cpu.pc
+   let by=widen16(word68(mut g))
+   if yes {g.ticks+=4;return}
+   let left=(g.cpu.r[n]+65535)&65535
+   setReg68(mut g.cpu,n,1,left)
+   if left==65535 {g.ticks+=6} else {g.ticks+=2;g.cpu.pc=sum32(pc,by)}
+   return
+  }
+  if !writes68(mode,n) {illegal68(mut g,4);return}
+  if mode==0 && yes {g.ticks+=2}
+  let _=read68(mut g,mode,n,0)
+  back68(mut g,mode,n,0,if yes {255} else {0})
+  return
+ }
+ let s=(op>>9)&7
+ if s==0 {s=8}
+ let less=(op&256)!=0
+ if mode==1 {
+  if z==0 {illegal68(mut g,4);return}
+  g.ticks+=4
+  g.cpu.r[8+n]=if less {less32(g.cpu.r[8+n],s)} else {sum32(g.cpu.r[8+n],s)}
+  return
+ }
+ if !writes68(mode,n) {illegal68(mut g,4);return}
+ let d=read68(mut g,mode,n,z)
+ if mode==0 && z==2 {g.ticks+=4}
+ let r=if less {sub68(mut g.cpu,s,d,z)} else {add68(mut g.cpu,s,d,z)}
+ back68(mut g,mode,n,z,r)
+}
+priv fn branch68(mut g:Mega,op:u64) {
+ let pc=g.cpu.pc
+ let cc=(op>>8)&15
+ let short=(op&255)!=0
+ let by=if short {widen8(op&255)} else {widen16(word68(mut g))}
+ if cc==1 {
+  let from=g.cpu.pc
+  push68(mut g,from,2)
+  g.ticks+=if short {6} else {2}
+  g.cpu.pc=sum32(pc,by)
+ } else if holds68(g.cpu.f,cc) {
+  g.ticks+=if short {6} else {2}
+  g.cpu.pc=sum32(pc,by)
+ } else {g.ticks+=4}
+ if (g.cpu.pc&1)!=0 {g.cpu.odd=true;g.cpu.lost=g.cpu.pc}
+}
+// OR, AND, multiply, divide, exchange and decimal arithmetic.
+priv fn logic68(mut g:Mega,op:u64,and:bool) {
+ let mode=(op>>3)&7
+ let n=op&7
+ let k=(op>>9)&7
+ let z=(op>>6)&3
+ let up=(op&256)!=0
+ if z==3 {
+  if mode==1 {illegal68(mut g,4);return}
+  let s=read68(mut g,mode,n,1)
+  if !and {divide68(mut g,up,s,k);return}
+  let d=g.cpu.r[k]&65535
+  if up {
+   g.ticks+=34+onesIn(((s<<1)^s)&0x1ffff&0xffff)*2
+   let r=(widen16(s)*widen16(d))&ALL
+   g.cpu.r[k]=r
+   plain68(mut g.cpu,r,2)
+  } else {
+   g.ticks+=34+onesIn(s)*2
+   let r=s*d
+   g.cpu.r[k]=r
+   plain68(mut g.cpu,r,2)
+  }
+  return
+ }
+ if up && mode<2 {
+  if z==0 {
+   if mode==0 {
+    g.ticks+=2
+    let s=g.cpu.r[n]&255
+    let d=g.cpu.r[k]&255
+    let r=if and {addBcd(mut g.cpu,s,d)} else {subBcd(mut g.cpu,s,d)}
+    setReg68(mut g.cpu,k,0,r)
+   } else {
+    let s=read68(mut g,4,n,0)
+    let d=read68(mut g,4,k,0)
+    g.ticks-=2
+    let r=if and {addBcd(mut g.cpu,s,d)} else {subBcd(mut g.cpu,s,d)}
+    back68(mut g,4,k,0,r)
+   }
+   return
+  }
+  if and {
+   let kind=(op>>3)&31
+   let from=if kind==9 {8+k} else {k}
+   let to=if kind==8 {n} else {8+n}
+   if kind!=8 && kind!=9 && kind!=17 {illegal68(mut g,4);return}
+   g.ticks+=2
+   let v=g.cpu.r[from]
+   g.cpu.r[from]=g.cpu.r[to]
+   g.cpu.r[to]=v
+   return
+  }
+  illegal68(mut g,4)
+  return
+ }
+ if mode==1 || (up && !writes68(mode,n)) {illegal68(mut g,4);return}
+ let e=read68(mut g,mode,n,z)
+ let d=g.cpu.r[k]&sized(z)
+ let r=if and {e&d} else {e|d}
+ plain68(mut g.cpu,r,z)
+ if up {back68(mut g,mode,n,z,r);return}
+ if z==2 {g.ticks+=if mode==0 || (mode==7 && n==4) {4} else {2}}
+ setReg68(mut g.cpu,k,z,r)
+}
+priv fn sums68(mut g:Mega,op:u64,plus:bool) {
+ let mode=(op>>3)&7
+ let n=op&7
+ let k=(op>>9)&7
+ let z=(op>>6)&3
+ let up=(op&256)!=0
+ if z==3 {
+  let size:u64=if up {2} else {1}
+  let s=widen(read68(mut g,mode,n,size),size)
+  g.ticks+=if size==1 || mode<2 || (mode==7 && n==4) {4} else {2}
+  g.cpu.r[8+k]=if plus {sum32(g.cpu.r[8+k],s)} else {less32(g.cpu.r[8+k],s)}
+  return
+ }
+ if up && mode<2 {
+  if mode==0 {
+   if z==2 {g.ticks+=4}
+   let s=g.cpu.r[n]&sized(z)
+   let d=g.cpu.r[k]&sized(z)
+   let r=if plus {addx68(mut g.cpu,s,d,z)} else {subx68(mut g.cpu,s,d,z)}
+   setReg68(mut g.cpu,k,z,r)
+  } else {
+   let s=read68(mut g,4,n,z)
+   let d=read68(mut g,4,k,z)
+   g.ticks-=2
+   let r=if plus {addx68(mut g.cpu,s,d,z)} else {subx68(mut g.cpu,s,d,z)}
+   back68(mut g,4,k,z,r)
+  }
+  return
+ }
+ if up && !writes68(mode,n) {illegal68(mut g,4);return}
+ let e=read68(mut g,mode,n,z)
+ let d=g.cpu.r[k]&sized(z)
+ if up {
+  let r=if plus {add68(mut g.cpu,d,e,z)} else {sub68(mut g.cpu,d,e,z)}
+  back68(mut g,mode,n,z,r)
+  return
+ }
+ let r=if plus {add68(mut g.cpu,e,d,z)} else {sub68(mut g.cpu,e,d,z)}
+ if z==2 {g.ticks+=if mode<2 || (mode==7 && n==4) {4} else {2}}
+ setReg68(mut g.cpu,k,z,r)
+}
+priv fn compare68(mut g:Mega,op:u64) {
+ let mode=(op>>3)&7
+ let n=op&7
+ let k=(op>>9)&7
+ let z=(op>>6)&3
+ let up=(op&256)!=0
+ if z==3 {
+  let size:u64=if up {2} else {1}
+  let s=widen(read68(mut g,mode,n,size),size)
+  g.ticks+=2
+  let d=g.cpu.r[8+k]
+  cmp68(mut g.cpu,s,d,2)
+  return
+ }
+ if !up {
+  let s=read68(mut g,mode,n,z)
+  if z==2 {g.ticks+=2}
+  let d=g.cpu.r[k]&sized(z)
+  cmp68(mut g.cpu,s,d,z)
+  return
+ }
+ if mode==1 {
+  let s=read68(mut g,3,n,z)
+  let d=read68(mut g,3,k,z)
+  cmp68(mut g.cpu,s,d,z)
+  return
+ }
+ if !writes68(mode,n) {illegal68(mut g,4);return}
+ let r=read68(mut g,mode,n,z)^(g.cpu.r[k]&sized(z))
+ if mode==0 && z==2 {g.ticks+=4}
+ plain68(mut g.cpu,r,z)
+ back68(mut g,mode,n,z,r)
+}
+priv fn turn68(mut g:Mega,op:u64) {
+ let z=(op>>6)&3
+ let left=(op&256)!=0
+ if z==3 {
+  let mode=(op>>3)&7
+  let n=op&7
+  if mode<2 || !writes68(mode,n) || (op&0x800)!=0 {illegal68(mut g,4);return}
+  let v=read68(mut g,mode,n,1)
+  let r=shift68(mut g.cpu,(op>>9)&3,left,1,v,1)
+  back68(mut g,mode,n,1,r)
+  return
+ }
+ let k=(op>>9)&7
+ let count=if (op&32)!=0 {g.cpu.r[k]&63} else if k==0 {8} else {k}
+ let n=op&7
+ g.ticks+=(if z==2 {4} else {2})+count*2
+ let v=g.cpu.r[n]&sized(z)
+ let r=shift68(mut g.cpu,(op>>3)&3,left,count,v,z)
+ setReg68(mut g.cpu,n,z,r)
+}
+priv fn user68(mut g:Mega)->bool {
+ if (g.cpu.high&32)!=0 {return false}
+ illegal68(mut g,8)
+ true
+}
+priv fn misc68(mut g:Mega,op:u64) {
+ let mode=(op>>3)&7
+ let n=op&7
+ let k=(op>>9)&7
+ let z=(op>>6)&3
+ let memory=mode==2 || mode>4 && !(mode==7 && n>3)
+ if (op&256)!=0 {
+  if z==3 {
+   if !memory {illegal68(mut g,4);return}
+   let a=place68(mut g,mode,n,2)
+   if mode==6 || (mode==7 && n==3) {g.ticks+=2}
+   g.cpu.r[8+k]=a
+   return
+  }
+  if z!=2 || mode==1 {illegal68(mut g,4);return}
+  let top=read68(mut g,mode,n,1)
+  let v=g.cpu.r[k]&65535
+  g.ticks+=4
+  let low=(v&0x8000)!=0
+  let past=((top^0x8000)<((v)^0x8000))
+  g.cpu.f=(g.cpu.f&16)|if low {8} else {0}
+  if low || past {trap68(mut g,6,if past {10} else {12})}
+  return
+ }
+ if k==7 {
+  if z==2 || z==3 {
+   if !memory {illegal68(mut g,4);return}
+   let a=place68(mut g,mode,n,2)
+   g.ticks+=if mode==2 || mode==6 || (mode==7 && n==3) {4} else if mode==7 && n==1 {0} else {2}
+   if z==2 {let pc=g.cpu.pc;push68(mut g,pc,2)}
+   g.cpu.pc=a
+   if (a&1)!=0 {g.cpu.odd=true;g.cpu.lost=a}
+   return
+  }
+  if z==0 {illegal68(mut g,4);return}
+  if op<0x4e50 {trap68(mut g,32+(op&15),10);return}
+  if op<0x4e58 {
+   let by=widen16(word68(mut g))
+   let v=g.cpu.r[8+n]
+   push68(mut g,v,2)
+   let sp=g.cpu.r[15]
+   g.cpu.r[8+n]=sp
+   g.cpu.r[15]=sum32(sp,by)
+   return
+  }
+  if op<0x4e60 {
+   g.cpu.r[15]=g.cpu.r[8+n]
+   g.cpu.r[8+n]=pop68(mut g,2)
+   return
+  }
+  if op<0x4e70 {
+   if user68(mut g) {return}
+   if (op&8)==0 {g.cpu.spare=g.cpu.r[8+n]} else {g.cpu.r[8+n]=g.cpu.spare}
+   return
+  }
+  if op==0x4e71 {return}
+  if op==0x4e75 {g.cpu.pc=pop68(mut g,2);g.ticks+=4}
+  else if op==0x4e77 {
+   let v=pop68(mut g,1)
+   g.cpu.f=v&31
+   g.cpu.pc=pop68(mut g,2)
+   g.ticks+=4
+  } else if op==0x4e76 {if (g.cpu.f&2)!=0 {trap68(mut g,7,10)}}
+  else if op==0x4e70 {if !user68(mut g) {g.ticks+=128}}
+  else if op==0x4e72 {
+   if user68(mut g) {return}
+   let v=word68(mut g)
+   setStatus(mut g.cpu,v)
+   g.cpu.stopped=true
+  } else if op==0x4e73 {
+   if user68(mut g) {return}
+   let v=pop68(mut g,1)
+   g.cpu.pc=pop68(mut g,2)
+   setStatus(mut g.cpu,v)
+   g.ticks+=4
+  } else {illegal68(mut g,4);return}
+  if (g.cpu.pc&1)!=0 {g.cpu.odd=true;g.cpu.lost=g.cpu.pc}
+  return
+ }
+ if z==3 && k<4 {
+  if mode==1 {illegal68(mut g,4);return}
+  if k==0 {
+   if !writes68(mode,n) {illegal68(mut g,4);return}
+   if mode==0 {g.ticks+=2}
+   let _=read68(mut g,mode,n,1)
+   let v=(g.cpu.high<<8)|g.cpu.f
+   back68(mut g,mode,n,1,v)
+  } else if k==2 {
+   let v=read68(mut g,mode,n,1)
+   g.cpu.f=v&31
+   g.ticks+=8
+  } else if k==3 {
+   if user68(mut g) {return}
+   let v=read68(mut g,mode,n,1)
+   setStatus(mut g.cpu,v)
+   g.ticks+=8
+  } else {illegal68(mut g,4)}
+  return
+ }
+ if k<4 {
+  if mode==1 || !writes68(mode,n) {illegal68(mut g,4);return}
+  let d=read68(mut g,mode,n,z)
+  if mode==0 && z==2 {g.ticks+=2}
+  let r=if k==0 {subx68(mut g.cpu,d,0,z)} else if k==2 {sub68(mut g.cpu,d,0,z)}
+  else {
+   let v=if k==1 {0} else {d^sized(z)}
+   plain68(mut g.cpu,v,z)
+   v
+  }
+  back68(mut g,mode,n,z,r)
+  return
+ }
+ if k==4 {
+  if z==0 {
+   if mode==1 || !writes68(mode,n) {illegal68(mut g,4);return}
+   if mode==0 {g.ticks+=2}
+   let d=read68(mut g,mode,n,0)
+   let r=subBcd(mut g.cpu,d,0)
+   back68(mut g,mode,n,0,r)
+  } else if z==1 {
+   if mode==0 {
+    let v=g.cpu.r[n]
+    let r=((v<<16)|(v>>16))&ALL
+    g.cpu.r[n]=r
+    plain68(mut g.cpu,r,2)
+    return
+   }
+   if !memory {illegal68(mut g,4);return}
+   let a=place68(mut g,mode,n,2)
+   if mode==6 || (mode==7 && n==3) {g.ticks+=2}
+   push68(mut g,a,2)
+  } else if mode==0 {
+   let v=if z==2 {widen8(g.cpu.r[n]&255)&65535} else {widen16(g.cpu.r[n]&65535)}
+   setReg68(mut g.cpu,n,z-1,v)
+   plain68(mut g.cpu,v,z-1)
+  } else {many68(mut g,mode,n,z-1,false)}
+  return
+ }
+ if k==5 {
+  if z<3 {
+   if mode==1 || (mode==7 && n>1) {illegal68(mut g,4);return}
+   let v=read68(mut g,mode,n,z)
+   plain68(mut g.cpu,v,z)
+   return
+  }
+  if op==0x4afc || mode==1 || !writes68(mode,n) {illegal68(mut g,4);return}
+  let v=read68(mut g,mode,n,0)
+  plain68(mut g.cpu,v,0)
+  // The console's bus drops the write half of this instruction.
+  if mode==0 {setReg68(mut g.cpu,n,0,v|128)} else {g.ticks+=6;if g.flat {let a=g.cpu.at;megaWrite8(mut g,a&0xffffff,v|128)}}
+  return
+ }
+ if k==6 && z>1 {many68(mut g,mode,n,z-1,true);return}
+ illegal68(mut g,4)
+}
+// MOVEM. The list runs backwards when the stack grows.
+priv fn many68(mut g:Mega,mode:u64,n:u64,z:u64,load:bool) {
+ if mode<2 || (mode==7 && (n>3 || (!load && n>1))) || (load && mode==4) || (!load && mode==3) {illegal68(mut g,4);return}
+ let list=word68(mut g)
+ let step=z*2
+ if mode==4 {
+  let a=g.cpu.r[8+n]
+  for i in 0..16 {
+   if ((list>>i)&1)==0 {continue}
+   a=less32(a,step)
+   let v=g.cpu.r[15-i]
+   put68(mut g,a,z,v)
+  }
+  g.cpu.r[8+n]=a
+  return
+ }
+ let a=if mode==3 {g.cpu.r[8+n]} else {place68(mut g,mode,n,z)}
+ for i in 0..16 {
+  if ((list>>i)&1)==0 {continue}
+  if load {
+   let v=get68(mut g,a,z)
+   g.cpu.r[i]=widen(v,z)
+  } else {let v=g.cpu.r[i];put68(mut g,a,z,v)}
+  a=sum32(a,step)
+ }
+ if load {g.ticks+=4}
+ if mode==3 {g.cpu.r[8+n]=a}
+}

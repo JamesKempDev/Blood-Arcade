@@ -29,6 +29,13 @@ pub fn wantsPal(s:Setup,w:Wanted)->bool {if s.tv==0 {w.pal} else {s.tv==2}}
 pub fn wantedBy(s:Session,rom:Vec<u8>,name:str)->Wanted {
  if s.system=="NES" {return Wanted{gun:gunRom(rom,name),pal:europeanRom(rom,name)}}
  let home=nameRegion(name)
+ if s.system=="Mega Drive" {
+  // The cartridge lists its countries, and the name picks among them.
+  let all=megaRegions(rom)
+  let mine:u64=if home=="Europe" {4} else if home=="Japan" {1} else if home=="America" {2} else {0}
+  if mine==0 || (all!=0 && (all&mine)==0) {mine=if (all&2)!=0 || all==0 {2} else if (all&1)!=0 {1} else {4}}
+  return Wanted{pal:mine==4,home:mine==1}
+ }
  Wanted{pal:home=="Europe",home:home=="Japan"}
 }
 priv fn applySetup(a:App,mut m:Session) {tune(mut m,Wanted{gun:wantsGun(a.nes,a.wanted),pal:wantsPal(a.nes,a.wanted),home:a.wanted.home})}
@@ -55,7 +62,7 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win} {
   setDuration(mut m,a.display.rewind)
   a.setupChanged=true
  }
- let help:Vec<str> = if nes {["Aim the light gun with the mouse.","Left click fires. Right click fires","away from the screen."]} else {["Auto goes by the file name. If a game","looks wrong or runs too fast, try the","other standard."]}
+ let help:Vec<str> = if nes {["Aim the light gun with the mouse.","Left click fires. Right click fires","away from the screen."]} else {[if m.system=="Mega Drive" {"Auto asks the cartridge. If a game"} else {"Auto goes by the file name. If a game"},"looks wrong or runs too fast, try the","other standard."]}
  for i in 0..3 {label(d,760,top+129+i.to_i32()*24,15,0xb5b6d0,help[i])}
  label(d,760,421,15,0xb5b6d0,"European games run at 50 Hz.")
  label(d,760,457,15,0xb5b6d0,"A second controller is player 2.")

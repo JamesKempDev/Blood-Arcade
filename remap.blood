@@ -43,10 +43,16 @@ priv fn rowOf(controls:Vec<Control>,mask:u64,turbo:bool)->u64 {
 priv fn copyProfile(from:Profile,mut to:Profile) {
  let theirs=controlsFor(from.system)
  let ours=controlsFor(to.system)
- for i in 0..ours.len() {to.binds[i]=Bind{}}
  for i in 0..ours.len() {
   let row=rowOf(theirs,ours[i].mask,ours[i].turbo)
-  if row<theirs.len() {to.binds[i]=from.binds[row]}
+  if row>=theirs.len() {continue}
+  let b=from.binds[row]
+  // Buttons only this system has keep their place unless it is taken.
+  for j in 0..ours.len() {
+   if to.binds[j].key==b.key {to.binds[j].key=0}
+   if to.binds[j].pad==b.pad {to.binds[j].pad=0}
+  }
+  to.binds[i]=b
  }
 }
 priv fn keyLabel(k:i32)->str {if k==0 {"Not set"} else {keyName(k)}}
@@ -58,6 +64,17 @@ priv fn pairLabel(p:Profile,first:u64,second:u64)->str {
  let b=rowOf(controls,second,false)
  let text=if a<controls.len() {keyLabel(p.binds[a].key)} else {""}
  if b<controls.len() && p.binds[b].key!=0 {text.push(" / ");text.push(keyLabel(p.binds[b].key))}
+ clip(text,16)
+}
+priv fn threeLabel(p:Profile)->str {
+ let controls=controlsFor(p.system)
+ let text=""
+ for mask in [256u64,32,16] {
+  let i=rowOf(controls,mask,false)
+  if i>=controls.len() {continue}
+  if !text.is_empty() {text.push(" / ")}
+  text.push(keyLabel(p.binds[i].key))
+ }
  clip(text,16)
 }
 priv fn moveLabel(p:Profile)->str {
@@ -200,11 +217,11 @@ priv fn copyTarget(a:App)->u64 {
  if a.profiles[next].system==secondPlayer() {(next+1)%a.profiles.len()} else {next}
 }
 priv fn otherSystem(a:App)->str {a.profiles[copyTarget(a)].system.clone()}
-priv fn remapCell(p:Pen,x:i32,y:i32,s:str,on:bool,listening:bool)->bool needs {Win} {
- let hot=hit(p,x,y,300,37)
- box(p.dc,x,y,300,37,12,if listening {0xeb3654} else if on {0xff5372} else if hot {0x4a4a60} else {0x272837})
- if on && !listening {box(p.dc,x+2,y+2,296,33,10,0x38232f)}
- label(p.dc,x+16,y+8,16,if s=="Not set" {0x9092a6} else {0xffffff},s)
+priv fn remapCell(p:Pen,x:i32,y:i32,h:i32,s:str,on:bool,listening:bool)->bool needs {Win} {
+ let hot=hit(p,x,y,300,h)
+ box(p.dc,x,y,300,h,12,if listening {0xeb3654} else if on {0xff5372} else if hot {0x4a4a60} else {0x272837})
+ if on && !listening {box(p.dc,x+2,y+2,296,h-4,10,0x38232f)}
+ label(p.dc,x+16,y+(h-21)/2,16,if s=="Not set" {0x9092a6} else {0xffffff},s)
  hot && p.click
 }
 priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
@@ -221,22 +238,28 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
  label(d,x,29,32,0xffffff,"Controls")
  if btn(q,x+820,29,148,"Back     Esc / B",false) {a.remap.open=false;return}
  for j in 0..a.profiles.len() {
-  if btn(q,x+j.to_i32()*163,84,153,a.profiles[j].system,a.remap.system==j) {showSystem(mut a,j)}
+  let left=x+j.to_i32()*139
+  let on=a.remap.system==j
+  let hover=hit(q,left,84,134,38)
+  box(d,left,84,134,38,14,if on {0xeb3654} else if hover {0x393945} else {0x252631})
+  label(d,left+12,93,14,0xffffff,a.profiles[j].system)
+  if hover && q.click {showSystem(mut a,j)}
  }
  label(d,x+16,133,14,0xaaaac1,"Tab or LB / RB switches system")
  label(d,x+322,133,14,0x9092a6,"KEYBOARD")
  label(d,x+650,133,14,0x9092a6,"CONTROLLER")
  let controls=controlsFor(a.profiles[a.remap.system].system)
  let count=controls.len()
+ let step:i32=if count>10 {420/count.to_i32()} else {41}
  for i in 0..count {
-  let y=155+i.to_i32()*41
+  let y=155+i.to_i32()*step
   let here=a.remap.row==i
   let b=a.profiles[a.remap.system].binds[i]
-  label(d,x+16,y+8,17,if here {0xff849a} else {0xe0e0ef},controls[i].name)
+  label(d,x+16,y+(step-25)/2,17,if here {0xff849a} else {0xe0e0ef},controls[i].name)
   let hearKey=here && a.remap.col==0 && a.remap.capture
   let hearPad=here && a.remap.col==1 && a.remap.capture
-  if remapCell(q,x+306,y,if hearKey {"Press a key"} else {keyLabel(b.key)},here && a.remap.col==0,hearKey) {remapPress(mut a,i,0,now)}
-  if remapCell(q,x+634,y,if hearPad {"Press a button"} else {padLabel(b.pad)},here && a.remap.col==1,hearPad) {remapPress(mut a,i,1,now)}
+  if remapCell(q,x+306,y,step-4,if hearKey {"Press a key"} else {keyLabel(b.key)},here && a.remap.col==0,hearKey) {remapPress(mut a,i,0,now)}
+  if remapCell(q,x+634,y,step-4,if hearPad {"Press a button"} else {padLabel(b.pad)},here && a.remap.col==1,hearPad) {remapPress(mut a,i,1,now)}
  }
  let last=a.remap.row==count
  if btn(q,x,583,260,"Turbo speed     ${turboRate(a.turboHalf)}",last && a.remap.col==0) {remapPress(mut a,count,0,now)}
@@ -302,11 +325,11 @@ priv fn typistView(a:App,p:Pen) needs {Win} {
 
 test "old swap choice carries into both systems and back to the old line" {
  let old=loadProfiles("0\ntrue\n\n\n75\n".lines(),true)
- assert old[5].binds[4].key==79 && old[3].binds[4].key==90
+ assert old[6].binds[4].key==79 && old[3].binds[4].key==90
  for i in 0..3 {let p=old[i];assert p.binds[4].key==90 && p.binds[5].key==88 && p.binds[8].key==65 && p.binds[9].key==83}
  assert swapLine(old)
  let fresh=loadProfiles([],false)
- assert fresh.len()==6 && !swapLine(fresh) && fresh[1].binds[4].key==88
+ assert fresh.len()==7 && !swapLine(fresh) && fresh[1].binds[4].key==88
  // A saved profile wins over the old swap line.
  let lines:Vec<str> = [profileLine(fresh[0])]
  let mixed=loadProfiles(lines,true)

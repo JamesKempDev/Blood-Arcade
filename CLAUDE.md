@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System and Game Gear. The current release is **0.7.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear and Mega Drive. The current release is **0.8.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions and 0.7.0 Sega systems. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems and 0.8.0 Mega Drive. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.7.0 work has 100 tests. 99 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -53,10 +53,13 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | sega.blood, z80.blood | Master System and Game Gear bus, ports, boards and frame loop, and the Z80 |
 | vdp.blood, psg.blood | Sega picture and sound |
 | segastate.blood, segademo.blood, segatest.blood | Sega snapshots and battery files, the Coral Dive and Ember Run demos, tests |
+| mega.blood, m68k.blood | Mega Drive memory map, controllers, cartridge and frame loop, and the 68000 |
+| mdp.blood, fm.blood | Mega Drive picture and FM sound |
+| megastate.blood, megademo.blood, megatest.blood | Mega Drive snapshots and battery files, the Aurora Reef demo, tests |
 | state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
-Session owns a handheld Machine, an Nes and a Sega. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
+Session owns a handheld Machine, an Nes, a Sega and a Mega. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
 
 ## Important implementation details
 
@@ -134,10 +137,26 @@ Session owns a handheld Machine, an Nes and a Sega. Its kind (Core) says which o
 - systemOf needs the file name, because many Sega games have no header. openGame returns the name inside a ZIP. Library rows store the system, and bootAs uses it.
 - A cartridge does not say if it has a battery. A .sav appears once the game turns its RAM on.
 - Buttons are matched by mask, not by row, when copying controls or labelling the player panel. Button 2 shares its mask with A. Player 2 was called NES Player 2 before, and its old settings line is still read.
-- Tabs are 0 Library, 1 Favorites, 2 Recent, 3 to 7 systems, then TAB_DRIVE and TAB_SETTINGS. The first DEMOS games in every list are the demos. A demo that is new to a library follows the hidden state of the others.
+- Tabs are 0 Library, 1 Favorites, 2 Recent, 3 to 8 systems, then TAB_DRIVE and TAB_SETTINGS. The first DEMOS games in every list are the demos. A demo that is new to a library follows the hidden state of the others.
 - The Setup panel stores Master System choices in nes.local.json too, because entries are keyed by cartridge.
 - segademo.blood stores one assembled Z80 program for both demos. Its layout, colours and art are written into the image separately.
 - No commercial Sega game was tested. The FM sound unit, light gun and Game Gear serial memory are not written.
+
+### 0.8.0 Mega Drive
+
+- Mega.side is a whole Sega struct with board 8. It holds the cartridge image, the Z80, its 8 KB of RAM, the tone generator and the FM chip. segaRead, segaWrite, spend and segaIrq branch on that board.
+- Time is counted in 68000 cycles in g.ticks. After every instruction mdpRun and megaCatch bring the picture and sound up to it. Each bus access costs four cycles and is charged as it happens.
+- A line is 3420 clock ticks, so lines alternate between 488 and 489 cycles. A line starts as the previous picture ends and is drawn 110 cycles later. The frame interrupt comes at that same point.
+- g.size is how much of the image word68 may read directly. It drops to 512 KB once a banked cartridge moves a window.
+- A transfer from memory stops the processor for the time the chip would take. Fills and copies finish at once and only report themselves busy. Writes never wait for the queue.
+- vdp.list copies the sprite list as it is written, because the chip caches it. Screen numbers hold nine bits of colour and two of shade.
+- The FM chip makes one sample per 1008 clock ticks. Silent voices are skipped. The CSM mode is not written.
+- g.flat turns memory into 16 MB of plain RAM with no interrupts or tracing, for processor tests only.
+- The 68000 matched the public SingleStepTests vectors in registers, memory and cycle counts, apart from the STOP address, two cycles on some CHK exceptions, and address errors, which were skipped. Pictures matched the reference frames of the public AYTHER test cartridge, apart from frames caught halfway through an update. Neither is bundled.
+- FM was not compared with a recording or another emulator. No commercial Mega Drive game was tested. Double height is untested.
+- .md is also a text format. strayFile keeps notes and disc images out of the library.
+- readProfile fills in buttons that a saved line does not have yet. Player 2 grew from 10 rows to 14.
+- megademo.blood stores one assembled 68000 program. Its scenery is calculated when the cartridge is built.
 
 ## Local data and releases
 
@@ -149,6 +168,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Test commercial NES, Master System and Game Gear games on the user's PC and fix what turns up. After that, the Master System FM sound unit and light gun, or VRC7 sound for the NES, would widen support.
+Test commercial NES, Sega and Mega Drive games on the user's PC and fix what turns up. After that, serial memory saves and a three-button pad choice would help some Mega Drive games. The Master System FM sound unit, light guns and VRC7 sound for the NES are also open.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

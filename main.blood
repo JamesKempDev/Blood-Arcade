@@ -213,8 +213,8 @@ priv fn cloudPanel(mut c:Cloud,p:Pen,x:i32,w:i32,h:i32,key:u64,edge:u32)->i32 ne
  box(d,x,150,w,106,16,0x1d1d2a)
  label(d,x+13,168,15,0xc2c5d6,"Shortcuts")
  let platforms=systemNames()
- let lefts:Vec<i32> = [92,275,494,92,315]
- let sizes:Vec<i32> = [173,209,130,213,189]
+ let lefts:Vec<i32> = [92,275,494,92,315,514]
+ let sizes:Vec<i32> = [173,209,130,213,189,185]
  for j in 0..SYSTEMS {
   let left=x+lefts[j]
   let active=here(c,j)
@@ -284,19 +284,20 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  }
  label(d,62,24,20,0xffffff,"Blood Arcade")
  if (edge&8192)!=0 && a.tab!=TAB_DRIVE && !a.details {setTab(mut a,0);a.view=0}
- let tabs:Vec<str> = ["Library","Favorites","Recently played","Game Boy","Game Boy Color","NES","Master System","Game Gear","Google Drive","Settings"]
- let icons:Vec<u16> = [0xe80a,0xeb51,0xe823,0xe8ea,0xe8ea,0xe7fc,0xe7fc,0xe8ea,0xe753,0xe713]
- let ys:Vec<i32> = [104,146,188,267,307,347,387,427,508,h-77]
+ let tabs:Vec<str> = ["Library","Favorites","Recently played","Game Boy","Game Boy Color","NES","Master System","Game Gear","Mega Drive","Google Drive","Settings"]
+ let icons:Vec<u16> = [0xe80a,0xeb51,0xe823,0xe8ea,0xe8ea,0xe7fc,0xe7fc,0xe8ea,0xe7fc,0xe753,0xe713]
+ let ys:Vec<i32> = [104,146,188,262,298,334,370,406,442,514,h-77]
  label(d,26,78,12,0x9092a6,"COLLECTION")
- label(d,26,243,12,0x9092a6,"SYSTEMS")
- label(d,26,484,12,0x9092a6,"SOURCES")
+ label(d,26,239,12,0x9092a6,"SYSTEMS")
+ label(d,26,491,12,0x9092a6,"SOURCES")
  if !a.typing && !a.details {
-  if key==9 || (edge&PAD_RB)!=0 {setTab(mut a,(a.tab+1)%10)}
-  if (edge&PAD_LB)!=0 {setTab(mut a,(a.tab+9)%10)}
+  if key==9 || (edge&PAD_RB)!=0 {setTab(mut a,(a.tab+1)%11)}
+  if (edge&PAD_LB)!=0 {setTab(mut a,(a.tab+10)%11)}
  }
- for j in 0..10 {
+ for j in 0..11 {
   let y=ys[j]
-  let over=hit(p,13,y,179,40)
+  let tall:i32=if j>=3 && j<3+SYSTEMS {35} else {40}
+  let over=hit(p,13,y,179,tall)
   if over && p.click {
    if j>=3 && j<3+SYSTEMS && p.x>=161 {
     jump(mut a.cloud,j-3)
@@ -305,12 +306,12 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
    return -1
   }
   let on=a.tab==j.to_i32()
-  if on || over {box(d,13,y,179,40,14,if on {0x39202d} else {0x20202c})}
+  if on || over {box(d,13,y,179,tall,14,if on {0x39202d} else {0x20202c})}
   let tone:u32=if on {0xff627b} else {0xb2b4c6}
-  icon(d,26,y+11,18,tone,icons[j])
+  icon(d,26,y+(tall-18)/2,18,tone,icons[j])
   if j>=3 && j<3+SYSTEMS {
-   label(d,50,y+10,14,if on {0xff7587} else {0xd3d5e1},tabs[j])
-   icon(d,165,y+12,16,if linked(a.cloud,j-3) {0x7bc6fb} else {0x80839c},0xe753)
+   label(d,50,y+8,14,if on {0xff7587} else {0xd3d5e1},tabs[j])
+   icon(d,165,y+10,16,if linked(a.cloud,j-3) {0x7bc6fb} else {0x80839c},0xe753)
   } else {label(d,55,y+9,16,if on {0xff7587} else {0xd3d5e1},tabs[j])}
  }
  box(d,23,h-96,159,1,0,0x30303e)
@@ -318,7 +319,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  label(d,x,22,29,0xf8f8fe,if a.details {"Game details"} else if a.tab==0 && a.view!=0 {clip(viewName(a),20)} else {tabs[a.tab.to_u64()].clone()})
  if a.tab==TAB_SETTINGS {
   let names:Vec<str> = ["Monochrome palette","Controls","Audio volume","Games folder","Library refresh","Google Drive","Built-in demos"]
-  let sub:Vec<str> = ["Game Boy only. Other systems use their own colours.","Remap keys, controller buttons and turbo for each system.","Press M during play to cycle volume.","Add .gb, .gbc, .nes, .sms, .gg and .zip files here.","Scan the Games folder for new cartridges.","Browse your own library with read-only access.","Show or hide the six original demo games."]
+  let sub:Vec<str> = ["Game Boy only. Other systems use their own colours.","Remap keys, controller buttons and turbo for each system.","Press M during play to cycle volume.","Add .gb, .gbc, .nes, .sms, .gg, .md and .zip files here.","Scan the Games folder for new cartridges.","Browse your own library with read-only access.","Show or hide the seven original demo games."]
   let actions:Vec<str> = [theme(a.pal),"Customize   F6","${a.volume}%","Open folder","Refresh","Manage",if demosHidden(a) {"Hidden"} else {"Shown"}]
   if key==40 || (edge&2)!=0 {a.focus=(a.focus+1)%7}
   if key==38 || (edge&1)!=0 {a.focus=(a.focus+6)%7}
@@ -339,7 +340,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
     if j==6 {toggleDemos(mut a)}
    }
   }
-  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.7.0      Windows x64")
+  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.8.0      Windows x64")
   return -1
  }
  if a.details {
@@ -540,13 +541,18 @@ priv fn remember(mut a:App,mut s:Session) needs {std.sys.Fs} fails {std.sys.IoEr
  std.sys.Fs.write("$key.preview",std.bytes.of_str(std.json.encode(s.picture().to_vec())))?
  dropShot(mut a,key)
 }
-const TAB_DRIVE:i32=8
-const TAB_SETTINGS:i32=9
-const DEMOS:u64=6
+const TAB_DRIVE:i32=9
+const TAB_SETTINGS:i32=10
+const DEMOS:u64=7
 pub fn valid(s:str)->bool {
  let name=lower(s)
- for ext in [".gb",".gbc",".nes",".sms",".gg",".zip"] {if name.ends_with(ext) {return true}}
+ for ext in [".gb",".gbc",".nes",".sms",".gg",".md",".gen",".smd",".68k",".bin",".zip"] {if name.ends_with(ext) {return true}}
  false
+}
+// Text notes and disc images share two of these endings.
+priv fn strayFile(name:str,data:Vec<u8>)->bool {
+ let s=lower(name)
+ (s.ends_with(".md") || s.ends_with(".bin")) && !isMega(data,s)
 }
 // The name inside an archive says which system the game is for.
 priv fn openGame(name:str,data:Vec<u8>)->Loaded {
@@ -557,13 +563,14 @@ priv fn cartridge(name:str)->Loaded needs {std.sys.Fs} {
  openGame(name,data)
 }
 priv fn scan(mut a:App,now:u64) needs {std.sys.Fs} fails {std.sys.IoError} {
- let names:Vec<str>=["Lunar Drift.gb","Jade Valley.gbc","Solar Tide.gb","Nova Drop.nes","Coral Dive.sms","Ember Run.gg"]
- let systems:Vec<str> = ["Game Boy","Game Boy Color","Game Boy","NES","Master System","Game Gear"]
- let keys:Vec<str> = [slot(demo(0)),slot(colorDemo()),slot(demo(2)),slot(nesDemo()),slot(segaDemo(false)),slot(segaDemo(true))]
- let meta:Vec<str> = ["32 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo","24 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo"]
+ let names:Vec<str>=["Lunar Drift.gb","Jade Valley.gbc","Solar Tide.gb","Nova Drop.nes","Coral Dive.sms","Ember Run.gg","Aurora Reef.md"]
+ let systems:Vec<str> = ["Game Boy","Game Boy Color","Game Boy","NES","Master System","Game Gear","Mega Drive"]
+ let keys:Vec<str> = [slot(demo(0)),slot(colorDemo()),slot(demo(2)),slot(nesDemo()),slot(segaDemo(false)),slot(segaDemo(true)),slot(megaDemo())]
+ let meta:Vec<str> = ["32 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo","24 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo"]
  for entry in std.sys.Fs.list("Games")? {
   if valid(entry.name) && !names.contains(entry.name) {
    let game=cartridge(entry.name)
+   if strayFile(entry.name,game.data) {continue}
    let system=systemOf(game.data,game.name)
    keys.push(slot(game.data))
    meta.push(describe(game.data,system))
@@ -747,7 +754,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.7.0  |  Game Library",0x10cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.8.0  |  Game Library",0x10cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -807,7 +814,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
      let size=Win.drop(msg[2],j.to_u32(),mut path,4096)
      let filename=std.text.from_utf8_slice(path[0..size.to_u64()]) ?? ""
      if valid(filename) && (try importFile(filename)).is_ok() {a.note="Imported. Search the Library to play."}
-     else {a.note="Could not import. Use Add games for local .gb, .gbc, .nes, .sms, .gg or .zip files."}
+     else {a.note="Could not import. Use Add games for local .gb, .gbc, .nes, .sms, .gg, .md or .zip files."}
     }
     Win.finish(msg[2])
     scan(mut a,seconds())?
@@ -903,7 +910,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
    let chosen=browseUi(mut a,p,key,edge)
    if chosen== -2 {
     Win.openPath(h,c"open",std.bytes.of_str("Games\0"),0,0,1)
-    a.note="Copy .gb, .gbc, .nes, .sms, .gg or .zip files into Games, then click Refresh."
+    a.note="Copy .gb, .gbc, .nes, .sms, .gg, .md or .zip files into Games, then click Refresh."
    } else if chosen== -3 {scan(mut a,seconds())?; a.note="Library refreshed."}
    else if chosen>=0 || chosen<= -4 {
     let rom=Vec.new<u8>()
@@ -929,7 +936,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
       if rom.is_empty() {toast(mut a,"Connect Google Drive and try again.");continue}
      } else {
       let game=cartridge(name)
-      rom=if chosen==1 {colorDemo()} else if chosen==3 {nesDemo()} else if chosen==4 || chosen==5 {segaDemo(chosen==5)} else if chosen<3 {demo(chosen)} else {move game.data}
+      rom=if chosen==1 {colorDemo()} else if chosen==3 {nesDemo()} else if chosen==4 || chosen==5 {segaDemo(chosen==5)} else if chosen==6 {megaDemo()} else if chosen<3 {demo(chosen)} else {move game.data}
      }
     }
     let next=Session{}
@@ -966,7 +973,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
      a.paused=false
      a.fast=false
      a.note=""
-    } else {a.note="Unsupported or invalid file. Choose .gb, .gbc, .nes, .sms, .gg or a ZIP with one cartridge."}
+    } else {a.note="Unsupported or invalid file. Choose .gb, .gbc, .nes, .sms, .gg, .md or a ZIP with one cartridge."}
    }
   } else {
    let row=record(a,a.active)
@@ -1006,7 +1013,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
     }
     // The desktop retains the last client image. On a stable player screen
     // only the cartridge pixels need to be presented at the LCD frame rate.
-    let panel=panelKey(a,p,width,height,machine.height,machine.fault)
+    let panel=panelKey(a,p,width,height,machine.width*1000+machine.height,machine.fault)
     refresh=panel!=painted || click || key==32 || (edge&PAD_R3)!=0
     if large || click || key==32 || (edge&PAD_R3)!=0 {painted=""} else {painted=move panel}
     if aiming(a,machine) {
@@ -1246,8 +1253,9 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32) needs {Wi
   let _=btn(p,759,307,281,"M     Volume       ${a.volume}%",false)
   let _=btn(p,759,350,281,"Save slots       Tab / Y",false)
   let sega=m.system=="Master System" || m.system=="Game Gear"
-  let controls:Vec<str>=["Rewind","Move",if sega {"1 / 2"} else {"A / B"},if m.system=="Game Gear" {"Start"} else if sega {"Pause / Reset"} else {"Start / Select"},"Pause / Library"]
-  let keys:Vec<str>=["Hold R / LB",moveLabel(a.profiles[mine]),if sega {pairLabel(a.profiles[mine],32,16)} else {pairLabel(a.profiles[mine],16,32)},pairLabel(a.profiles[mine],128,64),if a.padded {"R3 / R3 then B"} else {"Space / Esc"}]
+  let mega=m.system=="Mega Drive"
+  let controls:Vec<str>=["Rewind","Move",if mega {"A / B / C"} else if sega {"1 / 2"} else {"A / B"},if m.system=="Game Gear" {"Start"} else if sega {"Pause / Reset"} else if mega {"Start / Mode"} else {"Start / Select"},"Pause / Library"]
+  let keys:Vec<str>=["Hold R / LB",moveLabel(a.profiles[mine]),if mega {threeLabel(a.profiles[mine])} else if sega {pairLabel(a.profiles[mine],32,16)} else {pairLabel(a.profiles[mine],16,32)},pairLabel(a.profiles[mine],128,64),if a.padded {"R3 / R3 then B"} else {"Space / Esc"}]
   for j in 0..5 {
    let y=401+j.to_i32()*26
    label(d,759,y,16,0xbeb9d2,controls[j])

@@ -17,9 +17,7 @@ pub fn validSega(now:Sega,s:Sega)->bool {
  if s.fixed.rom.len()!=0 || s.bad || s.name!=now.name || s.small!=now.small || s.board!=now.board || s.size!=now.size ||
  s.ram.len()!=8192 || s.sram.len()!=32768 || !within(s.banks,4,255) || !within(s.ports,7,255) ||
  s.pad>255 || s.pad2>255 || s.io>255 || s.ticks>1000000000000000 {return false}
- let z=s.cpu
- if !within(z.r,8,255) || !within(z.other,8,255) || z.ix>65535 || z.iy>65535 || z.sp>65535 || z.pc>65535 || z.wz>65535 ||
- z.i>255 || z.fresh>255 || z.set>255 || z.was>255 || z.mode>2 || z.index>2 {return false}
+ if !validZ80(s.cpu) || !validPsg(s.psg) {return false}
  let v=s.vdp
  if v.ram.len()!=16384 || v.colors.len()!=32 || !within(v.regs,16,255) || v.screen.len()!=61440 || v.small!=s.small ||
  v.a>16383 || v.code>3 || v.buffer>255 || v.low>255 || v.hold>255 || v.status>255 || v.count>255 || (v.lines!=262 && v.lines!=313) ||
@@ -27,7 +25,15 @@ pub fn validSega(now:Sega,s:Sega)->bool {
  let top:u16=if s.small {4095} else {63}
  for c in v.colors {if c>top {return false}}
  for c in v.screen {if c>top {return false}}
- let p=s.psg
+ true
+}
+// The Mega Drive carries these two chips as well.
+priv fn validZ80(z:Z80)->bool {
+ if !within(z.r,8,255) || !within(z.other,8,255) || z.ix>65535 || z.iy>65535 || z.sp>65535 || z.pc>65535 || z.wz>65535 ||
+ z.i>255 || z.fresh>255 || z.set>255 || z.was>255 || z.mode>2 || z.index>2 {return false}
+ true
+}
+priv fn validPsg(p:Psg)->bool {
  if !within(p.period,4,1023) || p.period[3]>7 || !within(p.timer,4,1023) || p.high.len()!=4 || p.loud.len()!=4 || p.pick>3 ||
  p.noise>65535 || p.sides>255 || p.wait>400 || p.phase>8000000 || p.taken<0 || p.taken>1000 {return false}
  for x in p.loud {if x<0 || x>4000 {return false}}
