@@ -1,0 +1,143 @@
+namespace orbit
+
+// Nova Drop, an original NES cartridge. A 6502 program, tile art, a star map
+// and a short bass line, assembled here so no outside tool is involved.
+priv fn novaCode()->Vec<u8> {
+ [
+  // Start up quietly, wait for the picture unit and clear the variables.
+  120,216,162,255,154,232,142,0,32,142,1,32,142,16,64,
+  44,2,32,16,251,
+  169,0,149,0,169,248,157,0,2,232,208,244,
+  44,2,32,16,251,
+  // Palettes from $c700.
+  169,63,141,6,32,142,6,32,
+  189,0,199,141,7,32,232,224,32,208,245,
+  // Star field from $c800 into both name tables.
+  169,32,32,243,193,169,40,32,243,193,
+  // Ship, gems and the sound unit.
+  169,120,133,16,162,2,
+  32,238,192,138,10,10,10,10,10,10,149,36,202,16,241,
+  169,15,141,21,64,169,8,141,1,64,141,5,64,169,128,141,0,32,169,30,141,1,32,
+  // One pass per frame.
+  165,19,240,252,169,0,133,19,
+  169,1,141,22,64,74,141,22,64,162,8,
+  173,22,64,74,38,21,202,208,247,
+  165,21,74,144,10,166,16,224,232,176,4,232,232,134,16,
+  165,21,41,2,240,10,166,16,224,9,144,4,202,202,134,16,
+  162,2,
+  // Move each gem. A catch scores a point and plays a note.
+  138,74,56,117,36,149,36,201,232,176,41,201,196,144,40,201,214,176,36,
+  181,32,56,229,16,24,105,13,201,27,176,24,
+  32,3,193,169,132,141,0,64,181,32,74,105,60,141,2,64,169,8,141,3,64,
+  32,238,192,
+  202,16,198,
+  32,40,193,32,93,193,76,110,192,
+  // Pick a new column and start from the top.
+  165,20,10,10,101,20,105,17,133,20,41,127,105,56,149,32,169,0,149,36,96,
+  // Three decimal digits.
+  230,48,165,48,201,10,144,28,169,0,133,48,230,49,165,49,201,10,144,16,169,0,133,49,230,50,165,50,201,10,144,4,169,0,133,50,
+  96,
+  // A sixteen-note bass line on the triangle, with a noise tick between notes.
+  230,22,165,22,41,7,208,44,169,2,141,12,64,169,3,141,14,64,169,8,141,15,64,
+  165,22,41,15,208,23,165,22,74,74,74,74,168,169,24,141,8,64,185,32,199,141,10,64,169,1,141,11,64,
+  96,
+  // Four sprites for a 16 by 16 shape: Y in $40, X in $41, tile in $42, colours in $43.
+  160,0,169,204,133,64,165,16,133,65,169,4,133,66,169,0,133,67,32,183,193,
+  162,2,
+  181,36,133,64,181,32,133,65,169,8,133,66,138,24,105,1,133,67,32,183,193,202,16,232,
+  162,2,
+  169,16,153,0,2,181,48,24,105,16,153,1,2,169,0,153,2,2,134,68,169,2,56,229,68,10,10,10,105,16,153,3,2,200,200,200,200,202,16,216,
+  96,
+  32,213,193,165,65,24,105,8,133,65,32,213,193,165,64,24,105,8,133,64,32,240,193,165,65,56,233,8,133,65,
+  165,64,153,0,2,165,66,153,1,2,230,66,165,67,153,2,2,165,65,153,3,2,200,200,200,200,96,
+  76,213,193,
+  // Copy one screen of tiles and colours. A holds the high address byte.
+  141,6,32,169,0,141,6,32,133,0,169,200,133,1,162,4,160,0,
+  177,0,141,7,32,200,208,248,230,1,202,208,243,96,
+  // Vertical blank: refresh sprites and scroll the stars downwards.
+  72,169,0,141,3,32,169,2,141,20,64,165,18,56,233,1,201,240,144,2,169,239,
+  133,18,173,2,32,169,0,141,5,32,165,18,141,5,32,169,1,133,19,104,
+  64
+ ]
+}
+priv fn plane(row:str,at:u64,bit:u32)->u8 {
+ let v:u8=0
+ for i in 0..8 {
+  let c=row.byte(at+i)
+  let shade:u8=if c==46 {0} else {c-48}
+  v=v*2+((shade>>bit.to_u8())&1)
+ }
+ v
+}
+// Places a drawing of digits 1 to 3 at a tile. Wide art is stored as its top
+// left, top right, bottom right and bottom left tiles.
+priv fn drawTiles(mut rom:Vec<u8>,tile:u64,rows:Vec<str>) {
+ let at=16+16384+tile*16
+ for i in 0..rows.len() {
+  for side in 0..rows[i].len()/8 {
+   let quarter:u64=if i<8 {side} else {3-side}
+   for bit in 0..2 {rom[at+quarter*16+bit*8+i%8]=plane(rows[i],side*8,bit.to_u32())}
+  }
+ }
+}
+pub fn nesDemo()->Vec<u8> {
+ let rom=Vec.filled<u8>(16+16384+8192,0)
+ let header:Vec<u8> = [78,69,83,26,1,1,0,0]
+ for i in 0..8 {rom[i]=header[i]}
+ let code=novaCode()
+ for i in 0..code.len() {rom[16+i]=code[i]}
+ let colors:Vec<u8> = [15,1,17,48, 15,4,20,36, 15,12,28,49, 15,6,22,39, 15,22,16,48, 15,18,33,48, 15,22,39,56, 15,26,42,57]
+ for i in 0..32 {rom[16+0x700+i]=colors[i]}
+ // Triangle periods for A, C, G and F, each with its fifth.
+ let notes:Vec<u8> = [252,252,125,252,212,212,105,212,28,28,141,28,63,63,158,63]
+ for i in 0..16 {rom[16+0x720+i]=notes[i]}
+ for i in 0..960 {
+  let k=(i*173+i/32*59)%97
+  rom[16+0x800+i]=if k==3 {2} else if k==40 {3} else if k%19==5 {1} else {0}
+ }
+ for i in 0..64 {rom[16+0x800+960+i]=((i*37+i/8*11)%256).to_u8()}
+ let vectors:Vec<u8> = [0x13,0xc2,0,0xc0,0x3d,0xc2]
+ for i in 0..6 {rom[16+0x3ffa+i]=vectors[i]}
+ drawTiles(mut rom,1,["........","........","........","...1....","........","........","........","........"])
+ drawTiles(mut rom,2,["........","...2....","...2....",".22322..","...2....","...2....","........","........"])
+ drawTiles(mut rom,3,["........","........","..11....",".1221...",".1221...","..11....","........","........"])
+ drawTiles(mut rom,4,[
+  ".......33.......",".......33.......","......3223......","......3223......","......3113......",".....321123.....",".....321123.....","....32211223....",
+  "...3222222223...","..322222222223..",".32222333322223.","3222233..3322223","322233....332223","3333........3333",".11..........11.",".1............1."])
+ drawTiles(mut rom,8,[
+  "................",".......33.......","......3223......",".....322223.....","....32233223....","...3223..3223...","..3223.33.3223..",".3223.3333.3223.",
+  ".1221.3333.1221.","..1221.33.1221..","...1221..1221...","....12211221....",".....122221.....","......1221......",".......11.......","................"])
+ let digits:Vec<u64> = [0x7b6f,0x2492,0x73e7,0x73cf,0x5bc9,0x79cf,0x79ef,0x7249,0x7bef,0x7bcf]
+ for n in 0..10 {
+  let rows=Vec.new<str>()
+  for y in 0..5 {
+   let row="."
+   for x in 0..3 {row.push(if ((digits[n]>>(14-y*3-x))&1)==1 {"33"} else {".."})}
+   rows.push("$row.")
+  }
+  drawTiles(mut rom,16+n,rows)
+ }
+ rom
+}
+test "the NES demo reads the controller, keeps score and makes sound" {
+ let n=Nes{}
+ assert loadNes(mut n,nesDemo())
+ for _ in 0..12 {nesFrame(mut n)}
+ let from=n.ram[16]
+ n.pad=1
+ let loud=false
+ for _ in 0..30 {
+  nesFrame(mut n)
+  for s in n.fixed.pcm {if s>2000 {loud=true}}
+ }
+ assert !n.bad && loud && n.ram[16]>from+40
+ assert n.fixed.pcm.len()>1080 && n.fixed.pcm.len()<1100
+ // Follow the lowest gem until one is caught.
+ for _ in 0..400 {
+  let best:u64=0
+  for i in 1..3 {if n.ram[36+i]>n.ram[36+best] && n.ram[36+i]<210 {best=i}}
+  n.pad=if n.ram[32+best]>n.ram[16]+2 {1} else if n.ram[32+best]+2<n.ram[16] {2} else {0}
+  nesFrame(mut n)
+ }
+ assert n.ram[48]>0 || n.ram[49]>0
+}

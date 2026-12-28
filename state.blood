@@ -1,0 +1,170 @@
+namespace orbit
+
+// NES snapshots and battery files. The formats and file names match the
+// handheld ones, and a snapshot never holds the cartridge image.
+pub fn nesPoint(mut n:Nes)->Nes {
+ let fixed=std.mem.replace(mut n.fixed,Parts{})
+ let point=n.clone()
+ n.fixed=move fixed
+ point
+}
+pub fn validNes(n:Nes,s:Nes)->bool {
+ let c=s.pak
+ let p=s.ppu
+ if s.fixed.rom.len()!=0 || s.bad || c.name!=n.pak.name || c.kind!=n.pak.kind || c.code!=n.pak.code || c.codeSize!=n.pak.codeSize ||
+ c.art!=n.pak.art || c.artSize!=n.pak.artSize || c.soft!=n.pak.soft || c.watch!=n.pak.watch || c.latched!=n.pak.latched ||
+ c.ram.len()!=n.pak.ram.len() || c.tiles.len()!=n.pak.tiles.len() || c.regs.len()!=16 || c.prg.len()!=4 || c.chr.len()!=8 || c.nt.len()!=4 ||
+ c.mirror>4 || c.bank>255 || c.count>4 || c.shift>31 || c.counter>65535 || c.latch>255 || c.last>s.ticks || c.fell>p.clock {return false}
+ for i in 0..16 {if c.regs[i]>255 {return false}}
+ if s.ram.len()!=2048 || s.open>255 || s.pad>255 || s.shift>255 || s.page>65535 || s.ticks>1000000000000000 || p.clock>4000000000000000 {return false}
+ let r=s.cpu
+ if r.a>255 || r.x>255 || r.y>255 || r.s>255 || r.p>255 || r.pc>65535 {return false}
+ if p.oam.len()!=256 || p.colors.len()!=32 || p.names.len()!=4096 || p.objects.len()!=256 || p.found.len()!=8 || p.screen.len()!=61440 ||
+ p.ctrl>255 || p.mask>255 || p.latch>255 || p.v>32767 || p.t>32767 || p.fine>7 || p.buffer>255 || p.slot>255 || p.line>261 || p.at>340 ||
+ p.name>255 || p.attr>3 || p.lo>65535 || p.count>8 {return false}
+ for i in 0..8 {if p.found[i]>63 {return false}}
+ for i in 0..61440 {if p.screen[i]>511 {return false}}
+ for i in 0..32 {if p.colors[i]>63 {return false}}
+ let a=s.apu
+ let d=a.dmc
+ if a.voices.len()!=4 || a.clock>40000 || a.delay>4 || a.taken<0 || a.taken>60 || a.phase>1789773 || a.sum<0 || a.sum>4000000 || a.drift>4000000 || a.drift<0-4000000 ||
+ d.rate<54 || d.rate>428 || d.timer>428 || d.level>127 || d.at<0x8000 || d.at>65535 || d.left>4081 || d.size>4081 || d.start<0xc000 || d.start>65535 || d.bits<1 || d.bits>8 || d.shift>255 || d.byte>255 || d.soon>3 {return false}
+ for i in 0..4 {
+  let t=a.voices[i]
+  if t.left>255 || t.timer>4096 || t.period>4068 || t.step>31 || (i<2 && t.step>7) || t.duty>3 || t.level>15 || t.decay>15 || t.divider>15 || t.sweep>255 || t.wait>7 || t.count>127 || t.fill>127 || t.bits>32767 {return false}
+ }
+ true
+}
+pub fn installNes(mut n:Nes,move s:Nes) {
+ let fixed=std.mem.replace(mut n.fixed,Parts{})
+ n=move s
+ n.fixed=move fixed
+ n.pak.changed=true
+ // Bank windows follow from the registers, so never trust stored ones.
+ arrange(mut n.pak)
+ paint(mut n)
+}
+pub fn saveNes(mut n:Nes,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+ let point=nesPoint(mut n)
+ std.sys.Fs.write("${n.pak.name}.$ext",std.bytes.of_str(std.json.encode(point)))?
+}
+pub fn recallNes(mut n:Nes,ext:str)->bool needs {std.sys.Fs} {
+ let data=std.sys.Fs.read_text("${n.pak.name}.$ext") ?? ""
+ let .Ok(state)=(try std.json.decode<Nes>(data)) else {return false}
+ if !validNes(n,state) {return false}
+ installNes(mut n,move state)
+ true
+}
+pub fn restorePak(mut c:Pak,path:str)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ if c.battery && std.sys.Fs.exists("$path.sav")? {
+  let data=std.sys.Fs.read("$path.sav")?
+  if data.len()!=c.ram.len() {return false}
+  c.ram=move data
+ }
+ c.name=path.clone()
+ true
+}
+pub fn persistPak(mut c:Pak) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if !c.battery || !c.changed || c.name.is_empty() {return}
+ std.sys.Fs.write("${c.name}.sav",c.ram)?
+ c.changed=false
+}
+test "NES snapshots restore exactly and refuse damaged or foreign files" {
+ provide {std.sys.MemFs} {
+  let n=Nes{}
+  assert loadNes(mut n,nesDemo())
+  n.pak.name="k"
+  for _ in 0..20 {nesFrame(mut n)}
+  saveNes(mut n,"orbit")?
+  let at=n.ticks
+  let pixels=n.fixed.pixels.clone()
+  for _ in 0..9 {nesFrame(mut n)}
+  let after=n.ticks
+  assert recallNes(mut n,"orbit") && n.ticks==at && n.fixed.rom.len()==24592
+  for i in 0..61440 {assert n.fixed.pixels[i]==pixels[i]}
+  for _ in 0..9 {nesFrame(mut n)}
+  assert n.ticks==after
+  let bad=nesPoint(mut n)
+  bad.ppu.colors=[]
+  assert !validNes(n,bad)
+  std.sys.write_text("k.orbit","{}")?
+  assert !recallNes(mut n,"orbit")
+  n.pak.name="other"
+  assert !recallNes(mut n,"orbit")
+ }
+}
+// A blank program: an endless jump, with room to test one board at a time.
+priv fn board(kind:u64,banks:u64,art:u64)->Vec<u8> {
+ let rom=Vec.filled<u8>(16+banks*16384+art*8192,0)
+ let header:Vec<u8> = [78,69,83,26,banks.to_u8(),art.to_u8(),((kind&15)*16+2).to_u8(),(kind&240).to_u8()]
+ for i in 0..8 {rom[i]=header[i]}
+ for i in 0..banks*2 {
+  let at=16+i*8192
+  rom[at]=i.to_u8()
+  rom[at+8188]=0
+  rom[at+8189]=0x80+0x60
+  rom[at+0x100]=0x4c
+  rom[at+0x102]=0xe1
+ }
+ for i in 0..art*8 {rom[16+banks*16384+i*1024]=i.to_u8()}
+ rom
+}
+priv fn bankAt(mut n:Nes,a:u64)->u64 {busGet(mut n,a)}
+test "NES boards switch program and tile banks" {
+ let n=Nes{}
+ assert loadNes(mut n,board(1,8,4))
+ for i in 0..5 {nesWrite(mut n,0xe000,(5u64>>i)&1);let _=nesRead(mut n,0)}
+ assert bankAt(mut n,0x8000)==10 && bankAt(mut n,0xc000)==14
+ assert loadNes(mut n,board(2,8,0))
+ nesWrite(mut n,0x8000,3)
+ assert bankAt(mut n,0x8000)==6 && bankAt(mut n,0xe000)==15
+ assert loadNes(mut n,board(3,2,4))
+ nesWrite(mut n,0x8000,2)
+ assert tileByte(n,0)==16 && tileByte(n,0x1c00)==23
+ assert loadNes(mut n,board(4,8,4))
+ nesWrite(mut n,0x8000,6)
+ nesWrite(mut n,0x8001,9)
+ assert bankAt(mut n,0x8000)==9 && bankAt(mut n,0xc000)==14
+ nesWrite(mut n,0x8000,0x46)
+ assert bankAt(mut n,0x8000)==14 && bankAt(mut n,0xc000)==9
+ nesWrite(mut n,0x8000,2)
+ nesWrite(mut n,0x8001,21)
+ assert tileByte(n,0x1000)==21
+ assert loadNes(mut n,board(7,8,0))
+ nesWrite(mut n,0x8000,0x12)
+ assert bankAt(mut n,0x8000)==8 && n.pak.mirror==3
+ assert loadNes(mut n,board(9,8,4))
+ nesWrite(mut n,0xa000,5)
+ assert bankAt(mut n,0x8000)==5 && bankAt(mut n,0xa000)==13
+ nesWrite(mut n,0xc000,3)
+ nesWrite(mut n,0xb000,1)
+ assert tileByte(n,0)==4
+ tileLatch(mut n.pak,0xfe8)
+ assert tileByte(n,0)==12
+ assert loadNes(mut n,board(66,8,4))
+ nesWrite(mut n,0x8000,0x21)
+ assert bankAt(mut n,0x8000)==8 && tileByte(n,0)==8
+ assert loadNes(mut n,board(69,8,4))
+ nesWrite(mut n,0x8000,10)
+ nesWrite(mut n,0xa000,7)
+ assert bankAt(mut n,0xa000)==7 && bankAt(mut n,0xe000)==15
+ assert !loadNes(mut n,board(5,8,4))
+}
+test "NES battery RAM survives a new session" {
+ provide {std.sys.MemFs} {
+  let n=Nes{}
+  assert loadNes(mut n,board(1,8,0)) && restorePak(mut n.pak,"game")?
+  nesWrite(mut n,0x6005,77)
+  persistPak(mut n.pak)?
+  let next=Nes{}
+  assert loadNes(mut next,board(1,8,0)) && restorePak(mut next.pak,"game")?
+  assert nesRead(mut next,0x6005)==77 && !next.pak.changed
+  std.sys.Fs.write("game.sav",[1,2])?
+  assert !restorePak(mut next.pak,"game")?
+ }
+}
+test "NES controller order and impossible directions" {
+ assert padBits(16)==1 && padBits(32)==2 && padBits(64)==4 && padBits(128)==8
+ assert padBits(4)==16 && padBits(8)==32 && padBits(2)==64 && padBits(1)==128
+ assert padBits(3)==0 && padBits(12+16)==1
+}

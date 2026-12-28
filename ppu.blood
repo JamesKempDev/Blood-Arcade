@@ -1,0 +1,277 @@
+namespace orbit
+
+// NES picture unit, one dot at a time: 341 dots by 262 lines. Background tiles
+// sit in a 64-bit queue, four bits per pixel. Sprites for the next line are
+// drawn into a line buffer while the current line finishes.
+@derive(std.Json)
+pub struct Ppu {
+ ctrl:u64=0, mask:u64=0, latch:u64=0, vblank:bool=false, zero:bool=false, over:bool=false, skip:bool=false,
+ v:u64=0, t:u64=0, fine:u64=0, second:bool=false, buffer:u64=0, slot:u64=0,
+ oam:Vec<u8> = [], colors:Vec<u8> = [], names:Vec<u8> = [],
+ line:u64=0, at:u64=0, odd:bool=false, short:bool=false, clock:u64=0,
+ queue:u64=0, name:u64=0, attr:u64=0, lo:u64=0,
+ objects:Vec<u8> = [], found:Vec<u64> = [], count:u64=0, crowded:u64=0, dirty:bool=false,
+ screen:Vec<u16> = []
+}
+pub fn startPpu(mut p:Ppu) {
+ p.oam=Vec.filled<u8>(256,255)
+ p.colors=Vec.filled<u8>(32,15)
+ p.names=Vec.filled<u8>(4096,0)
+ p.objects=Vec.filled<u8>(256,0)
+ p.found=Vec.filled<u64>(8,0)
+ p.screen=Vec.filled<u16>(61440,15)
+}
+// 64 colours, then the same again for each mix of the three emphasis bits.
+pub fn nesColors()->Vec<u32> {
+ let base:Vec<u32> = [
+  0x545454,0x001e74,0x081090,0x300088,0x440064,0x5c0030,0x540400,0x3c1800,0x202a00,0x083a00,0x004000,0x003c00,0x00323c,0,0,0,
+  0x989698,0x084cc4,0x3032ec,0x5c1ee4,0x8814b0,0xa01464,0x982220,0x783c00,0x545a00,0x287200,0x087c00,0x007628,0x006678,0,0,0,
+  0xeceeec,0x4c9aec,0x787cec,0xb062ec,0xe454ec,0xec58b4,0xec6a64,0xd48820,0xa0aa00,0x74c400,0x4cd020,0x38cc6c,0x38b4cc,0x3c3c3c,0,0,
+  0xeceeec,0xa8ccec,0xbcbcec,0xd4b2ec,0xecaeec,0xecaed4,0xecb4b0,0xe4c490,0xccd278,0xb4de78,0xa8e290,0x98e2b4,0xa0d6e4,0xa0a2a0,0,0]
+ let all=Vec.with_capacity<u32>(512)
+ for e in 0..8 {
+  for c in base {
+   let r=(c>>16)&255
+   let g=(c>>8)&255
+   let b=c&255
+   if (e&6)!=0 {r=r*209/256}
+   if (e&5)!=0 {g=g*209/256}
+   if (e&3)!=0 {b=b*209/256}
+   all.push((r<<16)|(g<<8)|b)
+  }
+ }
+ all
+}
+priv fn nameAt(n:Nes,a:u64)->u64 {n.pak.nt[(a>>10)&3]+(a&1023)}
+priv fn tileByte(n:Nes,a:u64)->u64 {
+ let at=n.pak.chr[(a>>10)&7]+(a&1023)
+ if n.pak.soft {n.pak.tiles[at].to_u64()} else {n.fixed.rom[at].to_u64()}
+}
+priv fn fetchTile(mut n:Nes,a:u64)->u64 {
+ if n.pak.watch {ppuBus(mut n,a)}
+ let v=tileByte(n,a)
+ if n.pak.latched {tileLatch(mut n.pak,a)}
+ v
+}
+priv fn colorSlot(a:u64)->u64 {if (a&19)==16 {a&15} else {a&31}}
+priv fn ppuGet(n:Nes,a:u64)->u64 {if a<0x2000 {tileByte(n,a)} else {n.ppu.names[nameAt(n,a)].to_u64()}}
+priv fn rendering(p:Ppu)->bool {(p.mask&24)!=0 && (p.line<240 || p.line==261)}
+
+pub fn ppuRead(mut n:Nes,r:u64)->u64 {
+ if r==2 {
+  let v=(n.ppu.latch&31)|flag(n.ppu.over,32)|flag(n.ppu.zero,64)|flag(n.ppu.vblank,128)
+  n.ppu.vblank=false
+  n.ppu.second=false
+  // Reading on the dot before vertical blank hides it for this frame.
+  if n.ppu.line==241 && n.ppu.at==0 {n.ppu.skip=true}
+  n.ppu.latch=v
+ } else if r==4 {
+  n.ppu.latch=if n.ppu.line<240 && rendering(n.ppu) && n.ppu.at>0 && n.ppu.at<65 {255} else {n.ppu.oam[n.ppu.slot].to_u64()}
+ } else if r==7 {
+  let a=n.ppu.v&0x3fff
+  if a>=0x3f00 {
+   n.ppu.latch=(n.ppu.latch&192)|(n.ppu.colors[colorSlot(a)].to_u64()&if (n.ppu.mask&1)!=0 {48} else {63})
+   n.ppu.buffer=ppuGet(n,a)
+  } else {
+   n.ppu.latch=n.ppu.buffer
+   n.ppu.buffer=ppuGet(n,a)
+  }
+  advanceAddress(mut n)
+ }
+ n.ppu.latch
+}
+priv fn advanceAddress(mut n:Nes) {
+ if rendering(n.ppu) {stepColumn(mut n.ppu);stepRow(mut n.ppu);return}
+ n.ppu.v=(n.ppu.v+if (n.ppu.ctrl&4)!=0 {32} else {1})&0x7fff
+ let v=n.ppu.v
+ if n.pak.watch {ppuBus(mut n,v)}
+}
+pub fn ppuWrite(mut n:Nes,r:u64,v:u64) {
+ n.ppu.latch=v
+ if r==0 {n.ppu.ctrl=v;n.ppu.t=(n.ppu.t&0x73ff)|((v&3)<<10)}
+ else if r==1 {n.ppu.mask=v}
+ else if r==3 {n.ppu.slot=v}
+ else if r==4 {
+  if rendering(n.ppu) {return}
+  let i=n.ppu.slot
+  n.ppu.oam[i]=(if (i&3)==2 {v&227} else {v}).to_u8()
+  n.ppu.slot=(i+1)&255
+ } else if r==5 {
+  if n.ppu.second {n.ppu.t=(n.ppu.t&0x0c1f)|((v&7)<<12)|((v&248)<<2)}
+  else {n.ppu.t=(n.ppu.t&0x7fe0)|(v>>3);n.ppu.fine=v&7}
+  n.ppu.second= !n.ppu.second
+ } else if r==6 {
+  if n.ppu.second {
+   n.ppu.t=(n.ppu.t&0x7f00)|v
+   let t=n.ppu.t
+   n.ppu.v=t
+   if n.pak.watch && !rendering(n.ppu) {ppuBus(mut n,t)}
+  } else {n.ppu.t=(n.ppu.t&255)|((v&63)<<8)}
+  n.ppu.second= !n.ppu.second
+ } else if r==7 {
+  let a=n.ppu.v&0x3fff
+  if a>=0x3f00 {n.ppu.colors[colorSlot(a)]=(v&63).to_u8()}
+  else if a>=0x2000 {let i=nameAt(n,a);n.ppu.names[i]=v.to_u8()}
+  else if n.pak.soft {let i=n.pak.chr[(a>>10)&7]+(a&1023);n.pak.tiles[i]=v.to_u8()}
+  advanceAddress(mut n)
+ }
+}
+priv fn stepColumn(mut p:Ppu) {
+ p.v=if (p.v&31)==31 {(p.v&0x7fe0)^0x400} else {p.v+1}
+}
+priv fn stepRow(mut p:Ppu) {
+ if (p.v&0x7000)!=0x7000 {p.v+=0x1000;return}
+ p.v&=0x0fff
+ let row=(p.v>>5)&31
+ if row==29 {p.v=(p.v&0x7c1f)^0x800} else if row==31 {p.v&=0x7c1f} else {p.v+=32}
+}
+// Runs once per dot, about 5.4 million times a second.
+priv fn dot(mut n:Nes) {
+ n.ppu.clock+=1
+ let at=n.ppu.at+1
+ if at>340 {
+  at=0
+  n.ppu.line+=1
+  if n.ppu.line==262 {n.ppu.line=0;n.ppu.odd= !n.ppu.odd}
+ }
+ n.ppu.at=at
+ let line=n.ppu.line
+ if line>=240 && line!=261 {
+  if line==241 && at==1 {
+   if !n.ppu.skip {n.ppu.vblank=true}
+   n.ppu.skip=false
+   n.done=true
+  }
+  return
+ }
+ let on=(n.ppu.mask&24)!=0
+ if line==261 {
+  if at==1 {n.ppu.vblank=false;n.ppu.zero=false;n.ppu.over=false}
+  // Odd frames are one dot shorter while the picture is on.
+  if at==338 {n.ppu.short=on && n.ppu.odd}
+  if at==340 && n.ppu.short {n.ppu.at=0;n.ppu.line=0;n.ppu.odd=false;n.ppu.short=false;return}
+  if on {
+   if at>=280 && at<=304 {n.ppu.v=(n.ppu.v&0x041f)|(n.ppu.t&0x7be0)}
+  }
+ } else if at>=1 && at<=256 {plot(mut n,line,at-1,on)}
+ if at==257 && n.ppu.dirty {
+  for i in 0..256 {n.ppu.objects[i]=0}
+  n.ppu.dirty=false
+ }
+ if on && at>0 {fetches(mut n,line,at)}
+}
+priv fn plot(mut n:Nes,line:u64,x:u64,on:bool) {
+ let mask=n.ppu.mask
+ let c:u64=0
+ if on {
+  if (mask&8)!=0 && (x>=8 || (mask&2)!=0) {c=(n.ppu.queue>>(60-4*n.ppu.fine))&15}
+  if (c&3)==0 {c=0}
+  let s=n.ppu.objects[x].to_u64()
+  if s!=0 && (mask&16)!=0 && (x>=8 || (mask&4)!=0) {
+   if c!=0 && (s&64)!=0 && x!=255 {n.ppu.zero=true}
+   if c==0 || (s&32)==0 {c=16|(s&15)}
+  }
+ } else if (n.ppu.v&0x3f00)==0x3f00 {c=colorSlot(n.ppu.v)}
+ let shade=n.ppu.colors[c].to_u64()
+ if (mask&1)!=0 {shade&=48}
+ n.ppu.screen[line*256+x]=(shade|((mask>>5)<<6)).to_u16()
+}
+priv fn fetches(mut n:Nes,line:u64,at:u64) {
+ let phase=at&7
+ if at<=256 || (at>=321 && at<=336) {
+  n.ppu.queue=(n.ppu.queue&0x0fffffffffffffff)<<4
+  if phase==1 {
+   let v=n.ppu.v
+   if n.pak.watch {ppuBus(mut n,0x2000)}
+   n.ppu.name=n.ppu.names[nameAt(n,v)].to_u64()
+  } else if phase==3 {
+   let v=n.ppu.v
+   let a=0x3c0|(v&0xc00)|((v>>4)&0x38)|((v>>2)&7)
+   n.ppu.attr=(n.ppu.names[nameAt(n,a)].to_u64()>>(((v>>4)&4)|(v&2)))&3
+  } else if phase==5 {
+   let a=((n.ppu.ctrl&16)<<8)|(n.ppu.name<<4)|(n.ppu.v>>12)
+   n.ppu.lo=fetchTile(mut n,a)
+  } else if phase==7 {
+   let a=((n.ppu.ctrl&16)<<8)|(n.ppu.name<<4)|(n.ppu.v>>12)|8
+   // Kept until the queue has room on the next dot.
+   n.ppu.lo|=fetchTile(mut n,a)<<8
+  } else if phase==0 {
+   let lo=n.ppu.lo&255
+   let hi=n.ppu.lo>>8
+   let row:u64=0
+   for i in 0..8 {row=(row<<4)|(((lo<<i)>>7)&1)|(((hi<<i)>>6)&2)}
+   n.ppu.queue|=row|(n.ppu.attr*0x44444444)
+   stepColumn(mut n.ppu)
+   if at==256 {stepRow(mut n.ppu)}
+  }
+  if at==65 {findObjects(mut n,line)}
+  if at==n.ppu.crowded {n.ppu.over=true}
+  return
+ }
+ if at==257 {
+  n.ppu.v=(n.ppu.v&0x7be0)|(n.ppu.t&0x041f)
+  n.ppu.slot=0
+ }
+ if at<=320 {
+  if phase==1 && n.pak.watch {ppuBus(mut n,0x2000)}
+  if phase==5 || phase==7 {fetchObject(mut n,line,(at-257)/8,phase==7)}
+  if at==320 {n.ppu.count=0;n.ppu.crowded=0}
+ } else if n.pak.watch && (phase&1)==1 {ppuBus(mut n,0x2000)}
+}
+// Picks up to eight sprites for the next line. The hardware then searches for
+// a ninth with a faulty step that reads the wrong bytes, which is kept here.
+priv fn findObjects(mut n:Nes,line:u64) {
+ n.ppu.count=0
+ n.ppu.crowded=0
+ if line>=240 {return}
+ let high:u64=if (n.ppu.ctrl&32)!=0 {16} else {8}
+ let i:u64=0
+ // Each sprite takes two dots to look at and six more to copy.
+ let when:u64=66
+ while i<64 && n.ppu.count<8 {
+  let y=n.ppu.oam[i*4].to_u64()
+  when+=2
+  if line>=y && line<y+high {
+   n.ppu.found[n.ppu.count]=i
+   n.ppu.count+=1
+   when+=6
+  }
+  i+=1
+ }
+ let m:u64=0
+ while i<64 {
+  let y=n.ppu.oam[i*4+m].to_u64()
+  if line>=y && line<y+high {n.ppu.crowded=if when<256 {when} else {256};return}
+  when+=2
+  m=(m+1)&3
+  i+=1
+ }
+}
+priv fn fetchObject(mut n:Nes,line:u64,k:u64,last:bool) {
+ let used=k<n.ppu.count
+ let base=if used {n.ppu.found[k]*4} else {0}
+ let tile:u64=255
+ let attr:u64=0
+ let row:u64=0
+ let tall=(n.ppu.ctrl&32)!=0
+ if used {
+  tile=n.ppu.oam[base+1].to_u64()
+  attr=n.ppu.oam[base+2].to_u64()
+  // Sprite memory can change mid-line, so keep the row inside the sprite.
+  row=(line+256-n.ppu.oam[base].to_u64())&if tall {15} else {7}
+  if (attr&128)!=0 {row=if tall {15-row} else {7-row}}
+ }
+ let a=if tall {((tile&1)<<12)|((tile&254)<<4)|((row&8)<<1)|(row&7)} else {((n.ppu.ctrl&8)<<9)|(tile<<4)|row}
+ if !last {n.ppu.lo=fetchTile(mut n,a);return}
+ let hi=fetchTile(mut n,a|8)
+ if !used {return}
+ let lo=n.ppu.lo
+ let x=n.ppu.oam[base+3].to_u64()
+ let look=((attr&3)<<2)|(attr&32)|flag(base==0,64)
+ for i in 0..8 {
+  let shift=if (attr&64)!=0 {i} else {7-i}
+  let c=((lo>>shift)&1)|(((hi>>shift)&1)<<1)
+  if c!=0 && x+i<256 && n.ppu.objects[x+i]==0 {n.ppu.objects[x+i]=(look|c).to_u8()}
+ }
+ n.ppu.dirty=true
+}

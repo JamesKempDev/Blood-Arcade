@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player. The current release is **0.5.5**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color and NES. The current release is **0.6.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu and 0.5.5 library work. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library and 0.6.0 NES work. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.5.5 work has 65 tests. 64 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.6.0 work has 76 tests. 75 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -46,9 +46,12 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | cartridge.blood, zip.blood | ROM banking, battery RAM, RTC and archive unpacking |
 | audio.blood, stream.blood | Four-channel audio and Windows output, high-resolution clock |
 | drive.blood, covers.blood | OAuth, read-only browsing and folder links, library artwork |
+| nes.blood, cpu.blood | NES bus, DMA, controller port, frame loop and 6502 |
+| ppu.blood, apu.blood, pak.blood | NES picture, sound and cartridge boards |
+| state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
-The shared features work with Game Boy and Game Boy Color today. Session still owns a concrete Machine. main.blood no longer reads it directly. A different CPU needs a second core inside Session and answers from the adapter functions in session.blood. The library sections, Drive shortcuts and demo games still name the two handhelds.
+Session owns both a handheld Machine and an Nes. Its tv flag says which one is in use, and main.blood reaches either only through the adapter functions in session.blood. A third core needs another field, another Point variant and its own answers there. The library sections, Drive shortcuts and demo games are still listed by hand in main.blood, library.blood and drive.blood.
 
 ## Important implementation details
 
@@ -94,6 +97,18 @@ The shared features work with Game Boy and Game Boy Color today. Session still o
 - LB and RB now move to the previous and next section. They were reversed.
 - A Wine run with 300 generated cartridges used about 16% of one CPU core in the library.
 
+### 0.6.0 NES
+
+- The core is driven by bus accesses. Each nesRead or nesWrite runs three picture dots and one sound clock, so never read or write the bus just to look at a value. Use busPeek for that.
+- Two dots run before an access and one after. Interrupts are sampled at the end of a cycle and acted on one cycle later. Sound interrupts are sampled before the sound unit ticks. The blargg timing programs depend on all three.
+- Nes.fixed (Parts) holds the cartridge image, tables, finished pixels and samples. Snapshots swap it out, so anything that must survive a load belongs outside it. ppu.screen stores 9-bit colour numbers, which keeps checkpoints near 150 KB.
+- arrange() in pak.blood works out every bank window from regs. To add a board, extend boardName, arrange and pakRegister. validNes must bound any new field, because snapshot files can be damaged.
+- MMC3 counts lines through ppuBus, which only runs when pak.watch is set. MMC2 and MMC4 use tileLatch.
+- The 61 public programs in nestiming.blood and the nestest trace passed on Linux. No commercial NES game was tested.
+- nesdemo.blood stores assembled 6502 bytes with a comment per routine. Tile 4 is the ship, 8 the gem and 16 onwards the digits.
+- Tabs are 0 Library, 1 Favorites, 2 Recent, 3 to 5 systems, 6 Drive and 7 Settings. The first four games in every list are the demos.
+- Graphics has no colour setting for a console, so menuItems has a separate kind 3 for it.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -104,6 +119,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-The next milestone is **0.6**, a from-scratch NES core, pending user direction.
+Test commercial NES games on the user's PC and fix what turns up. After that, MMC5, a second controller and PAL timing would widen NES support.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

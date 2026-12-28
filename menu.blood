@@ -5,7 +5,14 @@ namespace orbit
 // same path as a mouse click. Keep these in step with the panels in main.blood.
 @derive(Copy)
 pub struct Menu {at:u64=0,kind:u64=0}
+// Kind 3 is Graphics for a console, which has no colour setting.
 pub fn menuItems(kind:u64)->Vec<Viewport> {
+ if kind==3 {
+  return [
+   Viewport{x:754,y:208,w:292,h:49},Viewport{x:754,y:266,w:292,h:49},
+   Viewport{x:754,y:487,w:292,h:38},Viewport{x:754,y:554,w:292,h:38}
+  ]
+ }
  if kind==1 {
   return [
    Viewport{x:754,y:150,w:292,h:49},Viewport{x:754,y:208,w:292,h:49},Viewport{x:754,y:266,w:292,h:49},
@@ -29,7 +36,7 @@ pub fn menuItems(kind:u64)->Vec<Viewport> {
 // Opening a panel starts at its top. Leaving it returns to its button.
 pub fn menuKind(mut m:Menu,kind:u64) {
  if m.kind==kind {return}
- m.at=if kind!=0 {0} else if m.kind==1 {2} else {10}
+ m.at=if kind!=0 {0} else if m.kind==1 || m.kind==3 {2} else {10}
  m.kind=kind
 }
 priv fn apart(a:i32,b:i32)->i32 {if a>b {a-b} else {b-a}}
@@ -55,7 +62,7 @@ pub fn menuMove(items:Vec<Viewport>,at:u64,edge:u32)->u64 {
  best
 }
 test "every player control can be reached with the D-pad" {
- for kind in 0..3 {
+ for kind in 0..4 {
   let items=menuItems(kind)
   let seen=Vec.filled<bool>(items.len(),false)
   seen[0]=true

@@ -1,0 +1,154 @@
+namespace orbit
+
+// Optional checks against public NES test programs. Nothing happens when the
+// files are absent. See README.md for the expected folder. The list is split
+// into four tests so they run side by side.
+priv fn screenText(n:Nes)->str {
+ let out=std.bytes.Bytes.new()
+ for i in 0..960 {
+  let c=n.ppu.names[i]
+  out.push_byte(if c>32 && c<127 {c} else {32})
+ }
+ let text=out.to_str() ?? ""
+ let parts=text.split(" ")
+ let r=""
+ for p in parts {if !p.is_empty() {r.push("$p ")}}
+ r
+}
+// Newer programs report through cartridge RAM: a marker, a status and text.
+priv fn verdict(mut n:Nes,rom:Vec<u8>)->str {
+ if !loadNes(mut n,rom) {return "refused"}
+ let wait:u64=0
+ for i in 0..2400 {
+  nesFrame(mut n)
+  if n.bad {return "stopped at ${n.cpu.pc}"}
+  let r=n.pak.ram
+  if r[1]!=0xde || r[2]!=0xb0 || r[3]!=0x61 {if i>1000 {break};continue}
+  if r[0]==0x81 {
+   wait+=1
+   if wait==20 {resetCpu(mut n);n.cpu.p|=4;wait=0}
+   continue
+  }
+  if r[0]<128 {
+   if r[0]==0 {return "ok"}
+   let text=std.bytes.Bytes.new()
+   for k in 4..400 {if r[k]==0 {break};text.push_byte(if r[k]<32 {32} else {r[k]})}
+   return "FAIL ${r[0]} ${text.to_str() ?? ""}"
+  }
+ }
+ let text=screenText(n)
+ if text.contains("PASSED") || text.contains("Passed") || text.contains("tests passed") || text.trim()=="$01" {return "ok"}
+ "screen $text"
+}
+priv fn nesPrograms()->Vec<str> {
+ [
+  "apu_test/rom_singles/1-len_ctr.nes",
+  "apu_test/rom_singles/2-len_table.nes",
+  "apu_test/rom_singles/3-irq_flag.nes",
+  "apu_test/rom_singles/4-jitter.nes",
+  "apu_test/rom_singles/5-len_timing.nes",
+  "apu_test/rom_singles/6-irq_flag_timing.nes",
+  "apu_test/rom_singles/7-dmc_basics.nes",
+  "apu_test/rom_singles/8-dmc_rates.nes",
+  "blargg_ppu_tests_2005.09.15b/palette_ram.nes",
+  "blargg_ppu_tests_2005.09.15b/sprite_ram.nes",
+  "blargg_ppu_tests_2005.09.15b/vbl_clear_time.nes",
+  "blargg_ppu_tests_2005.09.15b/vram_access.nes",
+  "branch_timing_tests/1.Branch_Basics.nes",
+  "branch_timing_tests/2.Backward_Branch.nes",
+  "branch_timing_tests/3.Forward_Branch.nes",
+  "cpu_exec_space/test_cpu_exec_space_apu.nes",
+  "cpu_exec_space/test_cpu_exec_space_ppuio.nes",
+  "cpu_interrupts_v2/rom_singles/1-cli_latency.nes",
+  "cpu_interrupts_v2/rom_singles/2-nmi_and_brk.nes",
+  "cpu_interrupts_v2/rom_singles/3-nmi_and_irq.nes",
+  "cpu_interrupts_v2/rom_singles/4-irq_and_dma.nes",
+  "cpu_interrupts_v2/rom_singles/5-branch_delays_irq.nes",
+  "cpu_timing_test6/cpu_timing_test.nes",
+  "instr_misc/instr_misc.nes",
+  "instr_test-v5/all_instrs.nes",
+  "instr_test-v5/official_only.nes",
+  "instr_timing/instr_timing.nes",
+  "mmc3_test_2/rom_singles/1-clocking.nes",
+  "mmc3_test_2/rom_singles/2-details.nes",
+  "mmc3_test_2/rom_singles/3-A12_clocking.nes",
+  "mmc3_test_2/rom_singles/4-scanline_timing.nes",
+  "mmc3_test_2/rom_singles/5-MMC3.nes",
+  "oam_read/oam_read.nes",
+  "ppu_vbl_nmi/rom_singles/01-vbl_basics.nes",
+  "ppu_vbl_nmi/rom_singles/02-vbl_set_time.nes",
+  "ppu_vbl_nmi/rom_singles/03-vbl_clear_time.nes",
+  "ppu_vbl_nmi/rom_singles/04-nmi_control.nes",
+  "ppu_vbl_nmi/rom_singles/05-nmi_timing.nes",
+  "ppu_vbl_nmi/rom_singles/06-suppression.nes",
+  "ppu_vbl_nmi/rom_singles/07-nmi_on_timing.nes",
+  "ppu_vbl_nmi/rom_singles/08-nmi_off_timing.nes",
+  "ppu_vbl_nmi/rom_singles/09-even_odd_frames.nes",
+  "ppu_vbl_nmi/rom_singles/10-even_odd_timing.nes",
+  "sprdma_and_dmc_dma/sprdma_and_dmc_dma.nes",
+  "sprdma_and_dmc_dma/sprdma_and_dmc_dma_512.nes",
+  "sprite_hit_tests_2005.10.05/01.basics.nes",
+  "sprite_hit_tests_2005.10.05/02.alignment.nes",
+  "sprite_hit_tests_2005.10.05/03.corners.nes",
+  "sprite_hit_tests_2005.10.05/04.flip.nes",
+  "sprite_hit_tests_2005.10.05/05.left_clip.nes",
+  "sprite_hit_tests_2005.10.05/06.right_edge.nes",
+  "sprite_hit_tests_2005.10.05/07.screen_bottom.nes",
+  "sprite_hit_tests_2005.10.05/08.double_height.nes",
+  "sprite_hit_tests_2005.10.05/09.timing_basics.nes",
+  "sprite_hit_tests_2005.10.05/10.timing_order.nes",
+  "sprite_hit_tests_2005.10.05/11.edge_timing.nes",
+  "sprite_overflow_tests/1.Basics.nes",
+  "sprite_overflow_tests/2.Details.nes",
+  "sprite_overflow_tests/3.Timing.nes",
+  "sprite_overflow_tests/4.Obscure.nes",
+  "sprite_overflow_tests/5.Emulator.nes"
+ ]
+}
+priv fn nesPart(k:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ let root="work/nes/nes-test-roms-master"
+ if !std.sys.Fs.exists(root)? {return true}
+ let names=nesPrograms()
+ let log=""
+ let good=true
+ for i in 0..names.len() {
+  if i%4!=k {continue}
+  let n=Nes{}
+  let result=verdict(mut n,std.sys.Fs.read("$root/${names[i]}")?)
+  if result!="ok" {good=false}
+  log="$log$result  ${names[i]}\n"
+ }
+ std.sys.write_text("work/nes/results$k.txt",log)?
+ good
+}
+test "nes hardware checks, part 1" {provide {std.sys.Host} {assert nesPart(0)?}}
+test "nes hardware checks, part 2" {provide {std.sys.Host} {assert nesPart(1)?}}
+test "nes hardware checks, part 3" {provide {std.sys.Host} {assert nesPart(2)?}}
+test "nes hardware checks, part 4" {provide {std.sys.Host} {assert nesPart(3)?}}
+priv fn hex(v:u64,digits:u64)->str {
+ let table="0123456789ABCDEF"
+ let s=""
+ for i in 0..digits {let d=(v>>(4*(digits-1-i)))&15;s.push(table[d..d+1].clone())}
+ s
+}
+// Compares every register and the cycle count with a recorded trace.
+test "nes processor trace" {
+ provide {std.sys.Host} {
+  let root="work/nes/nes-test-roms-master/other"
+  if std.sys.Fs.exists("$root/nestest.log")? {
+   let lines=std.sys.Fs.read_text("$root/nestest.log")?.lines()
+   let n=Nes{}
+   assert loadNes(mut n,std.sys.Fs.read("$root/nestest.nes")?)
+   n.cpu.pc=0xc000
+   let start=n.ticks
+   for l in lines {
+    let c=n.cpu
+    assert l.starts_with(hex(c.pc,4))
+    assert l.contains("A:${hex(c.a,2)} X:${hex(c.x,2)} Y:${hex(c.y,2)} P:${hex(c.p,2)} SP:${hex(c.s,2)}")
+    let at=l.find("CYC:")?
+    assert std.num.parse_u64(l[at+4..l.len()].trim())?==n.ticks-start+7
+    nesStep(mut n)
+   }
+  }
+ }
+}

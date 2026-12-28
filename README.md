@@ -1,32 +1,32 @@
-# Blood Arcade 0.5.5 for Windows x64
+# Blood Arcade 0.6.0 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
 ## Play
 
-Drop a .gb, .gbc or .zip onto the library or click Add games, copy the file to Games and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. ZIP files must contain exactly one .gb or .gbc entry, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32 and read in memory. File imports skip identical filenames. Use simple ASCII filenames.
+Blood Arcade plays Game Boy, Game Boy Color and NES cartridges. Drop a .nes, .gb, .gbc or .zip onto the library or click Add games, copy the file to Games and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. ZIP files must contain exactly one .nes, .gb or .gbc entry, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32 and read in memory. File imports skip identical filenames. Use simple ASCII filenames.
 
-Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo.
+Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo and Nova Drop is a built-in NES demo.
 
-By default, use arrow keys, X and Z for A and B, S and A for turbo A and B, Enter for Start and Shift for Select. Space pauses Blood Arcade and Esc suspends in memory. See Controls to change the game buttons or use an XInput controller. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. The built-in test cartridges have no soundtrack.
+By default, use arrow keys, X and Z for A and B, S and A for turbo A and B, Enter for Start and Shift for Select. Space pauses Blood Arcade and Esc suspends in memory. See Controls to change the game buttons or use an XInput controller. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. Nova Drop has sound. The handheld demos are silent.
 
 ## Organise the library
 
 - **Sort:** click the sort button to cycle Name, Last played, Most played and Newest. The app remembers it. Newest uses the date a game first appeared in the library. Games already there the first time 0.5.5 runs use their file dates.
 - **Rename:** open a game's Details and choose Rename or press F2. Only the library changes, and the file keeps its name. Clear the text to go back. Search finds both names.
-- **Hide:** choose Hide or press H in Details. Hidden games leave every section. Choose Show, then Hidden games, to find one and unhide it. Settings can hide or show the three demos together.
+- **Hide:** choose Hide or press H in Details. Hidden games leave every section. Choose Show, then Hidden games, to find one and unhide it. Settings can hide or show the four demos together.
 - **Collections:** choose Collections or press C in Details to put a game in your own groups. Use Show in the Library section to browse a collection, create one, rename it with F2 or delete it with Delete. Deleting a collection keeps its games.
 
 These choices follow the cartridge contents, like saves, and live in library.local.json beside the executable. If that file is ever unreadable, it is kept as library-damaged.local.json and the library starts fresh.
 
 ## Controls
 
-Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Game Boy and Game Boy Color keep separate mappings for the keyboard and controller, stored in orbit.ini.
+Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Game Boy, Game Boy Color and NES keep separate mappings for the keyboard and controller, stored in orbit.ini.
 
 - Pick a cell and press Enter or A, then press the new key or button. Esc cancels, and listening stops after 8 seconds.
 - A key or button already used by another game button trades places with it. Delete or X clears a cell.
 - **Turbo A** and **Turbo B** repeat while held. Turbo speed cycles 7, 10 and 15 presses per second of game time and applies to every system.
-- **Copy** replaces the other system's mapping. **Reset to defaults** restores the selected system. Both ask for a second press.
+- **Copy** replaces the mapping of the system named on the button. **Reset to defaults** restores the selected system. Both ask for a second press.
 
 The keys on this screen are fixed, and Esc, F6 and the other player shortcuts cannot be mapped to a game. A reset is therefore always within reach of the keyboard. The A and B swap from earlier versions carries over.
 
@@ -39,7 +39,7 @@ The keys on this screen are fixed, and Esc, F6 and the other player shortcuts ca
 | LT / RT | Previous / next page | Turbo B / turbo A |
 | Start | On-screen letters for search. Rename in Details. | Start |
 | Back | Show list in Library, Collections in Details, link folder or open Drive in a system section, more results in Drive | Select |
-| Left stick click | Change sort order. Hide in Details. | Unassigned |
+| Left stick click | Change sort order. Hide in Details. Link the NES folder in Drive. | Unassigned |
 | Right stick click | Refresh | Pause. B then returns to the library. |
 
 LB, RB, Y and right stick click are reserved during a game. The rest can be mapped. Setting up or disconnecting Google Drive still needs a mouse or keyboard.
@@ -75,6 +75,7 @@ Click **Graphics** or press **F4** during play. Changes preview immediately, eve
 
 - **Game Boy** offers Mint LCD, Classic green, Monochrome, Pocket, Amber, Ice blue and Lavender. The same palette is available in library settings.
 - **Game Boy Color** offers Off, Soft and LCD colour correction. These are aesthetic approximations of a handheld screen, not calibration profiles.
+- **NES** uses its own television colours, so it has no palette or LCD correction.
 - **LCD grid** and **Ghosting** each have Off, Light, Medium and Strong settings. The grid needs at least 3x enlargement in both directions. Ghosting blends successive displayed frames and stops accumulating while paused.
 - **Reset graphics** clears the shared grid and ghosting settings and resets the active system's palette or colour correction.
 
@@ -94,13 +95,19 @@ Press **Tab** or **Y**, or click **Save slots**. The game stops while you browse
 
 Saving over an occupied slot requires a second press. The slot state includes cartridge RAM. Loading an earlier save can replace subsequent battery progress. Files live in Saves alongside the quick state and automatic resume, with extensions .slot1 through .slot6. The cartridge content determines the save key for both local and Drive games. No ROM is stored in a snapshot.
 
-At the default setting the player keeps up to 300 checkpoints in RAM, one every four emulated frames, or about 20 seconds at 60 Hz. For the current cores this uses roughly 45–95 MiB when full, depending on cartridge RAM. A full 60-second buffer requires roughly three times that amount.
+At the default setting the player keeps up to 300 checkpoints in RAM, one every four emulated frames, or about 20 seconds at 60 Hz. For the handhelds this uses roughly 45–95 MiB when full, depending on cartridge RAM. An NES game needs about 45 MiB. A full 60-second buffer requires roughly three times that amount.
 
 F5 writes one quick state per ROM. F9 restores that snapshot, including cartridge RAM. Save your current progress before replacing an older state. The quick save and automatic resume file formats are unchanged from 0.4.2. Only use trusted local files. Returning to the library or exiting writes a separate automatic resume point and last-frame preview. Restart starts from the cartridge with its battery save. End session clears automatic resume. F5 and F9 remain independent.
 
 For cartridges with a battery, use the game's own save command. Blood Arcade writes changed RAM automatically about every 1.5 seconds and when leaving gameplay or closing the window. MBC3 timer data is stored separately. Back up the entire Saves folder while Blood Arcade is closed. File names are based on cartridge contents so compressed and raw versions share progress. Keep the Games and Saves directories together with the executable.
 
 ## Compatibility
+
+### NES
+
+Reads iNES and NES 2.0 files. Supported boards are NROM, MMC1, UxROM, CNROM, MMC3, AxROM, MMC2, MMC4, Color Dreams, BNROM, GxROM, FME-7, Camerica and DxROM, which are mappers 0, 1, 2, 3, 4, 7, 9, 10, 11, 34, 66, 69, 71 and 206. The library shows the board of each game and marks the ones it cannot run. MMC5 games such as Castlevania III, the Famicom Disk System, extra sound chips, a second controller, the Zapper and PAL timing are not supported. European games run at the American speed. The picture is the full 256 by 240 frame, so some games show clutter at the edges that a television would have hidden. Choose 4:3 scaling for the shape of a television picture.
+
+### Game Boy and Game Boy Color
 
 Game Boy and Game Boy Color modes are selected by cartridge header, including dual-mode games. Color rendering uses the cartridge's native palettes. Supports ROM-only, MBC1, MBC2, MBC3 and MBC5 including banked RAM and the MBC3 clock. No Super Game Boy borders, link cable, rumble, unusual multicarts or special chips. CPU timing, LCD effects, audio envelopes and mixing are approximate. Four-channel audio is generated at 32768 Hz. No claim of cycle accuracy. Windows XInput import libraries may produce a linker warning for DllMain.
 
@@ -117,6 +124,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - display.blood handles frame layout, player preferences and the performance meter. Each session supplies its source dimensions and native frame rate as rate divided by period.
 - timeline.blood owns a bounded generic rewind buffer. slots.blood defines the generic save container, preview model and slot controls. Future cores provide checkpoint capture, validation, restoration and a frame with its own dimensions.
 - gameboy.blood, color.blood and video.blood implement the interpreter and display.
+- nes.blood holds the NES bus, DMA and frame loop. cpu.blood, ppu.blood, apu.blood and pak.blood hold its processor, picture, sound and cartridge boards. state.blood handles its snapshots and battery files. nesdemo.blood is the Nova Drop cartridge.
 - cartridge.blood and save.blood handle banking, RTC, battery files and states.
 - audio.blood generates samples and stream.blood submits them to Windows.
 - zip.blood decodes archives. demo.blood and verification.blood provide cartridge fixtures and tests.
@@ -126,3 +134,5 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 The core advances the divider, timer and sprite DMA on CPU machine cycles. Display access uses the LCD phase at the bus operation. LCD transitions between instructions, speed switching and individual hardware revisions are still approximate.
 
 For optional hardware checks, extract the [Mooneye test suite](https://gekkio.fi/files/mooneye-test-suite/mts-20260714-0944-31510e1/) ZIP into work/timing/mts so that mts-20260714-0944-31510e1/acceptance is underneath it. Run blood test "mooneye timing" --release. With the directory present the runner requires all 113 selected cases to report success, and writes work/timing/results.txt with model 0 for DMG and 1 for CGB. Without the directory the optional test does nothing. The ROMs are not bundled.
+
+For optional NES checks, extract the [nes-test-roms](https://github.com/christopherpow/nes-test-roms) repository into work/nes so that work/nes/nes-test-roms-master/other/nestest.nes exists, then run blood test "nes hardware checks" and blood test "nes processor trace" with --release. The runner in nestiming.blood requires all 61 listed programs to report success and writes work/nes/results0.txt to results3.txt. The trace compares every register and the cycle count with the nestest log. Three programs in that collection are left out: MMC3_alt describes a different chip revision, ppu_open_bus expects bus decay, which is not emulated, and nestest itself needs a menu choice. Without the directory the checks do nothing. The programs are not bundled.
