@@ -9,6 +9,24 @@ pub struct Session {
  system:str="Game Boy", fault:bool=false
 }
 pub fn monochrome(s:Session)->bool {!colorMode(s.core)}
+
+// Input adapter. Name each button and the bits it sets. The first row is
+// the top of the remapping screen. Turbo rows repeat an ordinary button.
+pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color"]}
+pub fn controlsFor(_system:str)->Vec<Control> {
+ [
+  Control{name:"Up",mask:4,key:38,pad:1},
+  Control{name:"Down",mask:8,key:40,pad:2},
+  Control{name:"Left",mask:2,key:37,pad:4},
+  Control{name:"Right",mask:1,key:39,pad:8},
+  Control{name:"A",mask:16,key:88,pad:PAD_A},
+  Control{name:"B",mask:32,key:90,pad:PAD_B},
+  Control{name:"Select",mask:64,key:16,pad:PAD_BACK},
+  Control{name:"Start",mask:128,key:13,pad:PAD_START},
+  Control{name:"Turbo A",mask:16,turbo:true,key:83,pad:PAD_RT},
+  Control{name:"Turbo B",mask:32,turbo:true,key:65,pad:PAD_LT}
+ ]
+}
 pub fn boot(mut session:Session,rom:Vec<u8>)->bool {
  if !loadGame(mut session.core,rom) {return false}
  session.history=Timeline<Machine>{}

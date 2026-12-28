@@ -1,4 +1,4 @@
-# Blood Arcade 0.5.2 for Windows x64
+# Blood Arcade 0.5.3 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -8,7 +8,32 @@ Drop a .gb, .gbc or .zip onto the library or click Add games, copy the file to G
 
 Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo.
 
-Use arrow keys, X and Z for A and B, Enter for Start, Shift for Select, Space to pause Blood Arcade and Esc to suspend in memory. D-pad and A/B on an XInput controller are supported. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. The built-in test cartridges have no soundtrack.
+By default, use arrow keys, X and Z for A and B, S and A for turbo A and B, Enter for Start and Shift for Select. Space pauses Blood Arcade and Esc suspends in memory. See Controls to change the game buttons or use an XInput controller. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. The built-in test cartridges have no soundtrack.
+
+## Controls
+
+Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Game Boy and Game Boy Color keep separate mappings for the keyboard and controller, stored in orbit.ini.
+
+- Pick a cell and press Enter or A, then press the new key or button. Esc cancels, and listening stops after 8 seconds.
+- A key or button already used by another game button trades places with it. Delete or X clears a cell.
+- **Turbo A** and **Turbo B** repeat while held. Turbo speed cycles 7, 10 and 15 presses per second of game time and applies to every system.
+- **Copy** replaces the other system's mapping. **Reset to defaults** restores the selected system. Both ask for a second press.
+
+The keys on this screen are fixed, and Esc, F6 and the other player shortcuts cannot be mapped to a game. A reset is therefore always within reach of the keyboard. The A and B swap from earlier versions carries over.
+
+| Controller | Library | During a game |
+| --- | --- | --- |
+| D-pad or left stick | Move, hold to repeat | D-pad |
+| A / B | Play / back | A / B |
+| X / Y | Details / favorite | Unassigned / save slots |
+| LB / RB | Change section | Hold to rewind / fast-forward |
+| LT / RT | Previous / next page | Turbo B / turbo A |
+| Start | On-screen letters for search | Start |
+| Back | Link folder or open Drive in a system section, more results in Drive | Select |
+| Left stick click | Change sort order | Unassigned |
+| Right stick click | Refresh | Pause. B then returns to the library. |
+
+LB, RB, Y and right stick click are reserved during a game. The rest can be mapped. Setting up or disconnecting Google Drive, and the Graphics and Display panels, still need a mouse or keyboard.
 
 ## Google Drive
 
@@ -74,6 +99,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 
 - drive.blood handles the OAuth session and read-only browser. covers.blood draws the game art.
 - main.blood and session.blood handle the shell and machine adapter.
+- controls.blood holds the input model: button lists, profiles, shortcuts, stick and trigger handling and turbo. remap.blood draws the Controls screen and on-screen letters. A session names its own buttons in controlsFor.
 - graphics.blood applies palette mapping, colour correction, temporal blending and LCD grid shading to a separate presentation buffer.
 - display.blood handles frame layout, player preferences and the performance meter. Each session supplies its source dimensions and native frame rate as rate divided by period.
 - timeline.blood owns a bounded generic rewind buffer. slots.blood defines the generic save container, preview model and slot controls. Future cores provide checkpoint capture, validation, restoration and a frame with its own dimensions.

@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player. The current local release is **0.5.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player. The current release is **0.5.3**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes and this handoff follow it on main. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls work. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.5.3 work has 51 tests. 50 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -34,6 +34,8 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | package.blood, main.blood | Build manifest, Win32/GDI shell, input, library, player, slot screen, settings, fullscreen and frame pacing |
 | session.blood | Current handheld adapter, frame batching, checkpoint capture, restoration and validation calls |
 | display.blood | Display preferences, aspect and integer layout, measured presentation FPS and emulation speed |
+| controls.blood | Input model: button lists, bindings, reserved shortcuts, profile storage, stick and trigger folding, menu repeat, turbo |
+| remap.blood | Controls screen, on-screen letters, polling of mapped keys, migration of the old swap line |
 | graphics.blood | Shared presentation surface, LCD grid, palette mapping, colour correction, temporal blending and tests |
 | timeline.blood, slots.blood, save.blood | Generic rewind ring, numbered slot model, ROM identity, quick saves and snapshot validation |
 | gameboy.blood, clock.blood | CPU, memory bus, interrupts, divider, timer and sprite DMA |
@@ -63,6 +65,16 @@ The shared features work with Game Boy and Game Boy Color today. Session still o
 - Ghosting blends successive presented frames, including at fast-forward. It freezes while paused and resets on discontinuities such as loading, rewinding or switching games. Colour correction is a visual approximation. The grid uses a shaded 3x or 4x tile per pixel before final scaling.
 - Separate Windows tests exercised both Graphics panels and ran 4x4 World Trophy with the strongest effects at about 59.7 presentations per second in maximized and borderless modes. Tetris and Tetris DX ran through the filtered presentation pass. The unfiltered Acid2 frame still matched all 23,040 reference pixels. Private test files are excluded from the repo.
 
+### 0.5.3 controls update
+
+- F6 opens Controls from the library or a game. Each system has a Profile of key and pad bindings. session.blood names a system's buttons in controlsFor and lists systems in systemNames. remap.blood still assumes rows 4, 5, 8 and 9 are A, B and their turbo versions when migrating the old swap, and rows 0–7 for the player panel labels.
+- orbit.ini keeps lines 1–12. Line 13 is the turbo half-period in emulated frames (2, 3 or 4). After it comes one `System=key:pad,...` line per system, found by name. A damaged or conflicting line restores that system's defaults. Line 2 is now derived from the Game Boy mapping so older versions still read it.
+- reservedKey and reservedPad list the player shortcuts that cannot be mapped. Add any new shortcut there too. The Controls screen uses fixed keys, so reset always works.
+- Fast-forward calls advance once per emulated frame so turbo keeps its rhythm. Buttons that closed a menu are muted until released.
+- 0.5.2 bound LB to both rewind and pause, and RB to both fast-forward and leaving the game. Pause moved to right stick click, and B returns to the library while paused.
+- Checked under Wine 9 with a simulated controller, not on Windows with a real one. Google Drive controller shortcuts were not exercised because they need a sign-in.
+- Blood can cross-build from Linux with `blood build --release --target windows-x64` when LIB points to lower-case copies of the x64 Windows SDK, UCRT and MSVC libraries.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -73,6 +85,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-The suggested next milestone is **0.5.3 controls**, pending user direction. Consider shared keyboard and XInput remapping, per-system profiles, controller navigation throughout the library and turbo buttons. Check for conflicts with F2–F4, F5/F9, F10/F11, G, F, C, R, Tab and the existing controller shortcuts. Keep keyboard access to a reset path.
+No milestone is chosen after 0.5.3. Controller navigation of the in-game Graphics and Display panels is a natural follow-up.
 
 Later ideas include library improvements, optional Drive save sync and eventually a from-scratch NES core. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.
