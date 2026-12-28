@@ -1,0 +1,101 @@
+namespace orbit
+priv fn pixel(m:Machine,start:u64,x:u64)->u64 {
+ ((m.mem[start].to_u64()>>(7-x))&1)+2*((m.mem[start+1].to_u64()>>(7-x))&1)
+}
+priv fn line(mut m:Machine,y:u64,pal:[u32]) {
+ let cgb=colorMode(m)
+ let ctrl=rd(m,65344)
+ let objects:u64=0
+ let order=Vec.with_capacity<u64>(10)
+ let height:u64=if (ctrl&4)!=0 {16} else {8}
+ if (ctrl&2)!=0 {
+  for i in 0..40 {
+   let base=65024+i*4
+   let sy=rd(m,base)
+   if y+16>=sy && y+16<sy+height {order.push(base); objects+=1}
+   if objects==10 {break}
+  }
+ }
+ let wx=rd(m,65355)
+ let wy=rd(m,65354)
+ let window=(ctrl&32)!=0 && y>=wy && wx<167
+ let rowIndex=if cgb {m.mem[98432].to_u64()} else if y>=wy {y-wy} else {0}
+ if window && cgb {m.mem[98432]=((rowIndex+1)&255).to_u8()}
+ for x in 0..160 {
+  let win=window && x+7>=wx
+  let u=if win {x+7-wx} else {(x+rd(m,65347))&255}
+  let v=if win {rowIndex} else {(y+rd(m,65346))&255}
+  let map:u64=if (ctrl & (if win {64} else {8}))!=0 {39936} else {38912}
+  let pos=map+v/8*32+u/8
+  let id=m.mem[pos].to_u64()
+  let attr=if cgb {m.mem[pos+32768].to_u64()} else {0}
+  let px=if (attr&32)!=0 {7-u%8} else {u%8}
+  let py=if (attr&64)!=0 {7-v%8} else {v%8}
+  let tile:u64=if (ctrl&16)==0 && id<128 {36864} else {32768}
+  let bg=if cgb || (ctrl&1)!=0 {pixel(m,tile+flag((attr&8)!=0,32768)+16*id+py*2,px)} else {0}
+  let shade=if cgb {(attr&7)*4+bg} else {(rd(m,65351)>>(2*bg))&3}
+  let best:u64=256
+  let baseShade=shade
+  for j in 0..order.len() {
+   let addr=order[j]
+   let sx=rd(m,addr+1)
+   if sx>=best || x+8<sx || x>=sx {continue}
+   let flags=rd(m,addr+3)
+   let dx=x+8-sx
+   let dy=y+16-rd(m,addr)
+   let row=if (flags&64)!=0 {height-1-dy} else {dy}
+   let col=if (flags&32)!=0 {7-dx} else {dx}
+   let index=rd(m,addr+2)&(if height==16 {254} else {255})
+   let color=pixel(m,32768+flag(cgb && (flags&8)!=0,32768)+index*16+row*2,col)
+   if color!=0 {
+    best=if cgb && (m.mem[0xff6c]&1)==0 {0} else {sx}
+    shade=if ((flags|attr)&128)!=0 && bg!=0 && (!cgb || (ctrl&1)!=0) {baseShade}
+    else if cgb {32+(flags&7)*4+color} else {(rd(m,65352+((flags>>4)&1))>>(color*2))&3}
+   }
+  }
+  m.pixels[y*160+x]=if cgb {colorRGB(m,shade)} else {pal[shade]}
+ }
+}
+pub fn frame(mut m:Machine,palette:i32) {
+ let colors:Vec<u32> = if palette==0 {[0xd7fff0,0x83d9bd,0x387c80,0x122535]} else if palette==1 {[0xe0f8cf,0x86c06c,0x306850,0x071821]} else {[0xffffff,0xb0b0b0,0x626262,0x121212]}
+ m.audio.pcm.clear()
+ let cgb=colorMode(m)
+ let end=m.ticks+70224
+ while m.ticks<end && !m.bad {
+  let old=m.ticks
+  let fast=cgb && m.mem[0xff4d]>=128
+  let n=if cgb && m.mem[98434]>0 {
+   m.mem[98434]-=1
+   if fast {64} else {32}
+  } else {step(mut m)}
+  m.ticks+=if fast {n/2} else {n}
+  if old/128!=m.ticks/128 {mix(mut m)}
+  let divider=if cgb {m.mem[98433].to_u64()+n} else {0}
+  if cgb {m.mem[98433]=(divider&255).to_u8()}
+  if divider>=256 || (!cgb && old/256!=m.ticks/256) {let div=rd(m,65284); m.mem[65284]=((div+1)&255).to_u8()}
+  let t=rd(m,65287)
+  if (t&4)!=0 {
+   let rate:u64=if (t&3)==0 {1024} else if (t&3)==1 {16} else if (t&3)==2 {64} else {256}
+   m.timer+=n
+   if m.timer>=rate {
+    m.timer%=rate
+    if m.mem[65285]==255 {let v=m.mem[65286]; m.mem[65285]=v; m.mem[65295]|=4}
+    else {m.mem[65285]+=1}
+   }
+  }
+  if (m.mem[65344]&128)==0 {m.mem[65348]=0; if cgb {m.mem[98432]=0}; continue}
+  let y=(m.ticks/456)%154
+  let dot=m.ticks%456
+  let mode:u8=if y>=144 {1} else if dot<80 {2} else if dot<252 {3} else {0}
+  let prev=m.mem[65345]
+  m.mem[65348]=y.to_u8()
+  let eq=y==rd(m,65349)
+  m.mem[65345]=(prev&248)|mode|flag(eq,4).to_u8()
+  if (prev&3)!=mode && mode==0 {line(mut m,y,colors)
+   if cgb && m.mem[0xff55]<128 {dmaBlock(mut m)}
+  }
+  if cgb && mode==1 {m.mem[98432]=0}
+  if (prev&3)!=mode && mode==1 {m.mem[65295]|=1}
+  if (eq && (prev&68)==64) || (mode<3 && (prev&3)!=mode && (prev&(8<<mode))!=0) {m.mem[65295]|=2}
+ }
+}

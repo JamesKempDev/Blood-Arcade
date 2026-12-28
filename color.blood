@@ -1,0 +1,131 @@
+namespace orbit
+
+// Keep the DMG address space intact for old snapshots. Additional storage:
+// VRAM 1 at 65536, WRAM 2..7 at 73728, BG/OBJ palettes at 98304,
+// then LCD window line, divider phase and remaining DMA stall.
+pub fn colorMode(m:Machine)->bool {m.mem.len()==98560}
+pub fn initializeColor(mut m:Machine) {
+ m.r=[0,0,255,86,0,13,0,17]
+ m.f=128
+ m.mem[0xff55]=255
+ m.mem[0xff70]=1
+ for i in 98304..98432 {m.mem[i]=255}
+}
+pub fn ramIndex(m:Machine,a:u64)->u64 {
+ if a>=32768 && a<40960 && (m.mem[0xff4f]&1)!=0 {return a+32768}
+ if a>=53248 && a<57344 {
+  let bank=m.mem[0xff70].to_u64()&7
+  if bank>=2 {return 73728+(bank-2)*4096+a-53248}
+ }
+ a
+}
+priv fn paletteIndex(m:Machine,a:u64)->u64 {
+ 98304+flag(a==0xff6b,64)+(m.mem[a-1].to_u64()&63)
+}
+pub fn colorRead(m:Machine,a:u64)->u64 {
+ if a==0xff69 || a==0xff6b {return m.mem[paletteIndex(m,a)].to_u64()}
+ let v=m.mem[a].to_u64()
+ if a==0xff4d {return v|126}
+ if a==0xff4f || a==0xff6c {return v|254}
+ if a==0xff70 {return v|248}
+ if a==0xff68 || a==0xff6a {return v|64}
+ if a>=0xff51 && a<=0xff54 {return 255}
+ v
+}
+pub fn dmaBlock(mut m:Machine) {
+ let source=m.mem[0xff51].to_u64()*256+(m.mem[0xff52].to_u64()&240)
+ let dest=(m.mem[0xff53].to_u64()&31)*256+(m.mem[0xff54].to_u64()&240)
+ let start=ramIndex(m,32768+dest)
+ for j in 0..16 {let value=rd(m,source+j); m.mem[start+j]=value.to_u8()}
+ m.mem[0xff51]=(((source+16)/256)&255).to_u8()
+ m.mem[0xff52]=((source+16)&240).to_u8()
+ m.mem[0xff53]=(((dest+16)/256)&31).to_u8()
+ m.mem[0xff54]=((dest+16)&240).to_u8()
+ let left=m.mem[0xff55]
+ m.mem[0xff55]=if left==0 {255} else {left-1}
+ if m.mem[98434]<255 {m.mem[98434]+=1}
+}
+pub fn colorWrite(mut m:Machine,a:u64,v:u8) {
+ if a==0xff69 || a==0xff6b {
+  let pos=paletteIndex(m,a)
+  m.mem[pos]=v
+  let idx=m.mem[a-1]
+  if idx>=128 {m.mem[a-1]=128|(((idx&63)+1)&63)}
+ } else if a==0xff4d {
+  let speed=m.mem[a]&128
+  m.mem[a]=speed|(v&1)
+ } else if a==0xff55 {
+  if m.mem[a]<128 && v<128 {m.mem[a]|=128; return}
+  m.mem[a]=v&127
+  if v<128 || m.mem[0xff40]<128 {
+   while m.mem[a]<128 {dmaBlock(mut m)}
+  }
+ } else {m.mem[a]=v}
+}
+pub fn colorRGB(m:Machine,index:u64)->u32 {
+ let at=98304+index*2
+ let v=m.mem[at].to_u32()+256*m.mem[at+1].to_u32()
+ let rgb=((v&31)<<16)|(((v>>5)&31)<<8)|((v>>10)&31)
+ (rgb<<3)|((rgb>>2)&0x070707)
+}
+
+test "CGB memory windows and palette index wrapping" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,colorDemo())
+ assert m.r[7]==17
+ wr(mut m,0x8000,11)
+ wr(mut m,0xff4f,1)
+ wr(mut m,0x8000,22)
+ assert rd(m,0x8000)==22
+ wr(mut m,0xff4f,0)
+ assert rd(m,0x8000)==11
+ wr(mut m,0xd010,33)
+ wr(mut m,0xff70,7)
+ wr(mut m,0xd010,44)
+ assert rd(m,0xf010)==44
+ wr(mut m,0xff70,0)
+ assert rd(m,0xd010)==33
+ wr(mut m,0xff68,191)
+ wr(mut m,0xff69,31)
+ assert rd(m,0xff68)==192
+ wr(mut m,0xff69,31)
+ wr(mut m,0xff69,0)
+ assert colorRGB(m,0)==0xff0000
+}
+test "CGB general and HBlank DMA and CPU speed switch" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,colorDemo())
+ for j in 0..48 {wr(mut m,0xc000+j,1+j)}
+ wr(mut m,0xff51,192)
+ wr(mut m,0xff55,0)
+ assert rd(m,0x800f)==16
+ assert rd(m,0xff55)==255
+ wr(mut m,0xff55,129)
+ assert rd(m,0xff55)==1
+ dmaBlock(mut m)
+ assert rd(m,0x801f)==32
+ assert rd(m,0x8020)==0
+ dmaBlock(mut m)
+ assert rd(m,0x802f)==48
+ m.cart.rom[256]=16
+ wr(mut m,0xff4d,1)
+ let _=step(mut m)
+ assert rd(m,0xff4d)==254
+}
+test "native palette demo retains colors and banks through quick save" {
+ provide {std.sys.MemFs} {
+  let m=Machine{mem:[]}
+  assert loadGame(mut m,colorDemo())
+  m.cart.name="color"
+  for j in 0..12 {frame(mut m,0)}
+  assert !m.bad
+  assert m.pixels.contains(colorRGB(m,0))
+  assert m.pixels.contains(colorRGB(m,35))
+  wr(mut m,0xff4f,1)
+  wr(mut m,0x8050,90)
+  quickSave(mut m)?
+  wr(mut m,0x8050,0)
+  assert quickLoad(mut m)
+  assert rd(m,0x8050)==90
+ }
+}

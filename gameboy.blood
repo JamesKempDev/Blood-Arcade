@@ -1,0 +1,250 @@
+namespace orbit
+
+// DMG and CGB. Registers follow the three-bit instruction encoding.
+@derive(std.Json)
+pub struct Machine {
+ mem:Vec<u8>, audio:Audio=Audio{}, cart:Cart=Cart{}, delayed:bool=false, bug:bool=false, r:Vec<u64> = [], pc:u64=256, sp:u64=65534, f:u64=176,
+ ime:bool=false, halt:bool=false, bad:bool=false, pad:u64=0, ticks:u64=0,
+ pixels:Vec<u32> = [], info:Vec<u32> = [], timer:u64=0
+}
+pub fn loadGame(mut m:Machine,rom:Vec<u8>)->bool {
+ let cart=Cart{}
+ if !mount(mut cart,rom) {return false}
+ m=Machine{cart:move cart,mem:Vec.filled<u8>(if rom[323]>=128 {98560} else {65536},0),r:[0,19,0,216,1,77,0,1],
+ pixels:Vec.filled<u32>(23040,0),info:[40,160,4294967152,2097153,0,0,0,0,0,0]}
+ if colorMode(m) {initializeColor(mut m)}
+ m.audio.voices=Vec.filled<Voice>(4,Voice{})
+ m.mem[0xff26]=128
+ m.mem[0xff24]=119
+ m.mem[0xff25]=243
+ m.mem[65295]=225
+ m.mem[65280]=207
+ m.mem[0xff40]=145
+ m.mem[0xff47]=252
+ m.mem[0xff48]=255
+ m.mem[0xff49]=255
+ true
+}
+pub fn rd(m:Machine,addr:u64)->u64 {
+ let a=addr&65535
+ if a<16384 {return m.cart.rom[m.cart.fixed+a].to_u64()}
+ if a<32768 {return m.cart.rom[m.cart.bank+a-16384].to_u64()}
+ if a>=40960 && a<49152 {return external(m.cart,a)}
+ if a==0xff26 {return soundStatus(m)}
+ if a==65280 {
+  let s=m.mem[a].to_u64()&48
+  let k=(if (s&16)==0 {m.pad&15} else {0}) | (if (s&32)==0 {m.pad>>4} else {0})
+  return (207|s)^k
+ }
+ if a>=57344 && a<65024 {a-=8192}
+ if colorMode(m) {
+  if a>=0xff4d && a<=0xff70 {return colorRead(m,a)}
+  a=ramIndex(m,a)
+ }
+ m.mem[a].to_u64()
+}
+pub fn wr(mut m:Machine,addr:u64,v:u64) {
+ let a=addr&65535
+ if a>=0xff10 && a<=0xff26 {soundWrite(mut m,a,v&255); return}
+ if a<32768 {selectBank(mut m.cart,a,v&255); return}
+ if a>=40960 && a<49152 {storeRam(mut m.cart,a,v&255); return}
+ if a>=57344 && a<65024 {a-=8192}
+ if colorMode(m) {
+  if a>=0xff4d && a<=0xff70 {colorWrite(mut m,a,(v&255).to_u8()); return}
+  if a==65284 {m.mem[98433]=0}
+  a=ramIndex(m,a)
+ }
+ m.mem[a]=if a==65284 {0} else {(v&255).to_u8()}
+ if a==65350 {
+  for j in 0..160 {let b=rd(m,(v&255)*256+j); m.mem[65024+j]=b.to_u8()}
+ }
+}
+pub fn fetch(mut m:Machine)->u64 {
+ let b=rd(m,m.pc)
+ m.pc=(m.pc+1)&65535
+ b
+}
+pub fn word(mut m:Machine)->u64 {let lo=fetch(mut m); lo+256*fetch(mut m)}
+pub fn pair(m:Machine,i:u64)->u64 {if i==3 {m.sp} else {m.r[i*2]*256+m.r[i*2+1]}}
+pub fn put(mut m:Machine,i:u64,v:u64) {
+ if i==3 {m.sp=v&65535} else {m.r[i*2]=(v>>8)&255; m.r[i*2+1]=v&255}
+}
+pub fn reg(m:Machine,i:u64)->u64 {if i==6 {rd(m,pair(m,2))} else {m.r[i]}}
+pub fn setr(mut m:Machine,i:u64,v:u64) {
+ if i==6 {let a=pair(m,2); wr(mut m,a,v)} else {m.r[i]=v&255}
+}
+pub fn push16(mut m:Machine,v:u64) {
+ m.sp=(m.sp+65534)&65535
+ let a=m.sp
+ wr(mut m,a,v)
+ wr(mut m,a+1,v>>8)
+}
+pub fn pop16(mut m:Machine)->u64 {
+ let v=rd(m,m.sp)+256*rd(m,m.sp+1)
+ m.sp=(m.sp+2)&65535
+ v
+}
+pub fn flag(b:bool,n:u64)->u64 {if b {n} else {0}}
+pub fn cond(m:Machine,i:u64)->bool {((m.f & (if i<2 {128} else {16}))!=0)==((i&1)==1)}
+pub fn signed(v:u64)->u64 {if v>=128 {v+65280} else {v}}
+pub fn alu(mut m:Machine,y:u64,v:u64) {
+ let a=m.r[7]
+ let c=if y==1 || y==3 {(m.f>>4)&1} else {0}
+ let b=a
+ if y<2 {
+  b=a+v+c
+  m.f=flag(b>255,16)+flag((a&15)+(v&15)+c>15,32)
+ } else if y<=3 || y==7 {
+  b=512+a-v-c
+  m.f=64+flag(a<v+c,16)+flag((a&15)<(v&15)+c,32)
+ } else {
+  b=if y==4 {a&v} else if y==5 {a^v} else {a|v}
+  m.f=flag(y==4,32)
+ }
+ m.f+=flag((b&255)==0,128)
+ if y!=7 {m.r[7]=b&255}
+}
+pub fn rotate(mut m:Machine,y:u64,v:u64)->u64 {
+ let c=(m.f>>4)&1
+ let t=if y==0 {v*2+v/128} else if y==1 {v/2+(v&1)*128}
+ else if y==2 {v*2+c} else if y==3 {v/2+128*c} else if y==4 {v*2}
+ else if y==5 {v/2+(v&128)} else if y==6 {v*16+v/16} else {v/2}
+ m.f=flag((t&255)==0,128)+flag(y!=6 && (if y%2==0 {v>=128} else {v%2==1}),16)
+ t&255
+}
+pub fn step(mut m:Machine)->u64 {
+ let pending=rd(m,65535)&rd(m,65295)&31
+ if pending!=0 {
+  m.halt=false
+  if m.ime {
+   for i in 0..5 {
+    let bit:u64=1<<i
+    if (pending&bit)!=0 {
+     m.ime=false
+     let pc=m.pc
+     push16(mut m,pc)
+     m.pc=64+8*i
+     m.mem[65295]^=bit.to_u8()
+     return 20
+    }
+   }
+  }
+ }
+ if m.halt {return 4}
+ if m.delayed {m.ime=true; m.delayed=false}
+ let op=fetch(mut m)
+ if m.bug {m.pc=(m.pc+65535)&65535; m.bug=false}
+ let x=op>>6
+ let y=(op>>3)&7
+ let z=op&7
+ let i=y/2
+ let q=y%2
+ let a=m.r[7]
+ let hl=pair(m,2)
+ if x==1 {
+  if op==118 {m.bug= !m.ime && pending!=0; m.halt= !m.bug; return 4}
+  let v=reg(m,z)
+  setr(mut m,y,v)
+  return if y==6 || z==6 {8} else {4}
+ }
+ if x==2 {let v=reg(m,z); alu(mut m,y,v); return if z==6 {8} else {4}}
+ if x==0 {
+  if z==0 {
+   if y==0 {return 4}
+   if y==1 {let dst=word(mut m); let s=m.sp; wr(mut m,dst,s); wr(mut m,dst+1,s>>8); return 20}
+   let v=fetch(mut m)
+   if y==2 {
+    if colorMode(m) && (m.mem[0xff4d]&1)!=0 {
+     let speed=m.mem[0xff4d]&128
+     m.mem[0xff4d]=speed^128
+     m.mem[65284]=0
+     m.mem[98433]=0
+    }
+    return 4
+   }
+   if y==3 || cond(m,y-4) {m.pc=(m.pc+signed(v))&65535; return 12}
+   return 8
+  }
+  if z==1 {
+   if q==0 {let n=word(mut m); put(mut m,i,n); return 12}
+   let b=pair(m,i)
+   m.f=(m.f&128)+flag(hl+b>65535,16)+flag((hl&4095)+(b&4095)>4095,32)
+   put(mut m,2,hl+b)
+   return 8
+  }
+  if z==2 {
+   let addr=if i<2 {pair(m,i)} else {hl}
+   if q==0 {wr(mut m,addr,a)} else {let t=rd(m,addr); m.r[7]=t}
+   if i>=2 {put(mut m,2,hl+if i==2 {1} else {65535})}
+   return 8
+  }
+  if z==3 {let v=pair(m,i); put(mut m,i,v+if q==0 {1} else {65535}); return 8}
+  if z==4 || z==5 {
+   let b=reg(m,y)
+   let t=(b+if z==4 {1} else {255})&255
+   m.f=(m.f&16)+flag(t==0,128)+flag(z==5,64)+flag((b&15)==(if z==4 {15} else {0}),32)
+   setr(mut m,y,t)
+   return if y==6 {12} else {4}
+  }
+  if z==6 {let v=fetch(mut m); setr(mut m,y,v); return if y==6 {12} else {8}}
+  if y<4 {let b=rotate(mut m,y,a); m.r[7]=b; m.f&=16}
+  else if y==4 {
+   let sub=(m.f&64)!=0
+   let c=(m.f&16)!=0 || (!sub && a>153)
+   let adj=flag(c,96)+flag((m.f&32)!=0 || (!sub && (a&15)>9),6)
+   let t=(if sub {a+256-adj} else {a+adj})&255
+   m.r[7]=t
+   m.f=(m.f&64)+flag(c,16)+flag(t==0,128)
+  } else if y==5 {m.r[7]=255-a; m.f|=96}
+  else {m.f=(m.f&128)+flag(y==6 || (m.f&16)==0,16)}
+  return 4
+ }
+ if z==0 {
+  if y<4 {if cond(m,y) {let addr=pop16(mut m); m.pc=addr; return 20}; return 8}
+  let b=fetch(mut m)
+  if y==4 {wr(mut m,65280+b,a)} else if y==6 {let v=rd(m,65280+b); m.r[7]=v}
+  else {
+   let s=m.sp
+   m.f=flag((s&15)+(b&15)>15,32)+flag((s&255)+b>255,16)
+   put(mut m,if y==5 {3} else {2},s+signed(b))
+   if y==5 {return 16}
+  }
+  return 12
+ }
+ if z==1 {
+  if q==0 {let b=pop16(mut m); if i==3 {m.r[7]=b/256; m.f=b&240} else {put(mut m,i,b)}; return 12}
+  if i<2 {let b=pop16(mut m); m.pc=b; if i==1 {m.ime=true}; return 16}
+  if i==2 {m.pc=hl; return 4}
+  m.sp=hl
+  return 8
+ }
+ if z==2 {
+  if y<4 {let b=word(mut m); if cond(m,y) {m.pc=b; return 16}; return 12}
+  let addr=if q==0 {65280+m.r[1]} else {word(mut m)}
+  if y<6 {wr(mut m,addr,a)} else {let b=rd(m,addr); m.r[7]=b}
+  return if q==0 {8} else {16}
+ }
+ if op==195 {let b=word(mut m); m.pc=b; return 16}
+ if op==203 {
+  let b=fetch(mut m)
+  let k=b&7
+  let t=(b>>3)&7
+  let mask:u64=1<<t
+  let v=reg(m,k)
+  if b<64 {let r=rotate(mut m,t,v); setr(mut m,k,r)}
+  else if b<128 {m.f=(m.f&16)+32+flag((v&mask)==0,128)}
+  else {setr(mut m,k,if b<192 {v&(255-mask)} else {v|mask})}
+  return if k!=6 {8} else if b>=64 && b<128 {12} else {16}
+ }
+ if op==243 || op==251 {m.delayed=op==251; if op==243 {m.ime=false}; return 4}
+ if (z==4 && y<4) || op==205 {
+  let addr=word(mut m)
+  if op==205 || cond(m,y) {let pc=m.pc; push16(mut m,pc); m.pc=addr; return 24}
+  return 12
+ }
+ if z==5 && q==0 {let v=if i==3 {a*256+m.f} else {pair(m,i)}; push16(mut m,v); return 16}
+ if z==6 {let v=fetch(mut m); alu(mut m,y,v); return 8}
+ if z==7 {let pc=m.pc; push16(mut m,pc); m.pc=y*8; return 16}
+ m.bad=true
+ 4
+}

@@ -1,0 +1,112 @@
+namespace orbit
+
+// The selected windows are computed on writes, never by copying ROM data.
+@derive(std.Json)
+pub struct Cart {
+ rom:Vec<u8> = [], ram:Vec<u8> = [], kind:u64=0, lo:u64=1, hi:u64=0,
+ mode:u64=0, bank:u64=16384, fixed:u64=0, page:u64=0, enabled:bool=false,
+ battery:bool=false, changed:bool=false, clock:bool=false, latch:u64=0,
+ rtc:Vec<u8> = [], frozen:Vec<u8> = [], last:u64=0, name:str=""
+}
+pub fn mount(mut c:Cart,r:Vec<u8>)->bool {
+ if r.len()<32768 || r[328]>8 || r[329]>5 {return false}
+ if r.len()!=(32768<<r[328].to_u64()) {return false}
+ let t=r[327]
+ let kind:u64=if t==0 || t==8 || t==9 {0} else if t<=3 {1} else if t==5 || t==6 {2}
+ else if t>=15 && t<=19 {3} else if t>=25 && t<=30 {5} else {return false}
+ let sizes:Vec<u64> = [0,2048,8192,32768,131072,65536]
+ let n=if kind==2 {512} else {sizes[r[329].to_u64()]}
+ c=Cart{rom:r.clone(),ram:Vec.filled<u8>(n,255),kind:kind,enabled:kind==0,
+ battery:t==3 || t==6 || t==9 || t==15 || t==16 || t==19 || t==27 || t==30,
+ clock:t==15 || t==16,rtc:[0,0,0,0,0],frozen:[0,0,0,0,0]}
+ true
+}
+pub fn selectBank(mut c:Cart,a:u64,v:u64) {
+ if c.kind==0 {return}
+ if c.kind==2 {
+  if a>=16384 {return}
+  if (a&256)==0 {c.enabled=(v&15)==10; return}
+  c.lo=v&15
+ } else if a<8192 {c.enabled=(v&15)==10; return}
+ else if a<16384 {
+  if c.kind==5 {c.lo=if a<12288 {(c.lo&256)|v} else {(c.lo&255)|((v&1)<<8)}}
+  else {c.lo=v&(if c.kind==1 {31} else {127})}
+ } else if a<24576 {
+  c.hi=if c.kind==1 {v&3} else if c.kind==5 && c.rom[327]>=28 {v&7} else {v&15}
+ } else if c.kind==1 {c.mode=v&1}
+ else if c.kind==3 {
+  if c.latch==0 && v==1 {c.frozen=c.rtc.clone()}
+  c.latch=v
+ }
+ if c.kind!=5 && c.lo==0 {c.lo=1}
+ let upper=if c.kind==1 {c.hi*32} else {0}
+ c.bank=((upper+c.lo)*16384)%c.rom.len()
+ c.fixed=(upper*c.mode*16384)%c.rom.len()
+ c.page=if c.kind==1 {c.hi*c.mode} else {c.hi}
+}
+pub fn external(c:Cart,a:u64)->u64 {
+ if !c.enabled {return 255}
+ if c.kind==3 && c.page>=4 {
+  if c.clock && c.page>=8 && c.page<=12 {return c.frozen[c.page-8].to_u64()}
+  return 255
+ }
+ if c.ram.len()==0 {return 255}
+ c.ram[(c.page*8192+(a&8191))%c.ram.len()].to_u64()
+}
+pub fn storeRam(mut c:Cart,a:u64,v:u64) {
+ if !c.enabled {return}
+ if c.kind==3 && c.page>=4 {
+  if c.clock && c.page>=8 && c.page<=12 {
+   let masks:Vec<u64> = [63,63,31,255,193]
+   c.rtc[c.page-8]=(v&masks[c.page-8]).to_u8()
+   c.changed=true
+  }
+  return
+ }
+ if c.ram.len()==0 {return}
+ let j=(c.page*8192+(a&8191))%c.ram.len()
+ let value=if c.kind==2 {v|240} else {v}
+ if c.ram[j]!=value.to_u8() {c.ram[j]=value.to_u8(); c.changed=true}
+}
+pub fn clockTick(mut c:Cart,now:u64) {
+ if !c.clock || now==c.last {return}
+ let old=c.last
+ c.last=now
+ if old==0 || old>=now || (c.rtc[4]&64)!=0 {return}
+ let seconds=now-old+c.rtc[0].to_u64()+60*c.rtc[1].to_u64()+3600*c.rtc[2].to_u64()
+ let days=seconds/86400+c.rtc[3].to_u64()+256*(c.rtc[4].to_u64()&1)
+ c.rtc[0]=(seconds%60).to_u8()
+ c.rtc[1]=(seconds/60%60).to_u8()
+ c.rtc[2]=(seconds/3600%24).to_u8()
+ c.rtc[3]=(days%256).to_u8()
+ let carry=c.rtc[4]&128
+ c.rtc[4]=carry|((days/256)&1).to_u8()|if days>511 {128} else {0}
+}
+pub fn restore(mut c:Cart,path:str,now:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ if !c.battery {c.name=path.clone(); return true}
+ if std.sys.Fs.exists("$path.sav")? {
+  let data=std.sys.Fs.read("$path.sav")?
+  if data.len()!=c.ram.len() {return false}
+  c.ram=move data
+ }
+ if c.clock && std.sys.Fs.exists("$path.rtc")? {
+  let data=std.sys.Fs.read("$path.rtc")?
+  if data.len()!=13 {return false}
+  for i in 0..5 {c.rtc[i]=data[i]}
+  for i in 0..8 {c.last|=data[i+5].to_u64()<<(8*i)}
+ }
+ clockTick(mut c,now)
+ c.frozen=c.rtc.clone()
+ c.name=path.clone()
+ true
+}
+pub fn persist(mut c:Cart) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if !c.battery || !c.changed || c.name.is_empty() {return}
+ if c.ram.len()>0 {std.sys.Fs.write("${c.name}.sav",c.ram)?}
+ if c.clock {
+  let data=c.rtc.clone()
+  for i in 0..8 {data.push(((c.last>>(8*i))&255).to_u8())}
+  std.sys.Fs.write("${c.name}.rtc",data)?
+ }
+ c.changed=false
+}

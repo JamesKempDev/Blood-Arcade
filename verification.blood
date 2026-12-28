@@ -1,0 +1,107 @@
+namespace orbit
+priv fn fixture(t:u8)->Vec<u8> {
+ let r=Vec.filled<u8>(65536,0)
+ r[327]=t
+ r[328]=1
+ r[329]=if t==6 {0} else {3}
+ for j in 0..4 {r[j*16384]=j.to_u8()}
+ r
+}
+test "bank windows and battery saves across fresh sessions" {
+ provide {std.sys.MemFs} {
+  let types:Vec<u8> = [3,6,16,27]
+  for j in 0..4 {
+   let r=fixture(types[j])
+   let m=Machine{mem:[]}
+   assert loadGame(mut m,r)
+   assert restore(mut m.cart,"game$j",100)?
+   assert rd(m,16384)==1
+   wr(mut m,0x2100,3)
+   assert rd(m,16384)==3
+   wr(mut m,0x2100,0)
+   assert rd(m,16384)==(if j==3 {0} else {1})
+   assert rd(m,40960)==255
+   wr(mut m,0,10)
+   wr(mut m,40960,42)
+   if j!=1 {
+    wr(mut m,0x6000,1)
+    wr(mut m,0x4000,2)
+    wr(mut m,40960,123)
+   }
+   persist(mut m.cart)?
+   let fresh=Machine{mem:[]}
+   assert loadGame(mut fresh,r)
+   assert restore(mut fresh.cart,"game$j",200)?
+   wr(mut fresh,0,10)
+   assert rd(fresh,40960)==(if j==1 {250} else {42})
+   if j!=1 {
+    wr(mut fresh,0x6000,1)
+    wr(mut fresh,0x4000,2)
+    assert rd(fresh,40960)==123
+   }
+  }
+ }
+}
+test "MBC3 RTC latch, offline advance and halt" {
+ provide {std.sys.MemFs} {
+  let m=Machine{mem:[]}
+  assert loadGame(mut m,fixture(16))
+  assert restore(mut m.cart,"clock",100)?
+  wr(mut m,0,10)
+  wr(mut m,16384,8)
+  wr(mut m,40960,58)
+  persist(mut m.cart)?
+  assert loadGame(mut m,fixture(16))
+  assert restore(mut m.cart,"clock",105)?
+  wr(mut m,0,10)
+  wr(mut m,16384,8)
+  assert rd(m,40960)==3
+  wr(mut m,16384,12)
+  wr(mut m,40960,64)
+  clockTick(mut m.cart,113)
+  wr(mut m,24576,0)
+  wr(mut m,24576,1)
+  wr(mut m,16384,8)
+  assert rd(m,40960)==3
+ }
+}
+test "high ROM banks on MBC1 and MBC5" {
+ let m=Machine{mem:[]}
+ let r=Vec.filled<u8>(1048576,0)
+ r[327]=1
+ r[328]=5
+ r[32*16384]=99
+ r[33*16384]=100
+ assert loadGame(mut m,r)
+ wr(mut m,16384,1)
+ assert rd(m,16384)==100
+ assert rd(m,0)==0
+ wr(mut m,24576,1)
+ assert rd(m,0)==99
+ let big=Vec.filled<u8>(8388608,0)
+ big[327]=25
+ big[328]=8
+ big[257*16384]=51
+ assert loadGame(mut m,big)
+ wr(mut m,12288,1)
+ assert rd(m,16384)==51
+}
+test "independent channel activity" {
+ for i in 0..4 {
+  let m=Machine{mem:[]}
+  assert loadGame(mut m,demo(1))
+  let base=0xff10+5*i
+  wr(mut m,0xff25,1<<i)
+  wr(mut m,base,128)
+  wr(mut m,base+2,if i==2 {32} else {240})
+  wr(mut m,base+3,if i==3 {32} else {128})
+  wr(mut m,base+4,135)
+  frame(mut m,1)
+  let changed=false
+  for j in 0..m.audio.pcm.len()/2 {
+   assert m.audio.pcm[2*j]==0
+   if m.audio.pcm[2*j+1]!=0 {changed=true}
+  }
+  assert changed
+ }
+}

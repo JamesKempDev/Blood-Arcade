@@ -1,0 +1,55 @@
+namespace orbit
+
+// The shell retains a single in-memory session. Add future machine adapters here.
+pub struct Session {
+ core:Machine=Machine{mem:[]},
+ width:i32=160, height:i32=144,
+ system:str="Game Boy", fault:bool=false
+}
+pub fn boot(mut session:Session,rom:Vec<u8>)->bool {
+ if !loadGame(mut session.core,rom) {return false}
+ session.system=if colorMode(session.core) {"Game Boy Color"} else {"Game Boy"}
+ session.fault=false
+ true
+}
+pub fn advance(mut session:Session,buttons:u64,palette:i32,double:bool) {
+ if (buttons&(255^session.core.pad))!=0 {session.core.mem[65295]|=16}
+ session.core.pad=buttons
+ frame(mut session.core,palette)
+ if double {frame(mut session.core,palette)}
+ session.fault=session.core.bad
+}
+test "reject unsupported cartridge formats" {
+ let session=Session{}
+ assert !boot(mut session,[])
+ let cart=demo(0)
+ cart[327]=252
+ assert !boot(mut session,cart)
+ cart[327]=0
+ cart[323]=192
+ assert boot(mut session,cart)
+ assert session.system=="Game Boy Color"
+}
+test "CPU stack, half carry and extended operations" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,demo(0))
+ m.r[7]=15
+ alu(mut m,0,1)
+ assert m.f==32
+ assert m.r[7]==16
+ push16(mut m,0x1234)
+ assert pop16(mut m)==0x1234
+ assert m.sp==65534
+ m.cart.rom[256]=203
+ m.cart.rom[257]=55
+ let _=step(mut m)
+ assert m.r[7]==1
+}
+test "game writes the first score marker" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,demo(2))
+ for j in 0..9 {frame(mut m,1)}
+ m.mem[65025]=48
+ for j in 0..44 {frame(mut m,1)}
+ assert m.mem[38912]==2
+}

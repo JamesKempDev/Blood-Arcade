@@ -1,0 +1,142 @@
+namespace orbit
+
+// DMG audio. Four oscillators, one 512 Hz frame sequencer and stereo routing.
+@derive(Copy, std.Json)
+pub struct Voice {
+ on:bool=false, phase:u64=0, elapsed:u64=0, length:u64=0, env:u64=0,
+ volume:u64=0, noise:u32=32767, sweep:u32=0, shadow:u64=0
+}
+@derive(std.Json)
+pub struct Audio {
+ voices:Vec<Voice> = [], pcm:Vec<i16> = [], phase:u64=0, left:i64=0, right:i64=0
+}
+priv fn freq(m:Machine,a:u64)->u64 {rd(m,a+3)+256*(rd(m,a+4)&7)}
+pub fn soundWrite(mut m:Machine,a:u64,v:u64) {
+ if a==0xff26 {
+  if v<128 {
+   for j in 0xff10..0xff26 {m.mem[j]=0}
+   m.audio.voices=Vec.filled<Voice>(4,Voice{})
+  }
+  m.mem[a]=(v&128).to_u8()
+  return
+ }
+ if a>=0xff24 {m.mem[a]=v.to_u8();return}
+ let i=(a-0xff10)/5
+ let base=0xff10+i*5
+ let reg=a-base
+ let c=m.audio.voices[i]
+ m.mem[a]=v.to_u8()
+ if reg==1 {c.length=if i==2 {256-v} else {64-(v&63)}}
+ let dac=if i==2 {rd(m,base)>=128} else {rd(m,base+2)>=8}
+ if !dac {c.on=false}
+ if reg==4 && v>=128 {
+  c.on=dac
+  if c.length==0 {c.length=if i==2 {256} else {64}}
+  c.phase=0
+  c.elapsed=0
+  c.noise=32767
+  c.shadow=freq(m,base)
+  c.volume=rd(m,base+2)/16
+  c.env=0
+  c.sweep=0
+ }
+ m.audio.voices[i]=c
+}
+pub fn soundStatus(m:Machine)->u64 {
+ let status=m.mem[0xff26].to_u64()|112
+ for i in 0..4 {if m.audio.voices[i].on {status|=1<<i}}
+ status
+}
+priv fn sample(mut c:Voice,mem:[u8],i:u64,phase:u64)->i64 {
+ if !c.on {return 0}
+ let a=0xff10+5*i
+ let ctl=mem[a+4].to_u64()
+ let env=mem[a+2].to_u64()
+ if phase%128==0 && (ctl&64)!=0 && c.length>0 {
+  c.length-=1
+  if c.length==0 {c.on=false;return 0}
+ }
+ if i!=2 && phase%512==448 && (env&7)!=0 {
+  c.env+=1
+  if c.env>=(env&7) {
+   c.env=0
+   if (env&8)!=0 && c.volume<15 {c.volume+=1}
+   if (env&8)==0 && c.volume>0 {c.volume-=1}
+  }
+ }
+ let f=mem[a+3].to_u64()+256*(ctl&7)
+ if i==0 {
+  let sweep=mem[a].to_u64()
+  let pace=(sweep>>4)&7
+  if pace>0 && (sweep&7)>0 && phase%256==128 {
+   c.sweep+=1
+   if c.sweep.to_u64()>=pace {
+    c.sweep=0
+    let change=c.shadow>>(sweep&7)
+    if (sweep&8)==0 {c.shadow+=change} else {c.shadow-=change}
+    if c.shadow>2047 {c.on=false; return 0}
+   }
+  }
+  if pace>0 && (sweep&7)>0 {f=c.shadow}
+ }
+ c.elapsed+=128
+ if i==3 {
+  let period=(if (f&7)==0 {8} else {16*(f&7)})<<((f>>4)&15)
+  while c.elapsed>=period {
+   c.elapsed-=period
+   let bit=(c.noise^(c.noise>>1))&1
+   c.noise=(c.noise>>1)|(bit<<14)
+   if (f&8)!=0 {c.noise=(c.noise&32703)|(bit<<6)}
+  }
+  return if (c.noise&1)==0 {c.volume.to_i64()} else {-c.volume.to_i64()}
+ }
+ let period=(2048-f)*if i==2 {2} else {4}
+ c.phase=(c.phase+c.elapsed/period)%32
+ c.elapsed%=period
+ if i==2 {
+  let level=(env>>5)&3
+  if level==0 {return 0}
+  let byte=mem[0xff30+c.phase/2].to_u64()
+  let v=if c.phase%2==0 {byte/16} else {byte&15}
+  return (2*v.to_i64()-15)/(1<<(level-1)).to_i64()
+ }
+ let duty=mem[a+1]>>6
+ let bits:u64=if duty==0 {1} else if duty==1 {129} else if duty==2 {135} else {126}
+ if ((bits>>(c.phase%8))&1)==1 {c.volume.to_i64()} else {-c.volume.to_i64()}
+}
+pub fn mix(mut m:Machine) {
+ let a=rd(m,0xff24)
+ let route=rd(m,0xff25)
+ let l:i64=0
+ let r:i64=0
+ if m.mem[0xff26]>=128 {
+  for i in 0..4 {
+   let c=m.audio.voices[i]
+   let v=sample(mut c,m.mem,i,m.audio.phase)
+   m.audio.voices[i]=c
+   if (route&(16<<i))!=0 {l+=v}
+   if (route&(1<<i))!=0 {r+=v}
+  }
+ }
+ m.audio.phase=(m.audio.phase+1)%512
+ l*=32*(1+((a>>4)&7).to_i64())
+ r*=32*(1+(a&7).to_i64())
+ let left=l-m.audio.left/256
+ let right=r-m.audio.right/256
+ m.audio.left+=left
+ m.audio.right+=right
+ m.audio.pcm.push(left.to_i16())
+ m.audio.pcm.push(right.to_i16())
+}
+test "stereo routing and power off" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,demo(0))
+ wr(mut m,0xff25,16)
+ wr(mut m,0xff12,240)
+ wr(mut m,0xff14,128)
+ mix(mut m)
+ assert m.audio.pcm[0]!=0
+ assert m.audio.pcm[1]==0
+ wr(mut m,0xff26,0)
+ assert soundStatus(m)==112
+}

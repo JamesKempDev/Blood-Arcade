@@ -1,0 +1,71 @@
+namespace orbit
+// The host retains these buffers asynchronously, so allocate both WAVEHDR and PCM
+// in fixed Windows memory. Reuse only after successful unprepare.
+pub extern service Wave {
+ fn open(@ptr mut h:[u64],id:u32,@ptr fmt:[u32],cb:u64,inst:u64,flags:u32)->u32 = "waveOutOpen"
+ fn prepare(h:u64,p:u64,n:u32)->u32 = "waveOutPrepareHeader"
+ fn play(h:u64,p:u64,n:u32)->u32 = "waveOutWrite"
+ fn release(h:u64,p:u64,n:u32)->u32 = "waveOutUnprepareHeader"
+ fn reset(h:u64)->u32 = "waveOutReset"
+ fn close(h:u64)->u32 = "waveOutClose"
+ fn allocate(flags:u32,n:u64)->u64 = "GlobalAlloc"
+ fn free(p:u64)->u64 = "GlobalFree"
+ fn copy(dst:u64,@ptr data:[u8],n:u64) = "RtlMoveMemory"
+ fn begin(n:u32)->u32 = "timeBeginPeriod"
+ fn end(n:u32)->u32 = "timeEndPeriod"
+ fn counter(@ptr mut time:[u64])->i32 = "QueryPerformanceCounter"
+ fn frequency(@ptr mut hz:[u64])->i32 = "QueryPerformanceFrequency"
+ fn position(h:u64,@ptr mut info:[u32],size:u32)->u32 = "waveOutGetPosition"
+ fn time(@ptr mut data:[u64]) = "GetSystemTimeAsFileTime"
+}
+@derive(Copy)
+pub struct Stream { handle:u64=0, pool:u64=0, slot:u64=0, count:u64=0, failed:bool=false }
+pub fn seconds()->u64 needs {Wave} {
+  let t:Vec<u64> = [0]
+  Wave.time(mut t)
+  t[0]/10000000
+}
+pub fn startAudio()->Stream needs {Wave} {
+  let id:Vec<u64> = [0]
+  let format:Vec<u32> = [131073,32768,131072,1048580,0]
+  let _=Wave.begin(1)
+  if Wave.open(mut id,4294967295,format,0,0,0)!=0 {return Stream{failed:true}}
+  let pool=Wave.allocate(64,4096*5)
+  if pool==0 {Wave.close(id[0]);return Stream{failed:true}}
+  Stream{handle:id[0],pool:pool}
+}
+pub fn sendAudio(mut s:Stream,pcm:Vec<i16>,volume:i32) needs {Wave} {
+ if s.handle==0 || pcm.len()==0 || pcm.len()>2000 || volume==0 {return}
+  let p=s.pool+4096*s.slot
+  if s.count>=5 && Wave.release(s.handle,p,48)!=0 {return}
+  let b=std.bytes.Bytes.new()
+  b.push_u64_le(p+48)
+  b.push_u64_le(pcm.len()*2)
+  for j in 0..4 {b.push_u64_le(0)}
+  for j in 0..pcm.len() {
+   let sample=pcm[j].to_i32()*volume/100
+   b.push_u16_le(((sample+65536)&65535).to_u16())
+  }
+  Wave.copy(p,b,b.len())
+  if Wave.prepare(s.handle,p,48)!=0 {s.failed=true;return}
+  if Wave.play(s.handle,p,48)!=0 {Wave.release(s.handle,p,48);s.failed=true;return}
+  s.slot=(s.slot+1)%5
+  s.count+=1
+}
+pub fn stopAudio(s:Stream) needs {Wave} {
+  let _=Wave.end(1)
+  if s.handle==0 {return}
+  Wave.reset(s.handle)
+  for j in 0..5 {let _=Wave.release(s.handle,s.pool+j*4096,48)}
+  if Wave.close(s.handle)==0 {let _=Wave.free(s.pool)}
+}
+pub fn frequency()->u64 needs {Wave} {
+ let value:Vec<u64> = [0]
+ Wave.frequency(mut value)
+ value[0]
+}
+pub fn counter()->u64 needs {Wave} {
+ let value:Vec<u64> = [0]
+ Wave.counter(mut value)
+ value[0]
+}

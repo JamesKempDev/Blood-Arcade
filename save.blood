@@ -1,0 +1,53 @@
+namespace orbit
+
+// Key by cartridge bytes, so changing a filename or compression preserves saves.
+@overflow(wrap)
+pub fn slot(rom:Vec<u8>)->str {
+ let id:u64=14695981039346656037
+ for i in 0..rom.len() {id=(id^rom[i].to_u64())*1099511628211}
+ "Saves/$id"
+}
+pub fn quickSave(mut m:Machine) needs {std.sys.Fs} fails {std.sys.IoError} {
+ let rom=std.mem.replace(mut m.cart.rom,[])
+ let data=std.json.encode(m)
+ m.cart.rom=move rom
+ std.sys.Fs.write("${m.cart.name}.orbit",std.bytes.of_str(data))?
+}
+pub fn quickLoad(mut m:Machine)->bool needs {std.sys.Fs} {
+ let data=std.sys.Fs.read_text("${m.cart.name}.orbit") ?? ""
+ let .Ok(state)=(try std.json.decode<Machine>(data)) else {return false}
+ if state.cart.name!=m.cart.name || state.cart.kind!=m.cart.kind || state.cart.ram.len()!=m.cart.ram.len() ||
+ state.cart.rtc.len()!=5 || state.cart.frozen.len()!=5 || state.cart.fixed>m.cart.rom.len()-16384 ||
+ state.cart.bank>m.cart.rom.len()-16384 || state.cart.page>15 || state.cart.lo>511 || state.cart.hi>15 ||
+ state.cart.mode>1 || state.mem.len()!=m.mem.len() || state.r.len()!=8 || state.audio.voices.len()!=4 ||
+ state.pixels.len()!=23040 || state.pc>65535 || state.sp>65535 || state.f>255 || state.pad>255 ||
+ state.ticks>10000000000000000 || state.timer>1024 || state.audio.phase>511 {return false}
+ for i in 0..8 {if state.r[i]>255 {return false}}
+ for i in 0..4 {
+  let c=state.audio.voices[i]
+  if c.shadow>4095 || c.phase>31 || c.volume>15 || c.elapsed>4000000 || c.sweep>8 || c.env>8 {return false}
+ }
+ let pixelsInfo=std.mem.replace(mut m.info,[])
+ let rom=std.mem.replace(mut m.cart.rom,[])
+ m=move state
+ m.info=move pixelsInfo
+ m.cart.rom=move rom
+ m.cart.changed=true
+ true
+}
+test "quick save round trip without embedded ROM" {
+ provide {std.sys.MemFs} {
+  let m=Machine{mem:[]}
+  assert loadGame(mut m,demo(1))
+  m.cart.name="test"
+  for i in 0..10 {frame(mut m,1)}
+  let pc=m.pc
+  quickSave(mut m)?
+  m.pc=0
+  assert quickLoad(mut m)
+  assert m.pc==pc
+  assert m.cart.rom.len()==32768
+  frame(mut m,1)
+  assert !m.bad
+ }
+}
