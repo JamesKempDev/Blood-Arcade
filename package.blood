@@ -1,6 +1,6 @@
 Package {
  name: "orbit"
- version: "0.5.2"
+ version: "0.6.0"
  entry: "orbit.main"
  ffi: Ffi { symbols: ["*"], windows: Link { libs: ["user32","gdi32","shell32","kernel32","xinput9_1_0","winmm","ntdll","wininet","bcrypt","advapi32","ws2_32"], ld_flags:["-Wl,/SUBSYSTEM:WINDOWS"] } }
 }

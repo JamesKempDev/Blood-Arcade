@@ -1,0 +1,150 @@
+namespace orbit
+
+// Player choices about games, keyed by cartridge contents like saves are.
+// History keeps its own file, so older versions still read it unchanged.
+@derive(std.Json)
+pub struct Entry {key:str,added:u64=0,label:str="",hidden:bool=false}
+@derive(std.Json)
+pub struct Group {name:str,keys:Vec<str> = []}
+@derive(std.Json)
+pub struct Catalog {order:u64=0,entries:Vec<Entry> = [],groups:Vec<Group> = []}
+
+pub fn catalogPath()->str {"library.local.json"}
+pub fn readCatalog()->Catalog needs {std.sys.Fs} {
+ if !(std.sys.Fs.exists(catalogPath()) ?? false) {return Catalog{}}
+ let text=std.sys.Fs.read_text(catalogPath()) ?? ""
+ if (try std.json.decode<Catalog>(text)) is .Ok(c) {
+  let safe=c.clone()
+  if safe.order>3 {safe.order=0}
+  return safe
+ }
+ // Set an unreadable file aside so the next change cannot erase it.
+ let _=(try std.sys.Fs.rename(catalogPath(),"library-damaged.local.json")).is_ok()
+ Catalog{}
+}
+pub fn writeCatalog(c:Catalog)->bool needs {std.sys.Fs} {
+ (try std.sys.Fs.write_atomic(catalogPath(),std.bytes.of_str(std.json.encode(c)))).is_ok()
+}
+pub fn entryOf(c:Catalog,key:str)->u64 {
+ for i in 0..c.entries.len() {if c.entries[i].key==key {return i}}
+ c.entries.len()
+}
+// Returns true for a game the library has not seen before.
+pub fn noteGame(mut c:Catalog,key:str,added:u64)->bool {
+ if entryOf(c,key)<c.entries.len() {return false}
+ c.entries.push(Entry{key:key.clone(),added:added})
+ true
+}
+pub fn setLabel(mut c:Catalog,key:str,label:str) {
+ let _=noteGame(mut c,key,0)
+ c.entries[entryOf(c,key)].label=label.trim()
+}
+pub fn setHidden(mut c:Catalog,key:str,hidden:bool) {
+ let _=noteGame(mut c,key,0)
+ c.entries[entryOf(c,key)].hidden=hidden
+}
+pub fn isHidden(c:Catalog,key:str)->bool {
+ let i=entryOf(c,key)
+ i<c.entries.len() && c.entries[i].hidden
+}
+pub fn inGroup(g:Group,key:str)->bool {g.keys.contains(key)}
+pub fn toggleGroup(mut c:Catalog,group:u64,key:str) {
+ let keep=Vec.new<str>()
+ let found=false
+ for k in c.groups[group].keys {if k==key {found=true} else {keep.push(k.clone())}}
+ if !found {keep.push(key.clone())}
+ c.groups[group].keys=move keep
+}
+pub fn groupsWith(c:Catalog,key:str)->u64 {
+ let n:u64=0
+ for g in c.groups {if inGroup(g,key) {n+=1}}
+ n
+}
+// Names a collection. Returns a message when the name cannot be used.
+pub fn nameGroup(mut c:Catalog,index:u64,name:str)->str {
+ let clean=name.trim()
+ if clean.is_empty() {return "Type a name first."}
+ for i in 0..c.groups.len() {if i!=index && c.groups[i].name.lower()==clean.lower() {return "That collection already exists."}}
+ if index<c.groups.len() {c.groups[index].name=clean} else {
+  if c.groups.len()>=24 {return "There is room for 24 collections."}
+  c.groups.push(Group{name:clean})
+ }
+ ""
+}
+pub fn orderName(order:u64)->str {if order==1 {"Last played"} else if order==2 {"Most played"} else if order==3 {"Newest"} else {"Name   A-Z"}}
+
+// Chooses the part of a frame that fills a card without stretching it.
+@derive(Copy)
+pub struct Crop {x:i32,y:i32,w:i32,h:i32}
+pub fn cover(w:i32,h:i32,sw:i32,sh:i32)->Crop {
+ if w*sh>h*sw {
+  let rows=sw*h/w
+  let used=if rows<1 {1} else {rows}
+  return Crop{x:0,y:(sh-used)/2,w:sw,h:used}
+ }
+ let cols=sh*w/h
+ let used=if cols<1 {1} else {cols}
+ Crop{x:(sw-used)/2,y:0,w:used,h:sh}
+}
+// A blank frame says nothing about a game, so the drawn artwork stays.
+pub fn worthShowing(pixels:Vec<u32>,count:u64)->bool {
+ if pixels.len()!=count || count==0 {return false}
+ for i in 1..count {if pixels[i]!=pixels[0] {return true}}
+ false
+}
+
+test "library choices round trip and accept files without newer fields" {
+ provide {std.sys.MemFs} {
+  let c=readCatalog()
+  assert c.entries.len()==0 && c.order==0
+  assert noteGame(mut c,"Saves/1",50) && !noteGame(mut c,"Saves/1",90)
+  setLabel(mut c,"Saves/1","  My \"game\"  ")
+  setHidden(mut c,"Saves/2",true)
+  assert nameGroup(mut c,99,"Puzzle").is_empty()
+  toggleGroup(mut c,0,"Saves/1")
+  c.order=2
+  assert writeCatalog(c)
+  let back=readCatalog()
+  assert back.entries[0].added==50 && back.entries[0].label=="My \"game\""
+  assert isHidden(back,"Saves/2") && !isHidden(back,"Saves/1") && !isHidden(back,"Saves/3")
+  assert back.order==2 && groupsWith(back,"Saves/1")==1 && groupsWith(back,"Saves/2")==0
+  std.sys.write_text(catalogPath(),"{\"entries\":[{\"key\":\"a\"}]}")?
+  assert readCatalog().entries.len()==1
+ }
+}
+test "a damaged library file is kept aside" {
+ provide {std.sys.MemFs} {
+  std.sys.write_text(catalogPath(),"{\"entries\":")?
+  assert readCatalog().entries.len()==0
+  assert !std.sys.Fs.exists(catalogPath())?
+  assert std.sys.Fs.read_text("library-damaged.local.json")?=="{\"entries\":"
+ }
+}
+test "collections toggle members and refuse blank or repeated names" {
+ let c=Catalog{}
+ assert !nameGroup(mut c,99,"   ").is_empty()
+ assert nameGroup(mut c,99,"Puzzle").is_empty() && nameGroup(mut c,99,"Racing").is_empty()
+ assert !nameGroup(mut c,99,"puzzle ").is_empty() && c.groups.len()==2
+ assert nameGroup(mut c,0,"PUZZLE").is_empty() && c.groups[0].name=="PUZZLE"
+ toggleGroup(mut c,1,"a")
+ toggleGroup(mut c,1,"b")
+ toggleGroup(mut c,1,"a")
+ assert c.groups[1].keys.len()==1 && inGroup(c.groups[1],"b") && c.groups[0].keys.len()==0
+}
+test "card crops keep the frame shape and stay inside it" {
+ for w in [100i32,180,241,400] {
+  for h in [90i32,132,190,300] {
+   let c=cover(w,h,160,144)
+   assert c.x>=0 && c.y>=0 && c.w>0 && c.h>0 && c.x+c.w<=160 && c.y+c.h<=144
+   assert c.w==160 || c.h==144
+   let skew=c.w*h-c.h*w
+   assert skew<=w+h && skew>=0-w-h
+  }
+ }
+}
+test "blank frames leave the drawn artwork in place" {
+ let v=Vec.filled<u32>(100,7)
+ assert !worthShowing(v,100)
+ v[63]=9
+ assert worthShowing(v,100) && !worthShowing(v,99) && !worthShowing([],0)
+}

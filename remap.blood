@@ -1,0 +1,339 @@
+namespace orbit
+
+// The remapping screen and the on-screen letters. Both work the same way in
+// the library and during a game, with a keyboard, a controller or a mouse.
+priv fn loadProfiles(lines:Vec<str>,swapped:bool)->Vec<Profile> {
+ let all=Vec.new<Profile>()
+ for system in systemNames() {
+  let controls=controlsFor(system)
+  let head="$system="
+  let known=false
+  for line in lines {if line.starts_with(head) {known=true}}
+  let p=readProfile(lines,system,controls)
+  // Versions before 0.5.3 stored one swap choice for the keyboard.
+  if swapped && !known {swapKeys(mut p)}
+  all.push(move p)
+ }
+ all
+}
+priv fn swapKeys(mut p:Profile) {
+ let a=p.binds[4].key
+ let turbo=p.binds[8].key
+ let _=assignKey(mut p,5,a)
+ let _=assignKey(mut p,9,turbo)
+}
+// Older versions still understand this line if someone goes back to one.
+priv fn swapLine(all:Vec<Profile>)->bool {all.len()>0 && all[0].binds[4].key==90 && all[0].binds[5].key==88}
+priv fn profileFor(all:Vec<Profile>,system:str)->u64 {
+ for i in 0..all.len() {if all[i].system==system {return i}}
+ 0
+}
+priv fn keyLabel(k:i32)->str {if k==0 {"Not set"} else {keyName(k)}}
+priv fn padLabel(b:u32)->str {if b==0 {"Not set"} else {padName(b)}}
+priv fn pairLabel(p:Profile,a:u64,b:u64)->str {clip("${keyLabel(p.binds[a].key)} / ${keyLabel(p.binds[b].key)}",16)}
+priv fn moveLabel(p:Profile)->str {
+ let keys:Vec<i32> = [p.binds[0].key,p.binds[2].key,p.binds[1].key,p.binds[3].key]
+ let arrows:Vec<i32> = [38,37,40,39]
+ let same=true
+ let text=""
+ for i in 0..4 {
+  if keys[i]!=arrows[i] {same=false}
+  text.push(if i>0 {" "} else {""})
+  text.push(keyLabel(keys[i]))
+ }
+ if same {"Arrows"} else {clip(text,16)}
+}
+// Reads the mapped keys and buttons. A key message covers a tap that began
+// and ended between two frames.
+priv fn gameInput(mut a:App,mine:u64,controls:Vec<Control>,tapped:u64,buttons:u32,frame:u64)->u64 needs {Win} {
+ let steady:u64=0
+ let quick:u64=0
+ for i in 0..controls.len() {
+  let b=a.profiles[mine].binds[i]
+  let on=(b.key!=0 && (down(b.key) || tapped==b.key.to_u64())) || (buttons&b.pad)!=0
+  if on {if controls[i].turbo {quick|=controls[i].mask} else {steady|=controls[i].mask}}
+ }
+ steady|turboInput(mut a.turbo,quick,frame,a.turboHalf)
+}
+
+priv fn openRemap(mut a:App,system:str) {
+ a.remap=Remap{open:true,system:profileFor(a.profiles,system)}
+}
+priv fn bindKey(mut a:App,key:i32,now:u64) {
+ let taken=reservedKey(key)
+ if !taken.is_empty() {
+  a.remap.message="${if keyName(key).is_empty() {taken.clone()} else {keyName(key)}} is a player shortcut. Try another key."
+  if key==32 {a.remap.message="Space pauses the player. Try another key."}
+  if key==9 {a.remap.message="Tab opens save slots. Try another key."}
+  a.remap.since=now
+  return
+ }
+ if !bindableKey(key) {a.remap.message="That key is not supported. Try another key.";a.remap.since=now;return}
+ let controls=controlsFor(a.profiles[a.remap.system].system)
+ let row=a.remap.row
+ let other=assignKey(mut a.profiles[a.remap.system],row,key)
+ a.remap.message=if other==row {"${controls[row].name} is now ${keyName(key)}."} else {"${controls[row].name} is now ${keyName(key)}. ${controls[other].name} took its old key."}
+ a.remap.capture=false
+}
+priv fn bindPad(mut a:App,pad:u32,now:u64) {
+ let taken=reservedPad(pad)
+ if !taken.is_empty() {a.remap.message="$taken already uses that button. Try another one.";a.remap.since=now;return}
+ let controls=controlsFor(a.profiles[a.remap.system].system)
+ let row=a.remap.row
+ let other=assignPad(mut a.profiles[a.remap.system],row,pad)
+ a.remap.message=if other==row {"${controls[row].name} is now ${padName(pad)}."} else {"${controls[row].name} is now ${padName(pad)}. ${controls[other].name} took its old button."}
+ a.remap.capture=false
+}
+// Captures one press, or moves around the grid. The keys used here are fixed,
+// so a poor mapping can always be cleared or reset.
+priv fn remapInput(mut a:App,k:u64,e:u32,now:u64) {
+ let count=controlsFor(a.profiles[a.remap.system].system).len()
+ if a.remap.capture {
+  if k==27 || now-a.remap.since>8000 || (a.remap.col==0 && (e&PAD_B)!=0) {
+   a.remap.capture=false
+   a.remap.message="Nothing changed."
+  } else if a.remap.col==0 && k!=0 {bindKey(mut a,k.to_i32(),now)}
+  else if a.remap.col==1 && e!=0 {bindPad(mut a,lowestBit(e),now)}
+  return
+ }
+ if k==27 || k==117 || (e&PAD_B)!=0 {
+  if a.remap.ask!=0 && k!=117 {a.remap.ask=0;a.remap.message=""} else {a.remap.open=false}
+  return
+ }
+ let systems=a.profiles.len()
+ if k==9 || (e&PAD_RB)!=0 {showSystem(mut a,(a.remap.system+1)%systems);return}
+ if (e&PAD_LB)!=0 {showSystem(mut a,(a.remap.system+systems-1)%systems);return}
+ let rows=count+1
+ let row=a.remap.row
+ let col=a.remap.col
+ if k==40 || (e&2)!=0 {row=(row+1)%rows}
+ if k==38 || (e&1)!=0 {row=(row+rows-1)%rows}
+ let cols:u64=if row==count {3} else {2}
+ if k==39 || (e&8)!=0 {col=(col+1)%cols}
+ if k==37 || (e&4)!=0 {col=(col+cols-1)%cols}
+ if col>=cols {col=cols-1}
+ if row!=a.remap.row || col!=a.remap.col {
+  a.remap.row=row
+  a.remap.col=col
+  a.remap.ask=0
+  a.remap.message=""
+ }
+ if k==13 || (e&PAD_A)!=0 {remapPress(mut a,row,col,now);return}
+ if (k==46 || (e&PAD_X)!=0) && row<count {
+  if col==0 {let _=assignKey(mut a.profiles[a.remap.system],row,0)} else {let _=assignPad(mut a.profiles[a.remap.system],row,0)}
+  a.remap.message="Cleared."
+ }
+}
+priv fn showSystem(mut a:App,system:u64) {
+ a.remap.system=system
+ a.remap.ask=0
+ a.remap.capture=false
+ a.remap.message=""
+}
+priv fn remapPress(mut a:App,row:u64,col:u64,now:u64) {
+ let system=a.profiles[a.remap.system].system.clone()
+ let controls=controlsFor(system)
+ a.remap.row=row
+ a.remap.col=col
+ if row<controls.len() {
+  a.remap.ask=0
+  a.remap.capture=true
+  a.remap.since=now
+  a.remap.message=""
+  return
+ }
+ if col==0 {
+  a.turboHalf=nextTurbo(a.turboHalf)
+  a.remap.ask=0
+  a.remap.message="Turbo speed applies to every system."
+  return
+ }
+ // Copying and resetting replace a whole profile, so ask for a second press.
+ if a.remap.ask!=col {
+  a.remap.ask=col
+  a.remap.message=if col==1 {"Press again to replace the ${otherSystem(a)} controls."} else {"Press again to reset the $system controls."}
+  return
+ }
+ a.remap.ask=0
+ if col==1 {
+  let target=(a.remap.system+1)%a.profiles.len()
+  a.profiles[target].binds=a.profiles[a.remap.system].binds.clone()
+  a.remap.message="Copied to ${a.profiles[target].system}."
+ } else {
+  a.profiles[a.remap.system]=freshProfile(system,controls)
+  a.remap.message="$system controls are back to the defaults."
+ }
+}
+priv fn otherSystem(a:App)->str {a.profiles[(a.remap.system+1)%a.profiles.len()].system.clone()}
+priv fn remapCell(p:Pen,x:i32,y:i32,s:str,on:bool,listening:bool)->bool needs {Win} {
+ let hot=hit(p,x,y,300,37)
+ box(p.dc,x,y,300,37,12,if listening {0xeb3654} else if on {0xff5372} else if hot {0x4a4a60} else {0x272837})
+ if on && !listening {box(p.dc,x+2,y+2,296,33,10,0x38232f)}
+ label(p.dc,x+16,y+8,16,if s=="Not set" {0x9092a6} else {0xffffff},s)
+ hot && p.click
+}
+priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
+ let d=p.dc
+ let x=(a.width-968)/2
+ let listening=a.remap.capture
+ remapInput(mut a,k,e,now)
+ if !a.remap.open {return}
+ if listening && p.click {a.remap.capture=false;a.remap.message="Nothing changed."}
+ // A click that ends listening should not also start something else.
+ let q=p
+ q.click=p.click && !listening
+ box(d,0,0,a.width,a.height,0,0x101119)
+ label(d,x,29,32,0xffffff,"Controls")
+ if btn(q,x+820,29,148,"Back     Esc / B",false) {a.remap.open=false;return}
+ for j in 0..a.profiles.len() {
+  if btn(q,x+j.to_i32()*182,84,170,a.profiles[j].system,a.remap.system==j) {showSystem(mut a,j)}
+ }
+ label(d,x+562,94,15,0xaaaac1,"Tab or LB / RB switches system")
+ label(d,x+322,133,14,0x9092a6,"KEYBOARD")
+ label(d,x+650,133,14,0x9092a6,"CONTROLLER")
+ let controls=controlsFor(a.profiles[a.remap.system].system)
+ let count=controls.len()
+ for i in 0..count {
+  let y=155+i.to_i32()*41
+  let here=a.remap.row==i
+  let b=a.profiles[a.remap.system].binds[i]
+  label(d,x+16,y+8,17,if here {0xff849a} else {0xe0e0ef},controls[i].name)
+  let hearKey=here && a.remap.col==0 && a.remap.capture
+  let hearPad=here && a.remap.col==1 && a.remap.capture
+  if remapCell(q,x+306,y,if hearKey {"Press a key"} else {keyLabel(b.key)},here && a.remap.col==0,hearKey) {remapPress(mut a,i,0,now)}
+  if remapCell(q,x+634,y,if hearPad {"Press a button"} else {padLabel(b.pad)},here && a.remap.col==1,hearPad) {remapPress(mut a,i,1,now)}
+ }
+ let last=a.remap.row==count
+ if btn(q,x,583,260,"Turbo speed     ${turboRate(a.turboHalf)}",last && a.remap.col==0) {remapPress(mut a,count,0,now)}
+ if btn(q,x+272,583,300,if a.remap.ask==1 {"Replace ${otherSystem(a)}?"} else {"Copy to ${otherSystem(a)}"},last && a.remap.col==1) {remapPress(mut a,count,1,now)}
+ if btn(q,x+584,583,240,if a.remap.ask==2 {"Reset to defaults?"} else {"Reset to defaults"},last && a.remap.col==2) {remapPress(mut a,count,2,now)}
+ let help=if a.remap.capture {if a.remap.col==0 {"Listening for a key.     Esc or controller B cancels."} else {"Listening for a controller button.     Esc cancels."}} else {"Enter / A   Change       Delete / X   Clear       Esc / B   Back       The left stick follows the D-pad."}
+ label(d,x,634,16,0xff8ca0,a.remap.message)
+ label(d,x,663,15,0xaaaac1,help)
+}
+
+// Runs before the library so typed letters arrive as ordinary keys.
+priv fn typistInput(mut a:App,edge:u32)->u64 {
+ if (edge&(PAD_B|PAD_START))!=0 {closeTypist(mut a);return 0}
+ if (edge&PAD_X)!=0 {return 8}
+ if (edge&PAD_Y)!=0 {return 32}
+ a.typist.at=typistMove(a.typist.at,edge)
+ if (edge&PAD_A)!=0 {return typistPick(mut a,a.typist.at)}
+ 0
+}
+priv fn typistPick(mut a:App,i:u64)->u64 {
+ let key=typistKey(i)
+ if key==0 {closeTypist(mut a)}
+ key
+}
+priv fn closeTypist(mut a:App) {
+ a.typist.open=false
+ a.typing=false
+ a.cloud.typing=false
+}
+priv fn openTypist(mut a:App) {
+ if a.details || a.tab==7 || (a.tab==6 && a.cloud.token.is_empty()) {return}
+ a.typist=Typist{open:true}
+ if a.tab==6 {a.cloud.typing=true} else {a.typing=true}
+}
+priv fn typistArea(a:App)->Viewport {Viewport{x:239+(a.width-271-620)/2,y:a.height-262,w:620,h:232}}
+priv fn typistClick(a:App,p:Pen)->u64 {
+ let r=typistArea(a)
+ for i in 0..39 {
+  let c=typistCell(r,i)
+  if hit(p,c.x,c.y,c.w,c.h) {return i}
+ }
+ if hit(p,r.x,r.y,r.w,r.h) {40} else {39}
+}
+priv fn typistCell(r:Viewport,i:u64)->Viewport {
+ let row=(i/10).to_i32()
+ let col=(i%10).to_i32()
+ if i<36 {return Viewport{x:r.x+15+col*59,y:r.y+15+row*43,w:54,h:38}}
+ let n=(i-36).to_i32()
+ Viewport{x:r.x+15+6*59+n*78,y:r.y+15+3*43,w:74,h:38}
+}
+priv fn typistView(a:App,p:Pen) needs {Win} {
+ let r=typistArea(a)
+ box(p.dc,r.x-2,r.y-2,r.w+4,r.h+4,20,0x4a4a60)
+ box(p.dc,r.x,r.y,r.w,r.h,18,0x1b1c27)
+ for i in 0..39 {
+  let c=typistCell(r,i)
+  let on=a.typist.at==i
+  box(p.dc,c.x,c.y,c.w,c.h,10,if on {0xeb3654} else if hit(p,c.x,c.y,c.w,c.h) {0x393945} else {0x282936})
+  label(p.dc,c.x+(if i<36 {21} else {12}),c.y+9,if i<36 {17} else {15},0xffffff,typistName(i))
+ }
+ label(p.dc,r.x+17,r.y+199,14,0xaaaac1,"A   Type       X   Delete       Y   Space       B / Start   Done")
+}
+
+test "old swap choice carries into both systems and back to the old line" {
+ let old=loadProfiles("0\ntrue\n\n\n75\n".lines(),true)
+ for p in old {assert p.binds[4].key==90 && p.binds[5].key==88 && p.binds[8].key==65 && p.binds[9].key==83}
+ assert swapLine(old)
+ let fresh=loadProfiles([],false)
+ assert fresh.len()==3 && !swapLine(fresh) && fresh[1].binds[4].key==88
+ // A saved profile wins over the old swap line.
+ let lines:Vec<str> = [profileLine(fresh[0])]
+ let mixed=loadProfiles(lines,true)
+ assert mixed[0].binds[4].key==88 && mixed[1].binds[4].key==90
+}
+test "each system keeps its own mapping through preferences" {
+ let a=App{names:[],profiles:loadProfiles([],false),turboHalf:2}
+ let _=assignKey(mut a.profiles[1],0,87)
+ let lines=prefs(a).lines()
+ let back=loadProfiles(lines,lines[1]=="true")
+ assert back[0].binds[0].key==38 && back[1].binds[0].key==87
+ assert lines[12]=="2" && readEffects(lines).grid==0 && readDisplay(lines).rewind==20
+}
+test "remapping listens, refuses shortcuts and can always be reset" {
+ let a=App{names:[],profiles:loadProfiles([],false)}
+ openRemap(mut a,"Game Boy Color")
+ assert a.remap.system==1
+ a.remap.row=4
+ remapInput(mut a,13,0,1000)
+ assert a.remap.capture
+ remapInput(mut a,82,0,1100)
+ assert a.remap.capture && a.profiles[1].binds[4].key==88
+ remapInput(mut a,117,0,1150)
+ assert a.remap.open && a.remap.capture
+ remapInput(mut a,75,0,1200)
+ assert !a.remap.capture && a.profiles[1].binds[4].key==75 && a.profiles[0].binds[4].key==88
+ remapInput(mut a,39,0,1300)
+ remapInput(mut a,0,PAD_A,1300)
+ remapInput(mut a,0,PAD_RB,1400)
+ assert a.remap.capture && a.remap.system==1
+ remapInput(mut a,0,PAD_B,1500)
+ assert a.profiles[1].binds[4].pad==PAD_B && a.profiles[1].binds[5].pad==PAD_A
+ remapInput(mut a,46,0,1600)
+ assert a.profiles[1].binds[4].pad==0
+ a.remap.row=10
+ a.remap.col=2
+ remapInput(mut a,13,0,1700)
+ assert a.profiles[1].binds[4].key==75
+ remapInput(mut a,13,0,1800)
+ assert a.profiles[1].binds[4].key==88 && a.profiles[1].binds[4].pad==PAD_A
+ remapInput(mut a,27,0,1900)
+ assert !a.remap.open
+}
+test "listening gives up after a while without a press" {
+ let a=App{names:[],profiles:loadProfiles([],false)}
+ openRemap(mut a,"Game Boy")
+ remapInput(mut a,13,0,1000)
+ remapInput(mut a,0,0,9000)
+ assert a.remap.capture
+ remapInput(mut a,0,0,9001)
+ assert !a.remap.capture && a.remap.open && a.profiles[0].binds[0].key==38
+}
+test "on-screen letters feed the library search" {
+ let a=App{names:[],width:1100,height:700}
+ openTypist(mut a)
+ assert a.typing && a.typist.open
+ assert typistInput(mut a,8)==0 && typistInput(mut a,PAD_A)==66
+ assert typistInput(mut a,PAD_X)==8 && typistInput(mut a,PAD_Y)==32
+ let r=typistCell(typistArea(a),38)
+ assert typistClick(a,Pen{dc:0,x:r.x+1,y:r.y+1,click:true})==38
+ assert typistClick(a,Pen{dc:0,x:1,y:1,click:true})==39
+ assert typistInput(mut a,PAD_START)==0 && !a.typing && !a.typist.open
+ a.tab=7
+ openTypist(mut a)
+ assert !a.typist.open
+}

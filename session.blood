@@ -3,17 +3,90 @@ namespace orbit
 // The shell retains a single in-memory session. Add future machine adapters here.
 pub struct Session {
  rate:u64=4194304,period:u64=70224,frames:u64=0,
- history:Timeline<Machine> = Timeline<Machine>{},
- core:Machine=Machine{mem:[]},
+ history:Timeline<Point> = Timeline<Point>{},
+ core:Machine=Machine{mem:[]}, nes:Nes=Nes{}, tv:bool=false,
  width:i32=160, height:i32=144,
  system:str="Game Boy", fault:bool=false
 }
-pub fn monochrome(s:Session)->bool {!colorMode(s.core)}
+// One rewind checkpoint. Only the machine being played makes them.
+pub enum Point {Empty, Handheld(Machine), Console(Nes)}
+pub fn monochrome(s:Session)->bool {!s.tv && !colorMode(s.core)}
+// A console drew for a television, so handheld screen colours do not apply.
+pub fn television(s:Session)->bool {s.tv}
+
+// Input adapter. Name each button and the bits it sets. The first row is
+// the top of the remapping screen. Turbo rows repeat an ordinary button.
+pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES"]}
+pub fn controlsFor(_system:str)->Vec<Control> {
+ [
+  Control{name:"Up",mask:4,key:38,pad:1},
+  Control{name:"Down",mask:8,key:40,pad:2},
+  Control{name:"Left",mask:2,key:37,pad:4},
+  Control{name:"Right",mask:1,key:39,pad:8},
+  Control{name:"A",mask:16,key:88,pad:PAD_A},
+  Control{name:"B",mask:32,key:90,pad:PAD_B},
+  Control{name:"Select",mask:64,key:16,pad:PAD_BACK},
+  Control{name:"Start",mask:128,key:13,pad:PAD_START},
+  Control{name:"Turbo A",mask:16,turbo:true,key:83,pad:PAD_RT},
+  Control{name:"Turbo B",mask:32,turbo:true,key:65,pad:PAD_LT}
+ ]
+}
+// Everything the shell needs from a machine, so main.blood never looks inside
+// one. A second core gives its own answers here.
+pub fn screenOf(system:str)->Viewport {if system=="NES" {Viewport{x:0,y:0,w:256,h:240}} else {Viewport{x:0,y:0,w:160,h:144}}}
+pub fn systemOf(rom:Vec<u8>)->str {if isNes(rom) {"NES"} else if rom.len()>323 && rom[323]>=128 {"Game Boy Color"} else {"Game Boy"}}
+pub fn supported(rom:Vec<u8>)->bool {
+ if isNes(rom) {
+  let pak=Pak{}
+  return mountPak(mut pak,rom)
+ }
+ let cart=Cart{}
+ mount(mut cart,rom)
+}
+pub fn describe(data:Vec<u8>)->str {
+ if isNes(data) {
+  let kind=boardOf(data)
+  let name=boardName(kind)
+  return "${data.len()/1024} KB    /    ${if name.is_empty() {"Mapper $kind, not supported"} else {name}}    /    Local"
+ }
+ if data.len()<328 {return "Unreadable cartridge"}
+ let t=data[327]
+ let kind=if t==0 {"ROM only"} else if t<=3 {"MBC1"} else if t<=6 {"MBC2"} else if t>=15 && t<=19 {"MBC3"} else if t>=25 && t<=30 {"MBC5"} else {"Other"}
+ "${data.len()/1024} KB    /    $kind    /    Local"
+}
+pub fn Session.picture(s:Session)->[u32] {if s.tv {s.nes.fixed.pixels} else {s.core.pixels}}
+pub fn Session.sound(s:Session)->view Vec<i16> {if s.tv {s.nes.fixed.pcm} else {s.core.audio.pcm}}
+pub fn hasBattery(s:Session)->bool {if s.tv {s.nes.pak.battery} else {s.core.cart.battery}}
+pub fn openBattery(mut s:Session,key:str,now:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {if s.tv {restorePak(mut s.nes.pak,key)?} else {restore(mut s.core.cart,key,now)?}}
+pub fn keepBattery(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {if s.tv {persistPak(mut s.nes.pak)?} else {persist(mut s.core.cart)?}}
+pub fn syncClock(mut s:Session,now:u64) {if !s.tv {clockTick(mut s.core.cart,now)}}
+pub fn storeQuick(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {if s.tv {saveNes(mut s.nes,"orbit")?} else {quickSave(mut s.core)?}}
+pub fn recallQuick(mut s:Session,now:u64)->bool needs {std.sys.Fs} {
+ let ok=if s.tv {recallNes(mut s.nes,"orbit")} else {quickLoad(mut s.core)}
+ if !ok {return false}
+ clearHistory(mut s)
+ s.fault=false
+ syncClock(mut s,now)
+ true
+}
+pub fn suspend(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {if s.tv {saveNes(mut s.nes,"resume")?} else {saveAs(mut s.core,"resume")?}}
+pub fn resumeSuspended(mut s:Session,now:u64) needs {std.sys.Fs} {
+ if s.tv {let _=recallNes(mut s.nes,"resume");return}
+ if (std.sys.Fs.exists("${s.core.cart.name}.resume") ?? false) && loadAs(mut s.core,"resume") {syncClock(mut s,now)}
+}
 pub fn boot(mut session:Session,rom:Vec<u8>)->bool {
- if !loadGame(mut session.core,rom) {return false}
- session.history=Timeline<Machine>{}
+ let tv=isNes(rom)
+ if tv {if !loadNes(mut session.nes,rom) {return false}} else if !loadGame(mut session.core,rom) {return false}
+ session.tv=tv
+ session.history=Timeline<Point>{}
  session.frames=0
- session.system=if colorMode(session.core) {"Game Boy Color"} else {"Game Boy"}
+ session.system=if tv {"NES"} else if colorMode(session.core) {"Game Boy Color"} else {"Game Boy"}
+ let area=screenOf(session.system)
+ session.width=area.w
+ session.height=area.h
+ // NES: 1.789773 MHz and 29780.5 cycles a frame, doubled to stay whole.
+ session.rate=if tv {3579546} else {4194304}
+ session.period=if tv {59561} else {70224}
  session.fault=false
  true
 }
@@ -21,6 +94,13 @@ pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {
  for i in 0..count {
   if session.fault {break}
   rememberFrame(mut session)
+  if session.tv {
+   session.nes.pad=buttons
+   nesFrame(mut session.nes)
+   session.fault=session.nes.bad
+   if !session.fault {session.frames+=1}
+   continue
+  }
   if (buttons&(255^session.core.pad))!=0 {session.core.mem[65295]|=16}
   session.core.pad=buttons
   frame(mut session.core,palette)
@@ -30,7 +110,7 @@ pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {
 }
 pub fn setDuration(mut s:Session,seconds:u64) {
  s.history.fps=(s.rate+s.period/2)/s.period
- resizeHistory(mut s.history,seconds,Machine{mem:[]})
+ resizeHistory(mut s.history,seconds,.Empty)
 }
 test "reject unsupported cartridge formats" {
  let session=Session{}
@@ -69,7 +149,7 @@ test "game writes the first score marker" {
 
 priv fn rememberFrame(mut session:Session) {
  if !session.fault && due(mut session.history) {
-  let point=checkpoint(mut session.core)
+  let point:Point=if session.tv {.Console(nesPoint(mut session.nes))} else {.Handheld(checkpoint(mut session.core))}
   recordPoint(mut session.history,move point)
  }
 }
@@ -77,9 +157,9 @@ pub fn clearHistory(mut session:Session) {
  let h=session.history.capacity
  let fps=session.history.fps
  let stride=session.history.stride
- session.history=Timeline<Machine>{capacity:h,fps:fps,stride:stride}
+ session.history=Timeline<Point>{capacity:h,fps:fps,stride:stride}
 }
-pub fn saveKey(s:Session)->str {s.core.cart.name.clone()}
+pub fn saveKey(s:Session)->str {if s.tv {s.nes.pak.name.clone()} else {s.core.cart.name.clone()}}
 
 // The cartridge image is immutable and stays with the active core.
 pub fn checkpoint(mut m:Machine)->Machine {
@@ -92,9 +172,12 @@ pub fn checkpoint(mut m:Machine)->Machine {
 }
 pub fn rewindFrame(mut s:Session)->bool {
  if s.history.count==0 {return false}
- let point=previousPoint(mut s.history,Machine{mem:[]})
- installPoint(mut s.core,move point)
- s.fault=s.core.bad
+ let point=previousPoint(mut s.history,.Empty)
+ match move point {
+  .Handheld(m) => {installPoint(mut s.core,move m);s.fault=s.core.bad}
+  .Console(n) => {installNes(mut s.nes,move n);s.fault=s.nes.bad}
+  .Empty => {}
+ }
  true
 }
 
@@ -110,7 +193,7 @@ test "both handhelds rewind exactly, resume on a new branch and forget old games
   advance(mut s,16,0,2)
   let after=s.core.ticks
   assert s.history.count==3
-  assert s.history.items[2].cart.rom.len()==0
+  if s.history.items[2] is .Handheld(point) {assert point.cart.rom.len()==0} else {assert false}
   assert rewindFrame(mut s)
   assert s.core.ticks==at && s.core.pc==pc
   assert s.core.cart.rom.len()==game.len() && s.core.audio.pcm.len()==0
@@ -138,7 +221,13 @@ test "full rewind history stays bounded and rewinds through wraparound" {
 // Session adapter. The player and preview renderer never decode a CPU,
 // memory layout or cartridge. New machine adapters supply these operations.
 pub fn stageSlot(mut s:Session,path:str,now:u64)->bool needs {std.sys.Fs} {
- if s.fault || s.core.bad {return false}
+ if s.fault {return false}
+ if s.tv {
+  let point=nesPoint(mut s.nes)
+  let file=SlotFile<Nes>{system:s.system.clone(),saved:now,point:move point}
+  return (try std.sys.write_text(path,std.json.encode(file))).is_ok()
+ }
+ if s.core.bad {return false}
  let point=checkpoint(mut s.core)
  let file=SlotFile<Machine>{system:s.system.clone(),saved:now,point:move point}
  (try std.sys.write_text(path,std.json.encode(file))).is_ok()
@@ -149,24 +238,42 @@ priv fn readSlot(s:Session,path:str)->Option<SlotFile<Machine>> needs {std.sys.F
  if file.system!=s.system || !validPoint(s.core,file.point) {return .None}
  .Some(move file)
 }
+priv fn readNesSlot(s:Session,path:str)->Option<SlotFile<Nes>> needs {std.sys.Fs} {
+ let data=std.sys.Fs.read_text(path) ?? ""
+ let .Ok(file)=(try std.json.decode<SlotFile<Nes>>(data)) else {return .None}
+ if file.system!=s.system || !validNes(s.nes,file.point) {return .None}
+ .Some(move file)
+}
 pub fn previewSlot(s:Session,index:u64)->Preview needs {std.sys.Fs} {
- let path=slotPath(s.core.cart.name,index)
+ let path=slotPath(saveKey(s),index)
  if !(std.sys.Fs.exists(path) ?? true) {return Preview{}}
+ if s.tv {
+  let .Some(file)=readNesSlot(s,path) else {return Preview{occupied:true}}
+  let colors=nesColors()
+  let pixels=Vec.with_capacity<u32>(61440)
+  for c in file.point.ppu.screen {pixels.push(colors[c.to_u64()])}
+  return Preview{occupied:true,saved:file.saved,width:s.width,height:s.height,pixels:move pixels}
+ }
  let .Some(file)=readSlot(s,path) else {return Preview{occupied:true}}
  Preview{occupied:true,saved:file.saved,width:s.width,height:s.height,pixels:move file.point.pixels}
 }
 pub fn loadSlot(mut s:Session,index:u64)->bool needs {std.sys.Fs} {
  if index>=6 {return false}
- let path=slotPath(s.core.cart.name,index)
- let .Some(file)=readSlot(s,path) else {return false}
- installPoint(mut s.core,move file.point)
+ let path=slotPath(saveKey(s),index)
+ if s.tv {
+  let .Some(file)=readNesSlot(s,path) else {return false}
+  installNes(mut s.nes,move file.point)
+ } else {
+  let .Some(file)=readSlot(s,path) else {return false}
+  installPoint(mut s.core,move file.point)
+ }
  clearHistory(mut s)
  s.fault=false
  true
 }
 
 pub fn rewindAt(mut s:Session,now:u64) {
- if rewindFrame(mut s) {s.core.cart.last=now}
+ if rewindFrame(mut s) && !s.tv {s.core.cart.last=now}
 }
 test "fast forward advances every frame and respects disabled rewind" {
  for j in 0..2 {
@@ -182,5 +289,54 @@ test "fast forward advances every frame and respects disabled rewind" {
   assert s.frames==14 && s.history.count==2
   clearHistory(mut s)
   assert s.history.capacity==75 && s.history.count==0
+ }
+}
+test "quick saves and suspended sessions restore through the adapter" {
+ provide {std.sys.MemFs} {
+  let s=Session{}
+  assert boot(mut s,colorDemo()) && openBattery(mut s,"k",0)?
+  advance(mut s,0,0,3)
+  let at=s.core.ticks
+  storeQuick(mut s)?
+  suspend(mut s)?
+  advance(mut s,0,0,5)
+  s.fault=true
+  assert recallQuick(mut s,10)
+  assert s.core.ticks==at && s.history.count==0 && !s.fault
+  let next=Session{}
+  assert boot(mut next,colorDemo()) && openBattery(mut next,"k",0)?
+  resumeSuspended(mut next,10)
+  assert next.core.ticks==at && saveKey(next)=="k"
+  next.core.cart.name="other"
+  assert !recallQuick(mut next,10)
+ }
+}
+
+test "the NES plays, rewinds, saves and changes places with a handheld" {
+ provide {std.sys.MemFs} {
+  let s=Session{}
+  assert boot(mut s,nesDemo()) && openBattery(mut s,"nes",0)?
+  assert s.system=="NES" && s.width==256 && s.height==240 && !monochrome(s) && s.picture().len()==61440
+  setDuration(mut s,5)
+  advance(mut s,1,0,24)
+  assert s.history.count==6 && s.sound().len()>1000
+  let at=s.nes.ticks
+  assert stageSlot(mut s,slotPath("nes",0),9)
+  storeQuick(mut s)?
+  suspend(mut s)?
+  advance(mut s,2,0,12)
+  assert rewindFrame(mut s) && s.nes.ticks>at
+  let card=previewSlot(s,0)
+  assert card.width==256 && card.pixels.len()==61440 && card.saved==9
+  assert loadSlot(mut s,0) && s.nes.ticks==at && s.history.count==0
+  advance(mut s,0,0,1)
+  assert recallQuick(mut s,0) && s.nes.ticks==at
+  let other=Session{}
+  assert boot(mut other,nesDemo()) && openBattery(mut other,"nes",0)?
+  resumeSuspended(mut other,0)
+  assert other.nes.ticks==at
+  assert boot(mut s,colorDemo()) && s.width==160 && s.rate==4194304 && s.picture().len()==23040
+  advance(mut s,0,0,4)
+  assert rewindFrame(mut s)
  }
 }

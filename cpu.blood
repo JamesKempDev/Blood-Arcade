@@ -1,0 +1,342 @@
+namespace orbit
+
+// NES processor: a 6502 without decimal mode, including the undocumented
+// instructions some games rely on. Opcodes split into two low group bits, a
+// three-bit addressing mode and a three-bit operation.
+@derive(Copy,std.Json)
+pub struct Cpu {
+ a:u64=0, x:u64=0, y:u64=0, s:u64=253, p:u64=36, pc:u64=0,
+ nmi:bool=false, nmiReady:bool=false, nmiLine:bool=false, irq:bool=false, irqReady:bool=false
+}
+priv fn next(mut n:Nes)->u64 {
+ let pc=n.cpu.pc
+ n.cpu.pc=(pc+1)&65535
+ nesRead(mut n,pc)
+}
+priv fn idle(mut n:Nes) {
+ let pc=n.cpu.pc
+ let _=nesRead(mut n,pc)
+}
+priv fn vector(mut n:Nes,a:u64) {
+ let lo=nesRead(mut n,a)
+ n.cpu.pc=lo+256*nesRead(mut n,a+1)
+}
+priv fn stash(mut n:Nes,v:u64) {
+ let s=n.cpu.s
+ n.cpu.s=(s+255)&255
+ nesWrite(mut n,256+s,v)
+}
+priv fn unstash(mut n:Nes)->u64 {
+ let s=(n.cpu.s+1)&255
+ n.cpu.s=s
+ nesRead(mut n,256+s)
+}
+priv fn peekStack(mut n:Nes) {
+ let s=n.cpu.s
+ let _=nesRead(mut n,256+s)
+}
+pub fn resetCpu(mut n:Nes) {
+ for _ in 0..5 {idle(mut n)}
+ vector(mut n,0xfffc)
+}
+// Bits: carry 1, zero 2, interrupt off 4, decimal 8, overflow 64, negative 128.
+priv fn setNZ(mut c:Cpu,v:u64) {c.p=(c.p&125)|(v&128)|flag(v==0,2)}
+priv fn setFlag(mut c:Cpu,bit:u64,on:bool) {c.p=if on {c.p|bit} else {c.p&(255-bit)}}
+priv fn compare(mut c:Cpu,a:u64,v:u64) {
+ setFlag(mut c,1,a>=v)
+ setNZ(mut c,(a+256-v)&255)
+}
+priv fn addWith(mut c:Cpu,v:u64) {
+ let r=c.a+v+(c.p&1)
+ setFlag(mut c,1,r>255)
+ setFlag(mut c,64,((c.a^r)&(v^r)&128)!=0)
+ c.a=r&255
+ let a=c.a
+ setNZ(mut c,a)
+}
+priv fn arith(mut c:Cpu,op:u64,v:u64) {
+ if op==3 {addWith(mut c,v);return}
+ if op==7 {addWith(mut c,v^255);return}
+ if op==6 {let a=c.a;compare(mut c,a,v);return}
+ let r=if op==0 {c.a|v} else if op==1 {c.a&v} else if op==2 {c.a^v} else {v}
+ c.a=r
+ setNZ(mut c,r)
+}
+// ASL, ROL, LSR, ROR, then DEC and INC at 6 and 7.
+priv fn modify(mut c:Cpu,op:u64,v:u64)->u64 {
+ let old=c.p&1
+ let r=if op==0 {v*2} else if op==1 {v*2+old} else if op==2 {v/2} else if op==3 {v/2+old*128} else if op==6 {v+255} else {v+1}
+ if op<2 {setFlag(mut c,1,v>=128)} else if op<4 {setFlag(mut c,1,(v&1)==1)}
+ setNZ(mut c,r&255)
+ r&255
+}
+// Adds an index. Reads only pay for the extra cycle when the page changes.
+priv fn indexed(mut n:Nes,base:u64,index:u64,write:bool)->u64 {
+ let a=(base+index)&65535
+ let early=(base&0xff00)|(a&255)
+ if write || early!=a {let _=nesRead(mut n,early)}
+ a
+}
+priv fn operand(mut n:Nes,mode:u64,useY:bool,write:bool)->u64 {
+ let x=if useY {n.cpu.y} else {n.cpu.x}
+ if mode==1 {return next(mut n)}
+ if mode==0 {
+  let z=next(mut n)
+  let _=nesRead(mut n,z)
+  let lo=nesRead(mut n,(z+x)&255)
+  return lo+256*nesRead(mut n,(z+x+1)&255)
+ }
+ if mode==4 {
+  let z=next(mut n)
+  let lo=nesRead(mut n,z)
+  let base=lo+256*nesRead(mut n,(z+1)&255)
+  let y=n.cpu.y
+  return indexed(mut n,base,y,write)
+ }
+ if mode==5 {
+  let z=next(mut n)
+  let _=nesRead(mut n,z)
+  return (z+x)&255
+ }
+ let lo=next(mut n)
+ let base=lo+256*next(mut n)
+ if mode==3 {return base}
+ let index=if mode==6 {n.cpu.y} else {x}
+ indexed(mut n,base,index,write)
+}
+// Undocumented stores that AND the value with the high address byte plus one.
+priv fn oddStore(mut n:Nes,base:u64,index:u64,v:u64) {
+ let a=(base+index)&65535
+ let early=(base&0xff00)|(a&255)
+ let _=nesRead(mut n,early)
+ let r=v&(((base>>8)+1)&255)
+ nesWrite(mut n,if early!=a {(r<<8)|(a&255)} else {a},r)
+}
+priv fn interrupt(mut n:Nes) {
+ idle(mut n)
+ idle(mut n)
+ enter(mut n,32)
+}
+// A late NMI takes over an interrupt or BRK that is already being entered.
+priv fn enter(mut n:Nes,bits:u64) {
+ let pc=n.cpu.pc
+ stash(mut n,pc>>8)
+ stash(mut n,pc&255)
+ let nmi=n.cpu.nmi
+ if nmi {n.cpu.nmi=false}
+ let p=(n.cpu.p&207)|bits
+ stash(mut n,p)
+ n.cpu.p|=4
+ vector(mut n,if nmi {0xfffa} else {0xfffe})
+}
+pub fn nesStep(mut n:Nes) {
+ let op=next(mut n)
+ let y=op>>5
+ let m=(op>>2)&7
+ let g=op&3
+ if g==1 {
+  if m==2 {let v=next(mut n);if y!=4 {arith(mut n.cpu,y,v)}}
+  else {
+   let at=operand(mut n,m,false,y==4)
+   if y==4 {let a=n.cpu.a;nesWrite(mut n,at,a)} else {let v=nesRead(mut n,at);arith(mut n.cpu,y,v)}
+  }
+ } else if g==2 {groupTwo(mut n,y,m)}
+ else if g==0 {groupZero(mut n,op,y,m)}
+ else {groupThree(mut n,y,m)}
+ if n.cpu.nmiReady || n.cpu.irqReady {interrupt(mut n)}
+}
+priv fn change(mut n:Nes,at:u64,op:u64)->u64 {
+ let v=nesRead(mut n,at)
+ nesWrite(mut n,at,v)
+ let r=modify(mut n.cpu,op,v)
+ nesWrite(mut n,at,r)
+ r
+}
+priv fn groupTwo(mut n:Nes,y:u64,m:u64) {
+ if m==4 || (m==0 && y<4) {n.bad=true;return}
+ if m==0 {
+  let v=next(mut n)
+  if y==5 {n.cpu.x=v;setNZ(mut n.cpu,v)}
+  return
+ }
+ if m==2 {
+  idle(mut n)
+  let c=n.cpu
+  if y<4 {c.a=modify(mut c,y,n.cpu.a)}
+  else if y==4 {c.a=c.x;setNZ(mut c,n.cpu.x)}
+  else if y==5 {c.x=c.a;setNZ(mut c,n.cpu.a)}
+  else if y==6 {c.x=(c.x+255)&255;let x=c.x;setNZ(mut c,x)}
+  n.cpu=c
+  return
+ }
+ if m==6 {
+  idle(mut n)
+  if y==4 {n.cpu.s=n.cpu.x}
+  if y==5 {let s=n.cpu.s;n.cpu.x=s;setNZ(mut n.cpu,s)}
+  return
+ }
+ if y==4 {
+  let x=n.cpu.x
+  if m==7 {
+   let lo=next(mut n)
+   let base=lo+256*next(mut n)
+   let index=n.cpu.y
+   oddStore(mut n,base,index,x)
+   return
+  }
+  let at=operand(mut n,m,true,true)
+  nesWrite(mut n,at,x)
+  return
+ }
+ let at=operand(mut n,m,y==5,y!=5)
+ if y==5 {let v=nesRead(mut n,at);n.cpu.x=v;setNZ(mut n.cpu,v)} else {let _=change(mut n,at,y)}
+}
+priv fn branch(mut n:Nes,y:u64) {
+ let offset=next(mut n)
+ let masks:u64=if y<2 {128} else if y<4 {64} else if y<6 {1} else {2}
+ if ((n.cpu.p&masks)!=0)!=((y&1)==1) {return}
+ // A branch that stays on its page does not look at a newly raised interrupt.
+ if n.cpu.irq && !n.cpu.irqReady {n.cpu.irq=false}
+ idle(mut n)
+ let pc=n.cpu.pc
+ let to=(pc+offset+if offset>=128 {0xff00} else {0})&65535
+ if (to&0xff00)!=(pc&0xff00) {let _=nesRead(mut n,(pc&0xff00)|(to&255))}
+ n.cpu.pc=to
+}
+priv fn groupZero(mut n:Nes,op:u64,y:u64,m:u64) {
+ if m==4 {branch(mut n,y);return}
+ if m==2 {
+  idle(mut n)
+  let c=n.cpu
+  if y==0 {stash(mut n,c.p|48);return}
+  if y==2 {stash(mut n,c.a);return}
+  if y==1 {peekStack(mut n);let p=unstash(mut n);n.cpu.p=(p&207)|32;return}
+  if y==3 {peekStack(mut n);let a=unstash(mut n);n.cpu.a=a;setNZ(mut n.cpu,a);return}
+  let v=if y==4 {c.y+255} else if y==5 {c.a} else if y==6 {c.y+1} else {c.x+1}
+  v&=255
+  if y==7 {n.cpu.x=v} else {n.cpu.y=v}
+  setNZ(mut n.cpu,v)
+  return
+ }
+ if m==6 {
+  idle(mut n)
+  if y==4 {let v=n.cpu.y;n.cpu.a=v;setNZ(mut n.cpu,v);return}
+  let bit:u64=if y<2 {1} else if y<4 {4} else if y==5 {64} else {8}
+  setFlag(mut n.cpu,bit,(y&1)==1 && y!=5)
+  return
+ }
+ if m==0 {
+  if op==0 {let _=next(mut n);enter(mut n,48);n.cpu.nmiReady=false;return}
+  if op==0x20 {
+   let lo=next(mut n)
+   peekStack(mut n)
+   let pc=n.cpu.pc
+   stash(mut n,pc>>8)
+   stash(mut n,pc&255)
+   n.cpu.pc=lo+256*next(mut n)
+   return
+  }
+  if op==0x40 {
+   idle(mut n)
+   peekStack(mut n)
+   let p=unstash(mut n)
+   n.cpu.p=(p&207)|32
+   let lo=unstash(mut n)
+   n.cpu.pc=lo+256*unstash(mut n)
+   return
+  }
+  if op==0x60 {
+   idle(mut n)
+   peekStack(mut n)
+   let lo=unstash(mut n)
+   n.cpu.pc=lo+256*unstash(mut n)
+   let _=next(mut n)
+   return
+  }
+  let v=next(mut n)
+  if y==5 {n.cpu.y=v;setNZ(mut n.cpu,v)}
+  if y>=6 {let r=if y==6 {n.cpu.y} else {n.cpu.x};compare(mut n.cpu,r,v)}
+  return
+ }
+ if op==0x4c || op==0x6c {
+  let lo=next(mut n)
+  let at=lo+256*next(mut n)
+  if op==0x6c {
+   // The pointer wraps inside its page.
+   let low=nesRead(mut n,at)
+   at=low+256*nesRead(mut n,(at&0xff00)|((at+1)&255))
+  }
+  n.cpu.pc=at
+  return
+ }
+ if y==4 {
+  let v=n.cpu.y
+  if m==7 {
+   let lo=next(mut n)
+   let base=lo+256*next(mut n)
+   let index=n.cpu.x
+   oddStore(mut n,base,index,v)
+   return
+  }
+  let at=operand(mut n,m,false,true)
+  nesWrite(mut n,at,v)
+  return
+ }
+ let at=operand(mut n,m,false,false)
+ let v=nesRead(mut n,at)
+ if y==5 {n.cpu.y=v;setNZ(mut n.cpu,v);return}
+ if m>=5 {return}
+ if y==1 {n.cpu.p=(n.cpu.p&61)|(v&192)|flag((n.cpu.a&v)==0,2)}
+ if y>=6 {let r=if y==6 {n.cpu.y} else {n.cpu.x};compare(mut n.cpu,r,v)}
+}
+priv fn groupThree(mut n:Nes,y:u64,m:u64) {
+ if m==2 {
+  let v=next(mut n)
+  let c=n.cpu
+  if y<2 {arith(mut c,1,v);let neg=c.a>=128;setFlag(mut c,1,neg)}
+  else if y==2 {let t=c.a&v;c.a=modify(mut c,2,t)}
+  else if y==3 {
+   let t=c.a&v
+   let r=modify(mut c,3,t)
+   c.a=r
+   setFlag(mut c,1,(r&64)!=0)
+   setFlag(mut c,64,((r>>6)^(r>>5))&1==1)
+  } else if y==4 {let r=(c.a|0xee)&c.x&v;c.a=r;setNZ(mut c,r)}
+  else if y==5 {c.a=v;c.x=v;setNZ(mut c,v)}
+  else if y==6 {let t=c.a&c.x;compare(mut c,t,v);c.x=(t+256-v)&255}
+  else {addWith(mut c,v^255)}
+  n.cpu=c
+  return
+ }
+ if y==4 {
+  let both=n.cpu.a&n.cpu.x
+  if m==4 || m>=6 {
+   let index=n.cpu.y
+   let lo=next(mut n)
+   let hi:u64=0
+   if m==4 {
+    let z=lo
+    lo=nesRead(mut n,z)
+    hi=nesRead(mut n,(z+1)&255)
+   } else {hi=next(mut n)}
+   if m==6 {n.cpu.s=both}
+   oddStore(mut n,lo+256*hi,index,both)
+   return
+  }
+  let at=operand(mut n,m,m==5,true)
+  nesWrite(mut n,at,both)
+  return
+ }
+ if y==5 {
+  let at=operand(mut n,m,m>=5,false)
+  let v=nesRead(mut n,at)
+  if m==6 {v&=n.cpu.s;n.cpu.s=v}
+  n.cpu.a=v
+  n.cpu.x=v
+  setNZ(mut n.cpu,v)
+  return
+ }
+ let at=operand(mut n,m,false,true)
+ let r=change(mut n,at,y)
+ arith(mut n.cpu,y,r)
+}

@@ -1,0 +1,98 @@
+namespace orbit
+
+// Controller focus for the paused player. Each panel lists the rectangles it
+// already draws. The focused one becomes the pointer, so a press takes the
+// same path as a mouse click. Keep these in step with the panels in main.blood.
+@derive(Copy)
+pub struct Menu {at:u64=0,kind:u64=0}
+// Kind 3 is Graphics for a console, which has no colour setting.
+pub fn menuItems(kind:u64)->Vec<Viewport> {
+ if kind==3 {
+  return [
+   Viewport{x:754,y:208,w:292,h:49},Viewport{x:754,y:266,w:292,h:49},
+   Viewport{x:754,y:487,w:292,h:38},Viewport{x:754,y:554,w:292,h:38}
+  ]
+ }
+ if kind==1 {
+  return [
+   Viewport{x:754,y:150,w:292,h:49},Viewport{x:754,y:208,w:292,h:49},Viewport{x:754,y:266,w:292,h:49},
+   Viewport{x:754,y:487,w:292,h:38},Viewport{x:754,y:554,w:292,h:38}
+  ]
+ }
+ if kind==2 {
+  return [
+   Viewport{x:754,y:150,w:292,h:49},Viewport{x:754,y:208,w:292,h:49},Viewport{x:754,y:266,w:292,h:49},
+   Viewport{x:754,y:324,w:292,h:49},Viewport{x:754,y:554,w:292,h:38}
+  ]
+ }
+ [
+  Viewport{x:759,y:151,w:135,h:38},Viewport{x:904,y:151,w:136,h:38},
+  Viewport{x:759,y:203,w:135,h:38},Viewport{x:904,y:203,w:136,h:38},
+  Viewport{x:758,y:265,w:135,h:38},Viewport{x:904,y:265,w:136,h:38},
+  Viewport{x:759,y:307,w:281,h:38},Viewport{x:759,y:350,w:281,h:38},Viewport{x:759,y:538,w:281,h:38},
+  Viewport{x:33,y:24,w:125,h:38},Viewport{x:733,y:24,w:155,h:38},Viewport{x:899,y:24,w:168,h:38}
+ ]
+}
+// Opening a panel starts at its top. Leaving it returns to its button.
+pub fn menuKind(mut m:Menu,kind:u64) {
+ if m.kind==kind {return}
+ m.at=if kind!=0 {0} else if m.kind==1 || m.kind==3 {2} else {10}
+ m.kind=kind
+}
+priv fn apart(a:i32,b:i32)->i32 {if a>b {a-b} else {b-a}}
+// Moves to the nearest item in the pressed direction, or stays put.
+pub fn menuMove(items:Vec<Viewport>,at:u64,edge:u32)->u64 {
+ if (edge&15)==0 || at>=items.len() {return at}
+ let sideways=(edge&3)==0
+ let forward=if sideways {(edge&8)!=0} else {(edge&2)!=0}
+ let from=items[at]
+ let best=at
+ let score:i32=1000000
+ for i in 0..items.len() {
+  let to=items[i]
+  let across=to.x+to.w/2-from.x-from.w/2
+  let along=to.y+to.h/2-from.y-from.h/2
+  let step=if sideways {across} else {along}
+  let drift=if sideways {apart(along,0)} else {apart(across,0)}
+  if !forward {step=0-step}
+  if step<=0 || (sideways && drift>20) || (!sideways && step<20) {continue}
+  let cost=step*3+drift
+  if cost<score {score=cost;best=i}
+ }
+ best
+}
+test "every player control can be reached with the D-pad" {
+ for kind in 0..4 {
+  let items=menuItems(kind)
+  let seen=Vec.filled<bool>(items.len(),false)
+  seen[0]=true
+  for _ in 0..items.len() {
+   for i in 0..items.len() {
+    if !seen[i] {continue}
+    for e in [1u32,2,4,8] {seen[menuMove(items,i,e)]=true}
+   }
+  }
+  for i in 0..items.len() {assert seen[i]}
+ }
+}
+test "menu moves follow the layout and stop at its edges" {
+ let items=menuItems(0)
+ assert menuMove(items,0,8)==1 && menuMove(items,1,4)==0
+ assert menuMove(items,0,2)==2 && menuMove(items,3,2)==5
+ assert menuMove(items,7,2)==8 && menuMove(items,8,2)==8
+ assert menuMove(items,10,4)==9 && menuMove(items,0,4)==0
+ assert menuMove(items,0,PAD_A)==0
+}
+test "leaving a panel returns to the button that opened it" {
+ let m=Menu{at:2}
+ menuKind(mut m,1)
+ assert m.at==0
+ m.at=3
+ menuKind(mut m,1)
+ assert m.at==3
+ menuKind(mut m,0)
+ assert m.at==2
+ menuKind(mut m,2)
+ menuKind(mut m,0)
+ assert m.at==10
+}

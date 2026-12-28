@@ -1,0 +1,407 @@
+namespace orbit
+
+// Library dialogs: naming, collections and the filter list. Only one is open
+// at a time and the library underneath takes no input meanwhile.
+pub struct Shot {key:str,pixels:Vec<u32>}
+// Dialog kinds: 1 names a game, 2 names a collection, 3 lists what to show,
+// 4 puts the selected game into collections.
+pub struct Dialog {kind:u64=0,text:str="",at:u64=0,group:u64=99,back:u64=0,ask:bool=false,message:str=""}
+
+priv fn storeCatalog(mut a:App) needs {std.sys.Fs} {
+ if !writeCatalog(a.catalog) {toast(mut a,"Could not save library changes. Check disk space.")}
+}
+priv fn trimmedTitle(s:str)->str {
+ s.replace(" (SGB Enhanced)","").replace(" (World)","").replace(" (Rev A)","").replace(".zip","").replace(".ZIP","").replace(".nes","").replace(".NES","").replace(".gbc","").replace(".GBC","").replace(".gb","").replace(".GB","").replace("_"," ")
+}
+// Labels are looked up every frame, so keep the finished text.
+priv fn refreshTitles(mut a:App) {
+ let titles=Vec.new<str>()
+ let folded=Vec.new<str>()
+ for i in 0..a.names.len() {
+  let e=entryOf(a.catalog,a.keys[i])
+  let name=if e<a.catalog.entries.len() && !a.catalog.entries[e].label.is_empty() {a.catalog.entries[e].label.clone()} else {trimmedTitle(a.names[i])}
+  folded.push(lower(name))
+  titles.push(move name)
+ }
+ a.titles=move titles
+ a.folded=move folded
+}
+priv fn catalogGames(mut a:App,now:u64) needs {std.sys.Fs} {
+ let first=a.catalog.entries.len()==0
+ let fresh=false
+ for i in 0..a.keys.len() {
+  // The first run has no history of arrivals, so file dates stand in.
+  let when=if i<4 {0} else if first {fileSeconds("Games/${a.names[i]}")} else {now}
+  if noteGame(mut a.catalog,a.keys[i],when) {fresh=true}
+ }
+ if fresh {storeCatalog(mut a)}
+ refreshTitles(mut a)
+}
+priv fn fileSeconds(path:str)->u64 needs {std.sys.Fs} {
+ if (try std.sys.Fs.stat(path)) is .Ok(s) && s.modified.ns>0 {return (s.modified.ns/1000000000).to_u64()}
+ 0
+}
+priv fn orderValue(a:App,i:i32)->u64 {
+ if a.tab==2 || a.catalog.order==1 {return touched(a,i)}
+ if a.catalog.order==2 {
+  let r=record(a,i)
+  return if r<a.records.len() {a.records[r].played} else {0}
+ }
+ if a.catalog.order==3 {
+  let e=entryOf(a.catalog,a.keys[i.to_u64()])
+  return if e<a.catalog.entries.len() {a.catalog.entries[e].added} else {0}
+ }
+ 0
+}
+priv fn visible(a:App)->Vec<i32> {
+ let v=Vec.new<i32>()
+ let rank=Vec.filled<u64>(a.names.len(),0)
+ let q=lower(a.query)
+ for j in 0..a.names.len() {
+  let i=j.to_i32()
+  rank[j]=orderValue(a,i)
+  // An open details page keeps its game even when a filter would drop it.
+  if a.details && i==a.sel {v.push(i);continue}
+  let hidden=isHidden(a.catalog,a.keys[j])
+  if a.tab==0 && a.view<0 {if !hidden {continue}} else if hidden {continue}
+  if a.tab==0 && a.view>0 && !inGroup(a.catalog.groups[a.view.to_u64()-1],a.keys[j]) {continue}
+  if a.tab==1 && !star(a,i) {continue}
+  if a.tab==2 && touched(a,i)==0 && a.names[j]!=a.recent {continue}
+  if a.tab==3 && a.systems[j]!="Game Boy" {continue}
+  if a.tab==4 && a.systems[j]!="Game Boy Color" {continue}
+  if a.tab==5 && a.systems[j]!="NES" {continue}
+  if q.is_empty() || a.folded[j].contains(q) || lower(a.names[j]).contains(q) {v.push(i)}
+ }
+ v.sort_by { x,y =>
+  let i=x.to_u64()
+  let j=y.to_u64()
+  if rank[i]>rank[j] {.Less} else if rank[i]<rank[j] {.Greater} else if a.folded[i]<a.folded[j] {.Less} else if a.folded[j]<a.folded[i] {.Greater} else if x<y {.Less} else if x==y {.Equal} else {.Greater}
+ }
+ v
+}
+// A new order or list starts from its first page.
+priv fn selectFirst(mut a:App) {
+ let list=visible(a)
+ if list.len()>0 {a.sel=list[0]}
+}
+priv fn viewName(a:App)->str {
+ if a.view<0 {"Hidden games"} else if a.view>0 {a.catalog.groups[a.view.to_u64()-1].name.clone()} else {"All games"}
+}
+priv fn demosHidden(a:App)->bool {
+ for i in 0..4 {if !isHidden(a.catalog,a.keys[i]) {return false}}
+ true
+}
+priv fn toggleDemos(mut a:App) needs {std.sys.Fs} {
+ let hide= !demosHidden(a)
+ for i in 0..4 {setHidden(mut a.catalog,a.keys[i],hide)}
+ storeCatalog(mut a)
+}
+priv fn toggleHidden(mut a:App) needs {std.sys.Fs} {
+ let key=a.keys[a.sel.to_u64()].clone()
+ let hide= !isHidden(a.catalog,key)
+ setHidden(mut a.catalog,key,hide)
+ storeCatalog(mut a)
+ toast(mut a,if hide {"Hidden. Find it again under Show, then Hidden games."} else {"Back in the library."})
+}
+
+// Saved frames are decoded once, one per drawn frame, then kept in memory.
+priv fn shotIndex(mut a:App,i:i32,load:bool)->u64 needs {std.sys.Fs} {
+ let key=a.keys[i.to_u64()]
+ for j in 0..a.shots.len() {if a.shots[j].key==key {return j}}
+ if !load || a.loadedShot {return a.shots.len()}
+ a.loadedShot=true
+ let area=screenOf(a.systems[i.to_u64()])
+ let pixels=std.json.decode<Vec<u32>>(std.sys.Fs.read_text("$key.preview") ?? "") ?? []
+ if !worthShowing(pixels,(area.w*area.h).to_u64()) {pixels=[]}
+ a.shots.push(Shot{key:key.clone(),pixels:move pixels})
+ a.shots.len()-1
+}
+priv fn dropShot(mut a:App,key:str) {
+ let keep=Vec.new<Shot>()
+ while (try a.shots.pop()).ok() is .Some(s) {if s.key!=key {keep.push(s)}}
+ a.shots=move keep
+}
+priv fn drawShot(d:u64,x:i32,y:i32,w:i32,h:i32,s:Shot,area:Viewport) needs {Win} {
+ let c=cover(w,h,area.w,area.h)
+ let info:Vec<u32> = [40,area.w.to_u32(),4294967295-c.h.to_u32()+1,2097153,0,0,0,0,0,0]
+ let from=(c.y*area.w).to_u64()
+ let to=((c.y+c.h)*area.w).to_u64()
+ Win.filter(d,3)
+ let _=Win.stretch(d,x,y,w,h,c.x,0,c.w,c.h,s.pixels.view_of()[from..to],info,0,0xcc0020)
+}
+
+priv fn openDialog(mut a:App,kind:u64) {
+ a.typing=false
+ a.typist=Typist{}
+ a.dialog=Dialog{kind:kind}
+ if kind==1 {a.dialog.text=a.titles[a.sel.to_u64()].clone()}
+ if kind==3 {a.dialog.at=if a.view<0 {a.catalog.groups.len()+1} else {a.view.to_u64()}}
+}
+priv fn nameDialog(mut a:App,group:u64,back:u64) {
+ a.dialog=Dialog{kind:2,group:group,back:back}
+ if group<a.catalog.groups.len() {a.dialog.text=a.catalog.groups[group].name.clone()}
+}
+// Controller letters start each word with a capital.
+priv fn typeLetter(mut text:str,key:u64) {
+ if key==8 {
+  if text.len()>0 {text=text[0..text.floor_char_boundary(text.len()-1)].clone()}
+  return
+ }
+ if text.len()>=40 {return}
+ let one:Vec<u8> = [key.to_u8()]
+ let s=std.text.from_utf8(one) ?? ""
+ if key>=65 && key<=90 && !text.is_empty() && !text.ends_with(" ") {s=lower(s)}
+ text.push(s)
+}
+priv fn finishName(mut a:App) needs {std.sys.Fs} {
+ let text=a.dialog.text.clone()
+ if a.dialog.kind==1 {
+  let i=a.sel.to_u64()
+  // An empty name, or the original one, goes back to the file name.
+  setLabel(mut a.catalog,a.keys[i],if text.trim()==trimmedTitle(a.names[i]) {""} else {text.clone()})
+  a.dialog=Dialog{}
+ } else {
+  let group=a.dialog.group
+  let made=group>=a.catalog.groups.len()
+  let problem=nameGroup(mut a.catalog,group,text)
+  if !problem.is_empty() {a.dialog.message=move problem;return}
+  let back=a.dialog.back
+  let last=a.catalog.groups.len()-1
+  if made && back==4 {toggleGroup(mut a.catalog,last,a.keys[a.sel.to_u64()])}
+  a.dialog=Dialog{kind:back,at:if back==3 {if made {last+1} else {group+1}} else {last}}
+ }
+ storeCatalog(mut a)
+ refreshTitles(mut a)
+}
+priv fn cancelName(mut a:App) {
+ let back=a.dialog.back
+ a.dialog=Dialog{kind:back}
+}
+priv fn nameInput(mut a:App,p:Pen,k:u64,e:u32) needs {std.sys.Fs} {
+ if k==27 || (e&PAD_B)!=0 {cancelName(mut a);return}
+ if k==13 || (e&PAD_START)!=0 {finishName(mut a);return}
+ if k==8 || (e&PAD_X)!=0 {typeLetter(mut a.dialog.text,8);a.dialog.message=""}
+ if (e&PAD_Y)!=0 {typeLetter(mut a.dialog.text,32)}
+ for i in 0..a.typed.len() {
+  if a.dialog.text.len()<40 {a.dialog.text.push(a.typed[i..i+1].clone())}
+  a.dialog.message=""
+ }
+ let cell:u64=99
+ a.typist.at=typistMove(a.typist.at,e)
+ if (e&PAD_A)!=0 {cell=a.typist.at}
+ if p.click && a.lettered {cell=typistClick(a,p)}
+ if cell==38 {finishName(mut a)} else if cell<38 {typeLetter(mut a.dialog.text,typistKey(cell));a.dialog.message=""}
+}
+priv fn nameView(mut a:App,p:Pen) needs {Win,std.sys.Fs} {
+ let d=p.dc
+ let x=239+(a.width-271-620)/2
+ let y=a.height-262-196
+ box(d,x-2,y-2,624,186,20,0x4a4a60)
+ box(d,x,y,620,182,18,0x1b1c27)
+ label(d,x+22,y+16,21,0xffffff,if a.dialog.kind==1 {"Rename game"} else if a.dialog.group<a.catalog.groups.len() {"Rename collection"} else {"New collection"})
+ box(d,x+20,y+55,580,44,12,0x343344)
+ label(d,x+34,y+66,18,0xffffff,"${a.dialog.text}|")
+ label(d,x+22,y+110,14,if a.dialog.message.is_empty() {0xaaaac1} else {0xff8ca0},if !a.dialog.message.is_empty() {a.dialog.message.clone()} else if a.dialog.kind==1 {"Only the library changes. The file keeps its name. Clear the text to undo."} else {"Up to 40 letters."})
+ if btn(p,x+20,y+134,180,"Save     Enter",true) {finishName(mut a);return}
+ if btn(p,x+212,y+134,150,"Cancel     Esc",false) {cancelName(mut a);return}
+ if a.lettered {typistView(a,p)}
+}
+
+priv fn listRows(a:App)->u64 {if a.dialog.kind==3 {a.catalog.groups.len()+3} else {a.catalog.groups.len()+1}}
+priv fn pickRow(mut a:App,row:u64) needs {std.sys.Fs} {
+ let groups=a.catalog.groups.len()
+ a.dialog.at=row
+ a.dialog.ask=false
+ a.dialog.message=""
+ if a.dialog.kind==3 {
+  if row==groups+2 {nameDialog(mut a,99,3);return}
+  a.view=if row==groups+1 {-1} else {row.to_i32()}
+  a.dialog=Dialog{}
+  selectFirst(mut a)
+  return
+ }
+ if row==groups {nameDialog(mut a,99,4);return}
+ toggleGroup(mut a.catalog,row,a.keys[a.sel.to_u64()])
+ storeCatalog(mut a)
+}
+priv fn removeGroup(mut a:App,group:u64) needs {std.sys.Fs} {
+ if !a.dialog.ask {
+  a.dialog.ask=true
+  a.dialog.message="Press again to delete ${a.catalog.groups[group].name}. Its games stay in the library."
+  return
+ }
+ if (try a.catalog.groups.remove(group)).is_ok() {
+  if a.view==group.to_i32()+1 {a.view=0} else if a.view>group.to_i32()+1 {a.view-=1}
+  storeCatalog(mut a)
+ }
+ a.dialog=Dialog{kind:a.dialog.kind}
+}
+priv fn listInput(mut a:App,k:u64,e:u32) needs {std.sys.Fs} {
+ let rows=listRows(a)
+ let old=a.dialog.at
+ if k==27 || (e&PAD_B)!=0 {
+  if a.dialog.ask {a.dialog.ask=false;a.dialog.message=""} else {a.dialog=Dialog{}}
+  return
+ }
+ if k==40 || (e&2)!=0 {a.dialog.at=(old+1)%rows}
+ if k==38 || (e&1)!=0 {a.dialog.at=(old+rows-1)%rows}
+ if a.dialog.at!=old {a.dialog.ask=false;a.dialog.message=""}
+ if k==13 || k==32 || (e&PAD_A)!=0 {pickRow(mut a,a.dialog.at);return}
+ let group=if a.dialog.kind==3 {if old==0 {99} else {old-1}} else {old}
+ if group>=a.catalog.groups.len() || a.dialog.at!=old {return}
+ if k==46 || (e&PAD_X)!=0 {removeGroup(mut a,group)}
+ else if k==113 || (e&PAD_Y)!=0 {nameDialog(mut a,group,a.dialog.kind)}
+}
+priv fn rowCount(a:App,row:u64)->u64 {
+ let groups=a.catalog.groups.len()
+ let n:u64=0
+ for i in 0..a.keys.len() {
+  let hidden=isHidden(a.catalog,a.keys[i])
+  if row==groups+1 {if hidden {n+=1}} else if !hidden && (row==0 || inGroup(a.catalog.groups[row-1],a.keys[i])) {n+=1}
+ }
+ n
+}
+priv fn listView(mut a:App,p:Pen) needs {Win,std.sys.Fs} {
+ let d=p.dc
+ let x=239+(a.width-271-560)/2
+ let y=(a.height-548)/2
+ box(d,x-2,y-2,564,552,20,0x4a4a60)
+ box(d,x,y,560,548,18,0x1b1c27)
+ let choosing=a.dialog.kind==3
+ label(d,x+22,y+18,22,0xffffff,if choosing {"Show"} else {"Collections"})
+ if !choosing {label(d,x+180,y+24,15,0xb4b4cb,clip(a.titles[a.sel.to_u64()],34))}
+ let rows=listRows(a)
+ let groups=a.catalog.groups.len()
+ let first=if a.dialog.at>=9 {a.dialog.at-8} else {0}
+ for n in 0..9 {
+  let row=first+n
+  if row>=rows {break}
+  let top=y+62+n.to_i32()*43
+  let hot=hit(p,x+16,top,528,38)
+  let on=a.dialog.at==row
+  box(d,x+16,top,528,38,11,if on {0xff5372} else if hot {0x4a4a60} else {0x272837})
+  if on {box(d,x+18,top+2,524,34,9,0x38232f)}
+  let create=row==rows-1
+  let name=if create {"+  New collection"} else if choosing {if row==0 {"All games"} else if row==groups+1 {"Hidden games"} else {a.catalog.groups[row-1].name.clone()}} else {a.catalog.groups[row].name.clone()}
+  label(d,x+34,top+9,16,if create {0x86e9d1} else {0xffffff},name)
+  if !create {
+   let member= !choosing && inGroup(a.catalog.groups[row],a.keys[a.sel.to_u64()])
+   label(d,x+470,top+10,15,if member {0x86e9d1} else {0xaaaac1},if choosing {"${rowCount(a,row)}"} else if member {"Added"} else {"-"})
+  }
+  if hot && p.click {pickRow(mut a,row);return}
+ }
+ label(d,x+22,y+461,14,0xff8ca0,a.dialog.message)
+ let group=if choosing {if a.dialog.at==0 {99} else {a.dialog.at-1}} else {a.dialog.at}
+ if group<groups {
+  if btn(p,x+16,y+488,150,"Rename     F2",false) {nameDialog(mut a,group,a.dialog.kind);return}
+  if btn(p,x+178,y+488,if a.dialog.ask {150} else {150},if a.dialog.ask {"Delete it?"} else {"Delete     Del"},a.dialog.ask) {removeGroup(mut a,group);return}
+ }
+ if btn(p,x+424,y+488,120,"Done     Esc",false) {a.dialog=Dialog{}}
+ if a.padded {label(d,x+22,y+526,13,0xaaaac1,"A   Choose       X   Delete       Y   Rename       B   Done")}
+}
+priv fn dialogStep(mut a:App,p:Pen,k:u64,e:u32) needs {Win,std.sys.Fs} {
+ if a.padded {a.lettered=true} else if k!=0 || !a.typed.is_empty() {a.lettered=false}
+ let kind=a.dialog.kind
+ if kind<3 {nameInput(mut a,p,k,e)} else {listInput(mut a,k,e)}
+ if a.dialog.kind==1 || a.dialog.kind==2 {nameView(mut a,p)} else if a.dialog.kind!=0 {listView(mut a,p)}
+}
+
+priv fn order(a:App)->str {
+ let text=""
+ for i in visible(a) {text.push("$i")}
+ text
+}
+priv fn testLibrary()->App {
+ let a=App{names:["b.gb","a.gbc","C_c.gb","d.gb"],keys:["k0","k1","k2","k3"],systems:["Game Boy","Game Boy Color","Game Boy","Game Boy"],width:1100,height:700}
+ a.records=[Record{key:"k1",name:"a.gbc",played:50,touched:9},Record{key:"k3",name:"d.gb",played:90,touched:5}]
+ for i in 0..4 {let _=noteGame(mut a.catalog,a.keys[i],100+i)}
+ refreshTitles(mut a)
+ a
+}
+test "library sorting covers name, last played, most played and newest" {
+ let a=testLibrary()
+ assert order(a)=="1023"
+ a.catalog.order=1
+ assert order(a)=="1302"
+ a.catalog.order=2
+ assert order(a)=="3102"
+ a.catalog.order=3
+ assert order(a)=="3210"
+ selectFirst(mut a)
+ assert a.sel==3
+}
+test "renamed games sort and search by either name" {
+ let a=testLibrary()
+ setLabel(mut a.catalog,"k0","Zebra")
+ refreshTitles(mut a)
+ assert a.titles[0]=="Zebra" && a.titles[2]=="C c"
+ assert order(a)=="1230"
+ a.query="zeb"
+ assert order(a)=="0"
+ a.query="b.gb"
+ assert order(a)=="0"
+}
+test "hidden games leave every section but their own list" {
+ let a=testLibrary()
+ a.fav="|d.gb|"
+ setHidden(mut a.catalog,"k3",true)
+ for tab in [0i32,1,2,3,4,5] {
+  a.tab=tab
+  assert !visible(a).contains(3)
+ }
+ a.tab=0
+ a.view= -1
+ assert order(a)=="3"
+ a.view=0
+ a.details=true
+ a.sel=3
+ assert visible(a).contains(3)
+}
+test "collections filter the library and survive a delete" {
+ provide {std.sys.MemFs} {
+  let a=testLibrary()
+  assert nameGroup(mut a.catalog,99,"One").is_empty() && nameGroup(mut a.catalog,99,"Two").is_empty()
+  toggleGroup(mut a.catalog,1,"k2")
+  a.view=2
+  assert order(a)=="2" && viewName(a)=="Two"
+  openDialog(mut a,3)
+  assert a.dialog.at==2 && listRows(a)==5
+  a.dialog.at=1
+  listInput(mut a,46,0)
+  assert a.catalog.groups.len()==2
+  listInput(mut a,46,0)
+  assert a.catalog.groups.len()==1 && viewName(a)=="Two" && readCatalog().groups.len()==1
+ }
+}
+test "naming dialogs handle typing, cancelling and new collections" {
+ provide {std.sys.MemFs} {
+  let a=testLibrary()
+  let p=Pen{dc:0,x:0,y:0,click:false}
+  a.sel=3
+  openDialog(mut a,1)
+  assert a.dialog.text=="d"
+  a.typed="Og!"
+  nameInput(mut a,p,0,0)
+  a.typed=""
+  nameInput(mut a,p,27,0)
+  assert a.dialog.kind==0 && a.titles[3]=="d"
+  openDialog(mut a,1)
+  nameInput(mut a,p,8,0)
+  a.typist.at=3
+  nameInput(mut a,p,0,PAD_A)
+  a.typist.at=14
+  nameInput(mut a,p,0,PAD_A)
+  nameInput(mut a,p,0,PAD_START)
+  assert a.titles[3]=="Do" && readCatalog().entries[3].label=="Do"
+  openDialog(mut a,4)
+  pickRow(mut a,0)
+  assert a.dialog.kind==2
+  nameInput(mut a,p,13,0)
+  assert a.dialog.kind==2 && !a.dialog.message.is_empty()
+  a.typed="Best"
+  nameInput(mut a,p,0,0)
+  a.typed=""
+  nameInput(mut a,p,13,0)
+  assert a.dialog.kind==4 && inGroup(a.catalog.groups[0],"k3")
+ }
+}

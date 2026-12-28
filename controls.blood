@@ -1,0 +1,273 @@
+namespace orbit
+
+// Shared input model. A session lists its buttons, and everything here works
+// on that list, so another machine can bring a different pad.
+pub struct Control {name:str,mask:u64,turbo:bool=false,key:i32,pad:u32}
+@derive(Copy)
+pub struct Bind {key:i32=0,pad:u32=0}
+pub struct Profile {system:str,binds:Vec<Bind>}
+
+// XInput button bits. Triggers use the free bits above the 16 real buttons.
+pub const PAD_BACK:u32=32
+pub const PAD_START:u32=16
+pub const PAD_L3:u32=64
+pub const PAD_R3:u32=128
+pub const PAD_LB:u32=256
+pub const PAD_RB:u32=512
+pub const PAD_A:u32=4096
+pub const PAD_B:u32=8192
+pub const PAD_X:u32=16384
+pub const PAD_Y:u32=32768
+pub const PAD_LT:u32=65536
+pub const PAD_RT:u32=131072
+
+// Keys the player always handles itself. They never reach a game, which
+// keeps Esc and F6 available however the buttons are mapped.
+pub fn reservedKey(k:i32)->str {
+ if k==27 {"Library"} else if k==32 {"Pause"} else if k==9 {"Save slots"} else if k==70 {"Fast-forward"}
+ else if k==71 {"Scaling"} else if k==67 {"Compare graphics"} else if k==82 {"Rewind"} else if k==77 {"Volume"}
+ else if k>=112 && k<=123 {"F${k-111}"} else {""}
+}
+pub fn reservedPad(b:u32)->str {
+ if b==PAD_LB {"Rewind"} else if b==PAD_RB {"Fast-forward"} else if b==PAD_Y {"Save slots"} else if b==PAD_R3 {"Pause"} else {""}
+}
+pub fn keyName(k:i32)->str {
+ if (k>=65 && k<=90) || (k>=48 && k<=57) {
+  let one:Vec<u8> = [k.to_u8()]
+  return std.text.from_utf8(one) ?? ""
+ }
+ if k>=96 && k<=105 {return "Num ${k-96}"}
+ let codes:Vec<i32> = [8,13,16,17,33,34,35,36,37,38,39,40,45,46,106,107,109,110,111,186,187,188,189,190,191,192,219,220,221,222]
+ let names:Vec<str> = ["Backspace","Enter","Shift","Ctrl","Page Up","Page Down","End","Home","Left","Up","Right","Down","Insert","Delete","Num *","Num +","Num -","Num .","Num /",";","=",",","-",".","/","`","[","\\","]","'"]
+ for i in 0..codes.len() {if codes[i]==k {return names[i].clone()}}
+ ""
+}
+pub fn padName(b:u32)->str {
+ let bits:Vec<u32> = [1,2,4,8,PAD_START,PAD_BACK,PAD_L3,PAD_A,PAD_B,PAD_X,PAD_LT,PAD_RT]
+ let names:Vec<str> = ["D-pad up","D-pad down","D-pad left","D-pad right","Start","Back","Left stick click","A","B","X","Left trigger","Right trigger"]
+ for i in 0..bits.len() {if bits[i]==b {return names[i].clone()}}
+ ""
+}
+pub fn bindableKey(k:i32)->bool {reservedKey(k).is_empty() && !keyName(k).is_empty()}
+pub fn bindablePad(b:u32)->bool {!padName(b).is_empty()}
+pub fn lowestBit(b:u32)->u32 {
+ for i in 0..18 {
+  let bit:u32=1<<i.to_u32()
+  if (b&bit)!=0 {return bit}
+ }
+ 0
+}
+
+pub fn freshProfile(system:str,controls:Vec<Control>)->Profile {
+ let binds=Vec.new<Bind>()
+ for c in controls {binds.push(Bind{key:c.key,pad:c.pad})}
+ Profile{system:system.clone(),binds:move binds}
+}
+// A key belongs to one button. Taking it from another button hands that
+// button the old key, so a rebind never leaves two buttons sharing one.
+// Returns the button that changed places, or the button itself.
+pub fn assignKey(mut p:Profile,row:u64,key:i32)->u64 {
+ let other=row
+ if key!=0 {for i in 0..p.binds.len() {if i!=row && p.binds[i].key==key {other=i}}}
+ if other!=row {p.binds[other].key=p.binds[row].key}
+ p.binds[row].key=key
+ other
+}
+pub fn assignPad(mut p:Profile,row:u64,pad:u32)->u64 {
+ let other=row
+ if pad!=0 {for i in 0..p.binds.len() {if i!=row && p.binds[i].pad==pad {other=i}}}
+ if other!=row {p.binds[other].pad=p.binds[row].pad}
+ p.binds[row].pad=pad
+ other
+}
+priv fn soundProfile(p:Profile,count:u64)->bool {
+ if p.binds.len()!=count {return false}
+ for i in 0..count {
+  let b=p.binds[i]
+  if b.key!=0 && !bindableKey(b.key) {return false}
+  if b.pad!=0 && !bindablePad(b.pad) {return false}
+  for j in 0..i {
+   if b.key!=0 && p.binds[j].key==b.key {return false}
+   if b.pad!=0 && p.binds[j].pad==b.pad {return false}
+  }
+ }
+ true
+}
+pub fn profileLine(p:Profile)->str {
+ let line="${p.system}="
+ for i in 0..p.binds.len() {
+  if i>0 {line.push(",")}
+  line.push("${p.binds[i].key}:${p.binds[i].pad}")
+ }
+ line
+}
+// Missing, damaged or conflicting lines fall back to the system defaults.
+pub fn readProfile(lines:Vec<str>,system:str,controls:Vec<Control>)->Profile {
+ let head="$system="
+ for line in lines {
+  if !line.starts_with(head) {continue}
+  let p=Profile{system:system.clone(),binds:[]}
+  let clean=for part in line.replace(head,"").split(",") {
+   let pair=part.split(":")
+   if pair.len()!=2 {break false}
+   let key=std.num.parse_u64(pair[0]) ?? 9999
+   let pad=std.num.parse_u64(pair[1]) ?? 9999999
+   if key>255 || pad>PAD_RT.to_u64() {break false}
+   p.binds.push(Bind{key:key.to_i32(),pad:pad.to_u32()})
+  } else {true}
+  if clean && soundProfile(p,controls.len()) {return p}
+ }
+ freshProfile(system,controls)
+}
+
+priv fn axis(v:u32)->i32 {if v>=32768 {v.to_i32()-65536} else {v.to_i32()}}
+// Folds the left stick into the D-pad and the triggers into buttons. The
+// release point sits below the press point so a resting thumb cannot chatter.
+pub fn padButtons(raw:Vec<u32>,prev:u32)->u32 {
+ let b=raw[1]&65535
+ let x=axis(raw[2]&65535)
+ let y=axis(raw[2]>>16)
+ let values:Vec<i32> = [y,0-y,0-x,x]
+ for i in 0..4 {
+  let bit:u32=1<<i.to_u32()
+  if values[i]>(if (prev&bit)!=0 {12000} else {17000}) {b|=bit}
+ }
+ let left=(raw[1]>>16)&255
+ let right=raw[1]>>24
+ if left>(if (prev&PAD_LT)!=0 {60} else {100}) {b|=PAD_LT}
+ if right>(if (prev&PAD_RT)!=0 {60} else {100}) {b|=PAD_RT}
+ b
+}
+// Menus repeat a held direction. Games never see these extra presses.
+@derive(Copy)
+pub struct Repeat {held:u32=0,next:u64=0}
+pub fn repeatEdge(mut r:Repeat,buttons:u32,edge:u32,now:u64)->u32 {
+ let held=buttons&15
+ if held==0 || held!=r.held {
+  r.held=held
+  r.next=now+400
+  return edge
+ }
+ if now<r.next {return edge}
+ r.next=now+110
+ edge|held
+}
+
+// Turbo runs on emulated frames, so it keeps its rhythm at any speed.
+pub struct Turbo {held:u64=0,since:Vec<u64> = []}
+pub fn turboRate(half:u64)->str {if half==2 {"15 / sec"} else if half==4 {"7 / sec"} else {"10 / sec"}}
+pub fn nextTurbo(half:u64)->u64 {if half==4 {3} else if half==3 {2} else {4}}
+pub fn turboInput(mut t:Turbo,held:u64,frame:u64,half:u64)->u64 {
+ if t.since.len()<16 {t.since=Vec.filled(16,0)}
+ let out:u64=0
+ for i in 0..16 {
+  let bit:u64=1<<i
+  if (held&bit)==0 {continue}
+  if (t.held&bit)==0 || t.since[i]>frame {t.since[i]=frame}
+  if (frame-t.since[i])/half%2==0 {out|=bit}
+ }
+ t.held=held
+ out
+}
+
+// State of the remapping screen.
+pub struct Remap {
+ open:bool=false,system:u64=0,row:u64=0,col:u64=0,capture:bool=false,since:u64=0,ask:u64=0,message:str=""
+}
+
+// Letters for searching with a controller. Each cell sends an ordinary key.
+@derive(Copy)
+pub struct Typist {open:bool=false,at:u64=0}
+pub fn typistKey(i:u64)->u64 {if i<26 {65+i} else if i<36 {48+i-26} else if i==36 {32} else if i==37 {8} else {0}}
+pub fn typistName(i:u64)->str {if i<36 {keyName(typistKey(i).to_i32())} else if i==36 {"Space"} else if i==37 {"Delete"} else {"Done"}}
+pub fn typistMove(at:u64,edge:u32)->u64 {
+ let n=at
+ if (edge&8)!=0 {n=(n+1)%39}
+ if (edge&4)!=0 {n=(n+38)%39}
+ if (edge&2)!=0 {n=if n>=30 {if n%10>8 {9} else {n%10}} else if n+10>38 {38} else {n+10}}
+ if (edge&1)!=0 {n=if n>=10 {n-10} else if n==9 {38} else {n+30}}
+ n
+}
+
+priv fn testControls()->Vec<Control> {
+ [Control{name:"Up",mask:4,key:38,pad:1},Control{name:"A",mask:16,key:88,pad:PAD_A},Control{name:"Turbo A",mask:16,turbo:true,key:83,pad:PAD_RT}]
+}
+test "taking a key from another button swaps the two" {
+ let p=freshProfile("Test",testControls())
+ assert assignKey(mut p,0,88)==1
+ assert p.binds[0].key==88 && p.binds[1].key==38
+ assert assignKey(mut p,0,87)==0 && p.binds[0].key==87
+ assert assignKey(mut p,1,0)==1 && assignKey(mut p,2,0)==2
+ assert p.binds[1].key==0 && p.binds[2].key==0
+ assert assignPad(mut p,2,PAD_A)==1 && p.binds[1].pad==PAD_RT
+}
+test "shortcuts and unknown keys cannot be mapped" {
+ for k in [27i32,32,9,70,71,67,82,77,112,117,123,0,18,91] {assert !bindableKey(k)}
+ for k in [13i32,16,17,37,65,90,48,96,186,222] {assert bindableKey(k)}
+ for b in [PAD_LB,PAD_RB,PAD_Y,PAD_R3,0] {assert !bindablePad(b)}
+ for b in [1u32,8,PAD_START,PAD_A,PAD_X,PAD_LT,PAD_RT] {assert bindablePad(b)}
+ assert lowestBit(PAD_X|PAD_RT)==PAD_X && lowestBit(0)==0
+}
+test "saved profiles round trip and damaged ones restore defaults" {
+ let controls=testControls()
+ let p=freshProfile("Test",controls)
+ let _=assignKey(mut p,0,87)
+ let _=assignPad(mut p,2,0)
+ let lines:Vec<str> = ["7","Other=1:1",profileLine(p)]
+ let back=readProfile(lines,"Test",controls)
+ assert back.binds[0].key==87 && back.binds[2].pad==0 && back.binds[1].pad==PAD_A
+ let broken:Vec<str> = ["Test=","Test=38:1","Test=38:1,38:2,65:4","Test=27:1,88:2,65:4","Test=x:1,88:2,65:4","Test=38:256,88:2,65:4","Test=999999999999999999999:1,2:2,3:4","Test=38:1:9,88:2,65:4"]
+ for line in broken {
+  let one:Vec<str> = [line.clone()]
+  let safe=readProfile(one,"Test",controls)
+  assert safe.binds.len()==3 && safe.binds[0].key==38 && safe.binds[2].pad==PAD_RT
+ }
+}
+test "stick and triggers become buttons with a steady release point" {
+ let raw:Vec<u32> = [0,PAD_A|(80<<16)|(255<<24),0,0]
+ assert padButtons(raw,0)==(PAD_A|PAD_RT)
+ assert padButtons(raw,PAD_LT)==(PAD_A|PAD_RT|PAD_LT)
+ raw[1]=0
+ raw[2]=15000
+ assert padButtons(raw,0)==0 && padButtons(raw,8)==8
+ raw[2]=32768|(32767<<16)
+ assert padButtons(raw,0)==5
+ raw[2]=32768<<16
+ assert padButtons(raw,0)==2
+}
+test "menus repeat a held direction after a pause" {
+ let r=Repeat{}
+ assert repeatEdge(mut r,8,8,1000)==8
+ assert repeatEdge(mut r,8,0,1399)==0
+ assert repeatEdge(mut r,8,0,1400)==8
+ assert repeatEdge(mut r,8,0,1450)==0
+ assert repeatEdge(mut r,8,0,1510)==8
+ assert repeatEdge(mut r,PAD_A,PAD_A,2000)==PAD_A
+}
+test "turbo starts on the press and alternates by emulated frame" {
+ for half in 2..5 {
+  let t=Turbo{}
+  let _=turboInput(mut t,0,100,half)
+  let changes:u64=0
+  let last=true
+  for f in 101..161 {
+   let on=turboInput(mut t,16,f,half)==16
+   if f<101+half {assert on}
+   if on!=last {changes+=1}
+   last=on
+  }
+  assert changes==59/half
+  assert turboInput(mut t,0,161,half)==0
+  assert turboInput(mut t,48,162,half)==48
+  // A new game counts from zero again.
+  assert turboInput(mut t,48,0,half)==48
+ }
+}
+test "every letter cell can be reached and stays in range" {
+ for i in 0..39 {
+  for e in [1u32,2,4,8] {assert typistMove(i,e)<39}
+  assert !typistName(i).is_empty()
+ }
+ assert typistKey(0)==65 && typistKey(25)==90 && typistKey(26)==48 && typistKey(35)==57 && typistKey(38)==0
+ assert typistMove(0,1)==30 && typistMove(30,2)==0 && typistMove(38,2)==8
+}

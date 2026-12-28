@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player. The current local release is **0.5.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color and NES. The current release is **0.6.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes and this handoff follow it on main. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library and 0.6.0 NES work. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.6.0 work has 76 tests. 75 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -34,6 +34,11 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | package.blood, main.blood | Build manifest, Win32/GDI shell, input, library, player, slot screen, settings, fullscreen and frame pacing |
 | session.blood | Current handheld adapter, frame batching, checkpoint capture, restoration and validation calls |
 | display.blood | Display preferences, aspect and integer layout, measured presentation FPS and emulation speed |
+| controls.blood | Input model: button lists, bindings, reserved shortcuts, profile storage, stick and trigger folding, menu repeat, turbo |
+| remap.blood | Controls screen, on-screen letters, polling of mapped keys, migration of the old swap line |
+| menu.blood | Controller focus for the paused player: item rectangles and movement |
+| catalog.blood | Names, hidden games, collections, sort order, storage, card cropping |
+| library.blood | Library filtering and sorting, naming and collection dialogs, cached last frames |
 | graphics.blood | Shared presentation surface, LCD grid, palette mapping, colour correction, temporal blending and tests |
 | timeline.blood, slots.blood, save.blood | Generic rewind ring, numbered slot model, ROM identity, quick saves and snapshot validation |
 | gameboy.blood, clock.blood | CPU, memory bus, interrupts, divider, timer and sprite DMA |
@@ -41,9 +46,12 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | cartridge.blood, zip.blood | ROM banking, battery RAM, RTC and archive unpacking |
 | audio.blood, stream.blood | Four-channel audio and Windows output, high-resolution clock |
 | drive.blood, covers.blood | OAuth, read-only browsing and folder links, library artwork |
+| nes.blood, cpu.blood | NES bus, DMA, controller port, frame loop and 6502 |
+| ppu.blood, apu.blood, pak.blood | NES picture, sound and cartridge boards |
+| state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
-The shared features work with Game Boy and Game Boy Color today. Session still owns a concrete Machine. Adding a different CPU will require extending that adapter and isolating remaining direct core accesses in main.blood.
+Session owns both a handheld Machine and an Nes. Its tv flag says which one is in use, and main.blood reaches either only through the adapter functions in session.blood. A third core needs another field, another Point variant and its own answers there. The library sections, Drive shortcuts and demo games are still listed by hand in main.blood, library.blood and drive.blood.
 
 ## Important implementation details
 
@@ -63,6 +71,44 @@ The shared features work with Game Boy and Game Boy Color today. Session still o
 - Ghosting blends successive presented frames, including at fast-forward. It freezes while paused and resets on discontinuities such as loading, rewinding or switching games. Colour correction is a visual approximation. The grid uses a shaded 3x or 4x tile per pixel before final scaling.
 - Separate Windows tests exercised both Graphics panels and ran 4x4 World Trophy with the strongest effects at about 59.7 presentations per second in maximized and borderless modes. Tetris and Tetris DX ran through the filtered presentation pass. The unfiltered Acid2 frame still matched all 23,040 reference pixels. Private test files are excluded from the repo.
 
+### 0.5.3 controls update
+
+- F6 opens Controls from the library or a game. Each system has a Profile of key and pad bindings. session.blood names a system's buttons in controlsFor and lists systems in systemNames. remap.blood still assumes rows 4, 5, 8 and 9 are A, B and their turbo versions when migrating the old swap, and rows 0–7 for the player panel labels.
+- orbit.ini keeps lines 1–12. Line 13 is the turbo half-period in emulated frames (2, 3 or 4). After it comes one `System=key:pad,...` line per system, found by name. A damaged or conflicting line restores that system's defaults. Line 2 is now derived from the Game Boy mapping so older versions still read it.
+- reservedKey and reservedPad list the player shortcuts that cannot be mapped. Add any new shortcut there too. The Controls screen uses fixed keys, so reset always works.
+- Fast-forward calls advance once per emulated frame so turbo keeps its rhythm. Buttons that closed a menu are muted until released.
+- 0.5.2 bound LB to both rewind and pause, and RB to both fast-forward and leaving the game. Pause moved to right stick click, and B returns to the library while paused.
+- Checked under Wine 9 with a simulated controller. The 0.5.3 build also started on the user's Windows PC. Google Drive controller shortcuts were not exercised because they need a sign-in.
+- Blood can cross-build from Linux with `blood build --release --target windows-x64` when LIB points to lower-case copies of the x64 Windows SDK, UCRT and MSVC libraries.
+
+### 0.5.4 controller menus
+
+- While paused with a controller in use, run() points the shared Pen at the focused rectangle from menuItems and turns A into a click. Every control keeps its one mouse code path. When a player button moves or is added in main.blood, update menuItems to match.
+- a.steer is true only while the controller drives the panel. a.padded records which input was used last. The keyboard and a mouse click take over at once.
+- B closes fullscreen, then a panel, then returns to the library. Paused controller presses are muted until released so they never reach the game.
+
+### 0.5.5 library
+
+- library.local.json holds the Catalog, keyed by the save key. history.local.json is unchanged so older versions still read it. New Catalog fields need defaults.
+- visible() in library.blood runs every frame. Titles are cached in a.titles and a.folded. Call refreshTitles after changing names, keys or labels.
+- a.view is 0 for all games, -1 for hidden and 1 and up for collections. It applies only to the Library section and is not saved.
+- Cards decode at most one .preview file per frame and keep the pixels in a.shots. dropShot runs after a new frame is written. Previews are still a bare pixel list, sized by screenOf.
+- Dialogs collect text through WM_CHAR, so names follow the keyboard layout. TranslateMessage runs only while a dialog is open.
+- LB and RB now move to the previous and next section. They were reversed.
+- A Wine run with 300 generated cartridges used about 16% of one CPU core in the library.
+
+### 0.6.0 NES
+
+- The core is driven by bus accesses. Each nesRead or nesWrite runs three picture dots and one sound clock, so never read or write the bus just to look at a value. Use busPeek for that.
+- Two dots run before an access and one after. Interrupts are sampled at the end of a cycle and acted on one cycle later. Sound interrupts are sampled before the sound unit ticks. The blargg timing programs depend on all three.
+- Nes.fixed (Parts) holds the cartridge image, tables, finished pixels and samples. Snapshots swap it out, so anything that must survive a load belongs outside it. ppu.screen stores 9-bit colour numbers, which keeps checkpoints near 150 KB.
+- arrange() in pak.blood works out every bank window from regs. To add a board, extend boardName, arrange and pakRegister. validNes must bound any new field, because snapshot files can be damaged.
+- MMC3 counts lines through ppuBus, which only runs when pak.watch is set. MMC2 and MMC4 use tileLatch.
+- The 61 public programs in nestiming.blood and the nestest trace passed on Linux. No commercial NES game was tested.
+- nesdemo.blood stores assembled 6502 bytes with a comment per routine. Tile 4 is the ship, 8 the gem and 16 onwards the digits.
+- Tabs are 0 Library, 1 Favorites, 2 Recent, 3 to 5 systems, 6 Drive and 7 Settings. The first four games in every list are the demos.
+- Graphics has no colour setting for a console, so menuItems has a separate kind 3 for it.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -73,6 +119,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-The suggested next milestone is **0.5.3 controls**, pending user direction. Consider shared keyboard and XInput remapping, per-system profiles, controller navigation throughout the library and turbo buttons. Check for conflicts with F2–F4, F5/F9, F10/F11, G, F, C, R, Tab and the existing controller shortcuts. Keep keyboard access to a reset path.
+Test commercial NES games on the user's PC and fix what turns up. After that, MMC5, a second controller and PAL timing would widen NES support.
 
-Later ideas include library improvements, optional Drive save sync and eventually a from-scratch NES core. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.
+Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

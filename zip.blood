@@ -93,6 +93,9 @@ priv fn inflate(data:Vec<u8>,limit:u64)->Vec<u8> {
 }
 priv fn le(z:Vec<u8>,at:u64)->u64 {z[at].to_u64()+256*z[at+1].to_u64()}
 priv fn longLE(z:Vec<u8>,at:u64)->u64 {le(z,at)+65536*le(z,at+2)}
+priv fn nesName(z:Vec<u8>,from:u64,to:u64)->bool {
+ to>=from+4 && z[to-4]==46 && (z[to-3]|32)==110 && (z[to-2]|32)==101 && (z[to-1]|32)==115
+}
 pub fn unpack(z:Vec<u8>)->Vec<u8> {
  if z.len()<22 {return []}
  let end=z.len()-22
@@ -107,14 +110,14 @@ pub fn unpack(z:Vec<u8>)->Vec<u8> {
   let tail=at+46+le(z,at+28)
   if tail>end {return []}
   let ext=if tail>=at+50 && (z[tail-1]|32)==99 {tail-1} else {tail}
-  if ext>=at+49 && z[ext-3]==46 && (z[ext-2]|32)==103 && (z[ext-1]|32)==98 {
+  if (ext>=at+49 && z[ext-3]==46 && (z[ext-2]|32)==103 && (z[ext-1]|32)==98) || nesName(z,at+46,tail) {
    if result.len()!=0 || (le(z,at+8)&1)!=0 {return []}
    let head=longLE(z,at+42)
    if head+30>at || longLE(z,head)!=0x04034b50 {return []}
    let start=head+30+le(z,head+26)+le(z,head+28)
    let size=longLE(z,at+24)
    let stop=start+longLE(z,at+20)
-   if stop>at || size<32768 || size>8388608 || stop-start>9437184 {return []}
+   if stop>at || size<16384 || size>8388608 || stop-start>9437184 {return []}
    let method=le(z,at+10)
    if method==0 {result=z.slice(start,stop)}
    else if method==8 {result=inflate(z.slice(start,stop),size)}

@@ -1,0 +1,224 @@
+namespace orbit
+
+// NES sound: two pulse voices, triangle, noise and the sample player, clocked
+// once per CPU cycle and averaged down to the 32768 Hz the player expects.
+@derive(std.Json)
+pub struct Tone {
+ on:bool=false, left:u64=0, hold:bool=false, timer:u64=0, period:u64=0, step:u64=0, duty:u64=0,
+ flat:bool=false, level:u64=0, restart:bool=false, decay:u64=0, divider:u64=0,
+ sweep:u64=0, wait:u64=0, again:bool=false, count:u64=0, fill:u64=0, bits:u64=1
+}
+@derive(std.Json)
+pub struct Sampler {
+ irqOn:bool=false, loops:bool=false, irq:bool=false, want:bool=false, full:bool=false, quiet:bool=true,
+ rate:u64=428, timer:u64=0, level:u64=0, start:u64=0xc000, size:u64=1, at:u64=0xc000, left:u64=0,
+ byte:u64=0, shift:u64=0, bits:u64=8, soon:u64=0
+}
+@derive(std.Json)
+pub struct Apu {
+ voices:Vec<Tone> = [], dmc:Sampler=Sampler{}, clock:u64=0, five:bool=false, mute:bool=false, irq:bool=false,
+ delay:u64=0, sum:i64=0, taken:i64=0, phase:u64=0, drift:i64=0
+}
+pub fn startApu(mut a:Apu) {a.voices=Vec.filled<Tone>(4,Tone{})}
+// The two hardware mixers are not linear. 20000 stands for full output.
+pub fn soundTables(mut f:Parts) {
+ f.pulse=[0]
+ for i in 1..31 {f.pulse.push(1910400*i.to_i64()/(8128+100*i.to_i64()))}
+ f.low=[0]
+ for i in 1..203 {f.low.push(3273400*i.to_i64()/(24329+100*i.to_i64()))}
+}
+priv fn lengthOf(i:u64)->u64 {
+ let table:Vec<u64> = [10,254,20,2,40,4,80,6,160,8,60,10,14,12,26,14,12,16,24,18,48,20,96,22,192,24,72,26,16,28,32,30]
+ table[i]
+}
+priv fn dutyBits(duty:u64)->u64 {if duty==0 {64} else if duty==1 {96} else if duty==2 {120} else {159}}
+priv fn noisePeriod(i:u64)->u64 {
+ let periods:Vec<u64> = [4,8,16,32,64,96,128,160,202,254,380,508,762,1016,2034,4068]
+ periods[i]
+}
+priv fn sampleRateOf(i:u64)->u64 {
+ let rates:Vec<u64> = [428,380,340,320,286,254,226,214,190,160,142,128,106,84,72,54]
+ rates[i]
+}
+pub fn apuWrite(mut n:Nes,a:u64,v:u64) {
+ if a==0x4015 {
+  for i in 0..4 {
+   n.apu.voices[i].on=(v&(1<<i))!=0
+   if !n.apu.voices[i].on {n.apu.voices[i].left=0}
+  }
+  n.apu.dmc.irq=false
+  if (v&16)==0 {n.apu.dmc.left=0;n.apu.dmc.want=false;n.apu.dmc.soon=0}
+  else if n.apu.dmc.left==0 {
+   beginSample(mut n.apu.dmc)
+   if !n.apu.dmc.full {n.apu.dmc.soon=if (n.ticks&1)==0 {3} else {2}}
+  }
+  return
+ }
+ if a==0x4017 {
+  n.apu.five=(v&128)!=0
+  n.apu.mute=(v&64)!=0
+  if n.apu.mute {n.apu.irq=false}
+  n.apu.delay=if (n.ticks&1)==1 {4} else {3}
+  return
+ }
+ let r=a&3
+ if a>=0x4010 {
+  if r==0 {
+   n.apu.dmc.irqOn=(v&128)!=0
+   n.apu.dmc.loops=(v&64)!=0
+   n.apu.dmc.rate=sampleRateOf(v&15)
+   if !n.apu.dmc.irqOn {n.apu.dmc.irq=false}
+  } else if r==1 {n.apu.dmc.level=v&127}
+  else if r==2 {n.apu.dmc.start=0xc000+v*64}
+  else {n.apu.dmc.size=v*16+1}
+  return
+ }
+ let i=(a-0x4000)/4
+ let t=n.apu.voices[i].clone()
+ if r==0 {
+  t.duty=v>>6
+  t.hold=if i==2 {v>=128} else {(v&32)!=0}
+  t.flat=(v&16)!=0
+  t.level=v&15
+  t.fill=v&127
+ } else if r==1 {
+  if i<2 {t.sweep=v;t.again=true}
+ } else if r==2 {
+  if i==3 {t.duty=v>>7;t.period=noisePeriod(v&15)} else {t.period=(t.period&0x700)|v}
+ } else {
+  if t.on {t.left=lengthOf(v>>3)}
+  t.restart=true
+  if i<2 {t.step=0}
+  if i<3 {t.period=(t.period&255)|((v&7)<<8)}
+ }
+ n.apu.voices[i]=move t
+}
+pub fn soundState(mut a:Apu)->u64 {
+ let v:u64=flag(a.dmc.left>0,16)|flag(a.irq,64)|flag(a.dmc.irq,128)
+ for i in 0..4 {if a.voices[i].left>0 {v|=1<<i}}
+ a.irq=false
+ v
+}
+priv fn beginSample(mut d:Sampler) {d.at=d.start;d.left=d.size}
+pub fn sampleByte(mut d:Sampler,v:u64) {
+ d.want=false
+ d.byte=v
+ d.full=true
+ d.at=if d.at==65535 {0x8000} else {d.at+1}
+ if d.left>0 {d.left-=1}
+ if d.left==0 {if d.loops {beginSample(mut d)} else if d.irqOn {d.irq=true}}
+}
+priv fn quarter(mut a:Apu) {
+ for i in 0..4 {
+  let t=a.voices[i].clone()
+  if i==2 {
+   if t.restart {t.count=t.fill} else if t.count>0 {t.count-=1}
+   if !t.hold {t.restart=false}
+  } else if t.restart {t.restart=false;t.decay=15;t.divider=t.level}
+  else if t.divider>0 {t.divider-=1}
+  else {t.divider=t.level;if t.decay>0 {t.decay-=1} else if t.hold {t.decay=15}}
+  a.voices[i]=move t
+ }
+}
+priv fn target(t:Tone,i:u64)->u64 {
+ let change=t.period>>(t.sweep&7)
+ if (t.sweep&8)==0 {t.period+change} else {t.period-if change+1-i>t.period {t.period} else {change+1-i}}
+}
+priv fn half(mut a:Apu) {
+ for i in 0..4 {
+  let t=a.voices[i].clone()
+  if !t.hold && t.left>0 {t.left-=1}
+  if i<2 {
+   let to=target(t,i)
+   if t.wait==0 && t.sweep>=128 && (t.sweep&7)!=0 && t.period>=8 && to<2048 {t.period=to}
+   if t.wait==0 || t.again {t.wait=(t.sweep>>4)&7;t.again=false} else {t.wait-=1}
+  }
+  a.voices[i]=move t
+ }
+}
+priv fn sequence(mut a:Apu) {
+ if a.delay>0 {
+  a.delay-=1
+  if a.delay==0 {
+   a.clock=0
+   if a.five {quarter(mut a);half(mut a)}
+   return
+  }
+ }
+ a.clock+=1
+ let c=a.clock
+ if c<7457 {return}
+ if c==7457 || c==22371 {quarter(mut a)}
+ else if c==14913 {quarter(mut a);half(mut a)}
+ else if a.five {
+  if c==37281 {quarter(mut a);half(mut a)}
+  if c>=37282 {a.clock=0}
+ } else if c>=29828 {
+  if !a.mute {a.irq=true}
+  if c==29829 {quarter(mut a);half(mut a)}
+  if c>=29830 {a.clock=0}
+ }
+}
+priv fn volumeOf(t:Tone)->u64 {if t.flat {t.level} else {t.decay}}
+pub fn apuTick(mut n:Nes) {
+ sequence(mut n.apu)
+ let square:u64=0
+ for i in 0..2 {
+  let t=n.apu.voices[i].clone()
+  if t.timer==0 {n.apu.voices[i].timer=2*t.period+1;n.apu.voices[i].step=(t.step+1)&7} else {n.apu.voices[i].timer=t.timer-1}
+  if t.left>0 && t.period>=8 && ((dutyBits(t.duty)>>(7-t.step))&1)==1 && ((t.sweep&8)!=0 || target(t,i)<2048) {square+=volumeOf(t)}
+ }
+ let t=n.apu.voices[2].clone()
+ if t.timer==0 {
+  n.apu.voices[2].timer=t.period
+  if t.left>0 && t.count>0 {n.apu.voices[2].step=(t.step+1)&31}
+ } else {n.apu.voices[2].timer=t.timer-1}
+ let low=3*if t.step<16 {15-t.step} else {t.step-16}
+ let s=n.apu.voices[3].clone()
+ if s.timer==0 {
+  let bit=(s.bits^(s.bits>>if s.duty==1 {6} else {1}))&1
+  n.apu.voices[3].bits=(s.bits>>1)|(bit<<14)
+  n.apu.voices[3].timer=if s.period>0 {s.period-1} else {3}
+ } else {n.apu.voices[3].timer=s.timer-1}
+ if s.left>0 && (s.bits&1)==0 {low+=2*volumeOf(s)}
+ if n.apu.dmc.timer==0 {
+  n.apu.dmc.timer=n.apu.dmc.rate-1
+  playBit(mut n.apu.dmc)
+ } else {n.apu.dmc.timer-=1}
+ if n.apu.dmc.soon>0 {
+  n.apu.dmc.soon-=1
+  if n.apu.dmc.soon==0 {n.apu.dmc.want=n.apu.dmc.left>0}
+ }
+ if n.apu.dmc.want {n.steal=true}
+ low+=n.apu.dmc.level
+ n.apu.sum+=n.fixed.pulse[square]+n.fixed.low[low]
+ n.apu.taken+=1
+ n.apu.phase+=32768
+ if n.apu.phase>=1789773 {
+  n.apu.phase-=1789773
+  let raw=n.apu.sum/n.apu.taken
+  n.apu.sum=0
+  n.apu.taken=0
+  // Centres the waveform, much like the console's output capacitor.
+  let v=raw-n.apu.drift/64
+  n.apu.drift+=v
+  let out=v.to_i16()
+  n.fixed.pcm.push(out)
+  n.fixed.pcm.push(out)
+ }
+}
+priv fn playBit(mut d:Sampler) {
+ if !d.quiet {
+  if (d.shift&1)==1 {if d.level<126 {d.level+=2}} else if d.level>1 {d.level-=2}
+ }
+ d.shift>>=1
+ d.bits-=1
+ if d.bits>0 {return}
+ d.bits=8
+ d.quiet= !d.full
+ if d.full {
+  d.shift=d.byte
+  d.full=false
+  d.want=d.left>0
+ }
+}
