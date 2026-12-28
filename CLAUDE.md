@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player. The current local release is **0.5.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player. The current local release is **0.5.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-**Use the existing local working directory.** At handoff, main and origin/main pointed to 923d71e (0.3). The 0.4–0.5.1 changes are local, including essential untracked Blood files. A fresh clone or a tracked-files-only diff will miss them. Preserve this work. Avoid clean, reset, checkout over changes or broad staging. The user has not asked for a new push.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes and this handoff follow it on main. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.1 release passed 35 workspace tests, check and lint. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -34,6 +34,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | package.blood, main.blood | Build manifest, Win32/GDI shell, input, library, player, slot screen, settings, fullscreen and frame pacing |
 | session.blood | Current handheld adapter, frame batching, checkpoint capture, restoration and validation calls |
 | display.blood | Display preferences, aspect and integer layout, measured presentation FPS and emulation speed |
+| graphics.blood | Shared presentation surface, LCD grid, palette mapping, colour correction, temporal blending and tests |
 | timeline.blood, slots.blood, save.blood | Generic rewind ring, numbered slot model, ROM identity, quick saves and snapshot validation |
 | gameboy.blood, clock.blood | CPU, memory bus, interrupts, divider, timer and sprite DMA |
 | video.blood, color.blood | LCD scanlines, sprites, windows, CGB banks, palettes, speed switch and VRAM DMA |
@@ -54,6 +55,14 @@ The shared features work with Game Boy and Game Boy Color today. Session still o
 - Use session dimensions and rate/period for sizing and pacing. The meter counts frames submitted by the app and emulated frames separately. In a scripted Windows 4x4 run, the overlay tracked about 100%, 200%, 400% and 800% at roughly 60 presentations per second. Fullscreen restored normal and maximized windows on the test PC.
 - Rewind stores one checkpoint every four frames, default 20 seconds. Off releases memory. Longer settings can consume hundreds of MiB. Test wraparound, shrinking, branching, game changes and loading slots.
 
+### 0.5.2 graphics update
+
+- Press F4 or click Graphics to change effects while playing or paused. Hold C to preview the original. Settings apply immediately. The grid only appears at 3x enlargement or above on both axes. Game Boy offers seven palettes. Game Boy Color offers Off, Soft and LCD colour correction. Both can use three strengths of grid and ghosting.
+- The first nine orbit.ini lines retain the previous layout. Line one now accepts palette indices 0–6. Lines 10–12 add grid, ghosting and colour correction. Missing or unsupported values fall back to no effects. Reset graphics clears the shared effects and the active system's colour choice.
+- main.blood presents the output of filterFrame in graphics.blood. Surface owns the filtered pixels and history. Keep original framebuffers and snapshot previews unfiltered. The player passes the default palette into the handheld core. The monochrome mapper also recognises the three legacy palettes in older states. A future core should supply its own source-format adapter if needed.
+- Ghosting blends successive presented frames, including at fast-forward. It freezes while paused and resets on discontinuities such as loading, rewinding or switching games. Colour correction is a visual approximation. The grid uses a shaded 3x or 4x tile per pixel before final scaling.
+- Separate Windows tests exercised both Graphics panels and ran 4x4 World Trophy with the strongest effects at about 59.7 presentations per second in maximized and borderless modes. Tetris and Tetris DX ran through the filtered presentation pass. The unfiltered Acid2 frame still matched all 23,040 reference pixels. Private test files are excluded from the repo.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -64,6 +73,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-The proposed **0.5.2 graphics update** has not been started or approved for implementation. Discuss LCD pixel grids, Game Boy Color correction, additional palettes, optional ghosting and live previews with the user. A good starting point is an optional shared presentation pass with an unchanged default image. Keep the core framebuffer and save screenshots independent of display effects. Reset temporal effects after load, rewind and game changes. Benchmark maximized and fullscreen playback against 0.5.1.
+The suggested next milestone is **0.5.3 controls**, pending user direction. Consider shared keyboard and XInput remapping, per-system profiles, controller navigation throughout the library and turbo buttons. Check for conflicts with F2–F4, F5/F9, F10/F11, G, F, C, R, Tab and the existing controller shortcuts. Keep keyboard access to a reset path.
 
-Later ideas include remappable controls and controller navigation, library improvements, optional Drive save sync and eventually a from-scratch NES core. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.
+Later ideas include library improvements, optional Drive save sync and eventually a from-scratch NES core. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

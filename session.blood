@@ -8,6 +8,7 @@ pub struct Session {
  width:i32=160, height:i32=144,
  system:str="Game Boy", fault:bool=false
 }
+pub fn monochrome(s:Session)->bool {!colorMode(s.core)}
 pub fn boot(mut session:Session,rom:Vec<u8>)->bool {
  if !loadGame(mut session.core,rom) {return false}
  session.history=Timeline<Machine>{}

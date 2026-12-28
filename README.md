@@ -1,4 +1,4 @@
-# Blood Arcade 0.5.1 for Windows x64
+# Blood Arcade 0.5.2 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -33,6 +33,17 @@ Open **Display** or press **F2** while playing. The game keeps running while you
 
 Rendering rates depend on the PC and game. The overlay measures the app's presentation loop, not physical monitor refresh or unique game animation frames. Display settings persist, while new sessions start at normal speed in the window.
 
+## Graphics
+
+Click **Graphics** or press **F4** during play. Changes preview immediately, even while paused. Hold **C** to compare with the original frame. Press F4 again to return to playback. The app remembers your choices in orbit.ini.
+
+- **Game Boy** offers Mint LCD, Classic green, Monochrome, Pocket, Amber, Ice blue and Lavender. The same palette is available in library settings.
+- **Game Boy Color** offers Off, Soft and LCD colour correction. These are aesthetic approximations of a handheld screen, not calibration profiles.
+- **LCD grid** and **Ghosting** each have Off, Light, Medium and Strong settings. The grid needs at least 3x enlargement in both directions. Ghosting blends successive displayed frames and stops accumulating while paused.
+- **Reset graphics** clears the shared grid and ghosting settings and resets the active system's palette or colour correction.
+
+Effects default to off and apply only during presentation. Save slots, automatic resume previews and rewind checkpoints retain the unfiltered frame.
+
 ## Rewind and save slots
 
 Hold **R** or the left bumper (LB) to move backwards at about 4x speed. Release to continue from the displayed frame. Rewind is silent and works while paused. A meter shows how much history remains. Playing forward after rewinding replaces the discarded future, including changes to cartridge RAM. Loading a save, restarting, changing games or closing the app clears the timeline.
@@ -63,6 +74,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 
 - drive.blood handles the OAuth session and read-only browser. covers.blood draws the game art.
 - main.blood and session.blood handle the shell and machine adapter.
+- graphics.blood applies palette mapping, colour correction, temporal blending and LCD grid shading to a separate presentation buffer.
 - display.blood handles frame layout, player preferences and the performance meter. Each session supplies its source dimensions and native frame rate as rate divided by period.
 - timeline.blood owns a bounded generic rewind buffer. slots.blood defines the generic save container, preview model and slot controls. Future cores provide checkpoint capture, validation, restoration and a frame with its own dimensions.
 - gameboy.blood, color.blood and video.blood implement the interpreter and display.
