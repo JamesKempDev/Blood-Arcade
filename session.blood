@@ -27,6 +27,38 @@ pub fn controlsFor(_system:str)->Vec<Control> {
   Control{name:"Turbo B",mask:32,turbo:true,key:65,pad:PAD_LT}
  ]
 }
+// Everything the shell needs from a machine, so main.blood never looks inside
+// one. A second core gives its own answers here.
+pub fn screenOf(_system:str)->Viewport {Viewport{x:0,y:0,w:160,h:144}}
+pub fn systemOf(rom:Vec<u8>)->str {if rom.len()>323 && rom[323]>=128 {"Game Boy Color"} else {"Game Boy"}}
+pub fn supported(rom:Vec<u8>)->bool {
+ let cart=Cart{}
+ mount(mut cart,rom)
+}
+pub fn describe(data:Vec<u8>)->str {
+ if data.len()<328 {return "Unreadable cartridge"}
+ let t=data[327]
+ let kind=if t==0 {"ROM only"} else if t<=3 {"MBC1"} else if t<=6 {"MBC2"} else if t>=15 && t<=19 {"MBC3"} else if t>=25 && t<=30 {"MBC5"} else {"Other"}
+ "${data.len()/1024} KB    /    $kind    /    Local"
+}
+pub fn Session.picture(s:Session)->[u32] {s.core.pixels}
+pub fn Session.sound(s:Session)->view Vec<i16> {s.core.audio.pcm}
+pub fn hasBattery(s:Session)->bool {s.core.cart.battery}
+pub fn openBattery(mut s:Session,key:str,now:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {restore(mut s.core.cart,key,now)?}
+pub fn keepBattery(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {persist(mut s.core.cart)?}
+pub fn syncClock(mut s:Session,now:u64) {clockTick(mut s.core.cart,now)}
+pub fn storeQuick(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {quickSave(mut s.core)?}
+pub fn recallQuick(mut s:Session,now:u64)->bool needs {std.sys.Fs} {
+ if !quickLoad(mut s.core) {return false}
+ clearHistory(mut s)
+ s.fault=false
+ syncClock(mut s,now)
+ true
+}
+pub fn suspend(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {saveAs(mut s.core,"resume")?}
+pub fn resumeSuspended(mut s:Session,now:u64) needs {std.sys.Fs} {
+ if (std.sys.Fs.exists("${s.core.cart.name}.resume") ?? false) && loadAs(mut s.core,"resume") {syncClock(mut s,now)}
+}
 pub fn boot(mut session:Session,rom:Vec<u8>)->bool {
  if !loadGame(mut session.core,rom) {return false}
  session.history=Timeline<Machine>{}
@@ -200,5 +232,25 @@ test "fast forward advances every frame and respects disabled rewind" {
   assert s.frames==14 && s.history.count==2
   clearHistory(mut s)
   assert s.history.capacity==75 && s.history.count==0
+ }
+}
+test "quick saves and suspended sessions restore through the adapter" {
+ provide {std.sys.MemFs} {
+  let s=Session{}
+  assert boot(mut s,colorDemo()) && openBattery(mut s,"k",0)?
+  advance(mut s,0,0,3)
+  let at=s.core.ticks
+  storeQuick(mut s)?
+  suspend(mut s)?
+  advance(mut s,0,0,5)
+  s.fault=true
+  assert recallQuick(mut s,10)
+  assert s.core.ticks==at && s.history.count==0 && !s.fault
+  let next=Session{}
+  assert boot(mut next,colorDemo()) && openBattery(mut next,"k",0)?
+  resumeSuspended(mut next,10)
+  assert next.core.ticks==at && saveKey(next)=="k"
+  next.core.cart.name="other"
+  assert !recallQuick(mut next,10)
  }
 }

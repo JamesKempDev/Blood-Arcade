@@ -19,6 +19,7 @@ priv extern service Win {
  fn alive(h:u64)->i32 = "IsWindow"
  fn peek(@ptr mut msg:[u64],h:u64,a:u32,b:u32,r:u32)->i32 = "PeekMessageA"
  fn dispatch(@ptr msg:[u64])->i64 = "DispatchMessageA"
+ fn letters(@ptr msg:[u64])->i32 = "TranslateMessage"
  fn focus()->u64 = "GetForegroundWindow"
  fn key(n:i32)->i32 = "GetAsyncKeyState"
  fn pad(n:u32,@ptr mut data:[u32])->u32 = "XInputGetState"
@@ -82,8 +83,9 @@ priv struct App {
  names:Vec<str>, systems:Vec<str> = [], expanded:bool=false, fav:str="", recent:str="", tab:i32=0, page:i32=0, sel:i32=0, active:i32=-1,
  volume:i32=75, status:str="", saveError:bool=false, pal:i32=0, paused:bool=false, fast:bool=false, note:str="", suspended:str="",
  art:Vec<Poster> = [], hero:Vec<Poster> = [], records:Vec<Record> = [], keys:Vec<str> = [], meta:Vec<str> = [],
- cloud:Cloud=Cloud{}, query:str="", typing:bool=false, details:bool=false, width:i32=1200, height:i32=750, order:i32=0,
- preview:Vec<u32> = [], shot:str="", reset:bool=false, playedAt:u64=0, focus:i32=0, hover:i32= -1, anim:i32=0, stamp:u64=0
+ cloud:Cloud=Cloud{}, query:str="", typing:bool=false, details:bool=false, width:i32=1200, height:i32=750,
+ catalog:Catalog=Catalog{},titles:Vec<str> = [],folded:Vec<str> = [],view:i32=0,dialog:Dialog=Dialog{},typed:str="",lettered:bool=false,
+ shots:Vec<Shot> = [],loadedShot:bool=false, reset:bool=false, playedAt:u64=0, focus:i32=0, hover:i32= -1, anim:i32=0, stamp:u64=0
 }
 @derive(Copy)
 priv struct Pen {dc:u64,x:i32,y:i32,click:bool}
@@ -104,10 +106,6 @@ priv fn btn(p:Pen,x:i32,y:i32,w:i32,s:str,on:bool)->bool needs {Win} {
  hover && p.click
 }
 priv fn clip(s:str,n:u64)->str {if s.len()>n {"${s[0..s.floor_char_boundary(n-2)]}..."} else {s.clone()}}
-priv fn title(s:str)->str {
- let z=s.replace(" (SGB Enhanced)","").replace(" (World)","").replace(" (Rev A)","").replace(".zip","").replace(".ZIP","").replace(".gbc","").replace(".GBC","").replace(".gb","").replace(".GB","").replace("_"," ")
- clip(z,24)
-}
 priv fn lower(s:str)->str {
  let v=std.bytes.of_str(s)
  for i in 0..v.len() {if v[i]>=65 && v[i]<=90 {v[i]+=32}}
@@ -132,22 +130,6 @@ priv fn duration(a:App,i:i32)->str {
  let t=a.records[r].played/1000
  if t<60 {"$t sec"} else if t<3600 {"${t/60} min"} else {"${t/3600}h ${t/60%60}m"}
 }
-priv fn visible(a:App)->Vec<i32> {
- let v=Vec.new<i32>()
- let q=lower(a.query)
- for j in 0..a.names.len() {
-  let i=j.to_i32()
-  if a.tab==1 && !star(a,i) {continue}
-  if a.tab==2 && touched(a,i)==0 && a.names[j]!=a.recent {continue}
-  if a.tab==3 && a.systems[j]!="Game Boy" {continue}
-  if a.tab==4 && a.systems[j]!="Game Boy Color" {continue}
-  if q.is_empty() || lower(a.names[j]).contains(q) {v.push(i)}
- }
- if a.tab==2 || a.order==1 {
-  v.sort_by { x,y => if touched(a,x)>touched(a,y) {.Less} else if touched(a,x)<touched(a,y) {.Greater} else {.Equal} }
- } else {v.sort_by { x,y =>if a.names[x.to_u64()]<a.names[y.to_u64()] {.Less} else if x==y {.Equal} else {.Greater} }}
- v
-}
 priv fn artIndex(a:App,i:i32)->u64 {
  let j=i.to_u64()
  if j<3 {return j}
@@ -159,7 +141,8 @@ priv fn artIndex(a:App,i:i32)->u64 {
 priv fn drawPoster(d:u64,x:i32,y:i32,w:i32,h:i32,pic:Poster,wide:bool) needs {Win} {
  let _=Win.stretch(d,x,y,w,h,if wide {0} else {227},0,if wide {480} else {240},144,pic.pixels,pic.info,0,0xcc0020)
 }
-priv fn toast(mut a:App,s:str) needs {Win} {a.note=s.clone();a.stamp=Win.tick()}
+// The main loop stamps a new note when it first draws it.
+priv fn toast(mut a:App,s:str) {a.note=s.clone();a.stamp=0}
 priv fn setTab(mut a:App,t:i32) {
  a.tab=t
  a.details=false
@@ -294,7 +277,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
   box(d,24+dx,25+lift,7,26-lift,5,if j==1 {0xff7883} else {0xff3859})
  }
  label(d,62,24,20,0xffffff,"Blood Arcade")
- if (edge&8192)!=0 && a.tab!=5 && !a.details {setTab(mut a,0)}
+ if (edge&8192)!=0 && a.tab!=5 && !a.details {setTab(mut a,0);a.view=0}
  let tabs:Vec<str> = ["Library","Favorites","Recently played","Game Boy","Game Boy Color","Google Drive","Settings"]
  let icons:Vec<u16> = [0xe80a,0xeb51,0xe823,0xe8ea,0xe8ea,0xe753,0xe713]
  let ys:Vec<i32> = [110,156,202,303,349,450,h-77]
@@ -302,8 +285,8 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  label(d,26,273,12,0x9092a6,"SYSTEMS")
  label(d,26,420,12,0x9092a6,"SOURCES")
  if !a.typing && !a.details {
-  if key==9 || (edge&256)!=0 {setTab(mut a,(a.tab+1)%7)}
-  if (edge&512)!=0 {setTab(mut a,(a.tab+6)%7)}
+  if key==9 || (edge&PAD_RB)!=0 {setTab(mut a,(a.tab+1)%7)}
+  if (edge&PAD_LB)!=0 {setTab(mut a,(a.tab+6)%7)}
  }
  for j in 0..7 {
   let y=ys[j]
@@ -326,20 +309,20 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  }
  box(d,23,h-96,159,1,0,0x30303e)
  if a.tab==5 {return drivePage(mut a,p,key,edge)}
- label(d,x,22,29,0xf8f8fe,if a.details {"Game details"} else {tabs[a.tab.to_u64()].clone()})
+ label(d,x,22,29,0xf8f8fe,if a.details {"Game details"} else if a.tab==0 && a.view!=0 {clip(viewName(a),20)} else {tabs[a.tab.to_u64()].clone()})
  if a.tab==6 {
-  let names:Vec<str> = ["Monochrome palette","Controls","Audio volume","Games folder","Library refresh","Google Drive"]
-  let sub:Vec<str> = ["Game Boy Color uses native palettes.","Remap keys, controller buttons and turbo for each system.","Press M during play to cycle volume.","Add .gb, .gbc and .zip files here.","Scan the Games folder for new cartridges.","Browse your own library with read-only access."]
-  let actions:Vec<str> = [theme(a.pal),"Customize   F6","${a.volume}%","Open folder","Refresh","Manage"]
-  if key==40 || (edge&2)!=0 {a.focus=(a.focus+1)%6}
-  if key==38 || (edge&1)!=0 {a.focus=(a.focus+5)%6}
-  for j in 0..6 {
-   let y=100+j.to_i32()*89
+  let names:Vec<str> = ["Monochrome palette","Controls","Audio volume","Games folder","Library refresh","Google Drive","Built-in demos"]
+  let sub:Vec<str> = ["Game Boy Color uses native palettes.","Remap keys, controller buttons and turbo for each system.","Press M during play to cycle volume.","Add .gb, .gbc and .zip files here.","Scan the Games folder for new cartridges.","Browse your own library with read-only access.","Show or hide the three original demo games."]
+  let actions:Vec<str> = [theme(a.pal),"Customize   F6","${a.volume}%","Open folder","Refresh","Manage",if demosHidden(a) {"Hidden"} else {"Shown"}]
+  if key==40 || (edge&2)!=0 {a.focus=(a.focus+1)%7}
+  if key==38 || (edge&1)!=0 {a.focus=(a.focus+6)%7}
+  for j in 0..7 {
+   let y=88+j.to_i32()*76
    let on=a.focus==j.to_i32()
-   box(d,x,y,w,78,18,0x1b1c27)
-   label(d,x+20,y+11,18,0xfafafe,names[j])
-   label(d,x+20,y+41,15,0xadaec3,sub[j])
-   if btn(p,x+w-185,y+20,165,actions[j],on) || (on && (key==13 || (edge&4096)!=0)) {
+   box(d,x,y,w,68,18,0x1b1c27)
+   label(d,x+20,y+8,18,0xfafafe,names[j])
+   label(d,x+20,y+37,15,0xadaec3,sub[j])
+   if btn(p,x+w-185,y+15,165,actions[j],on) || (on && (key==13 || (edge&4096)!=0)) {
     a.focus=j.to_i32()
     if j==0 {a.pal=(a.pal+1)%7}
     if j==1 {openRemap(mut a,a.systems[a.sel.to_u64()]);return -1}
@@ -347,9 +330,10 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
     if j==3 {return -2}
     if j==4 {return -3}
     if j==5 {setTab(mut a,5)}
+    if j==6 {toggleDemos(mut a)}
    }
   }
-  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.5.4      Windows x64")
+  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.5.5      Windows x64")
   return -1
  }
  if a.details {
@@ -358,6 +342,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
   let search=hit(p,x+w-449,20,256,40)
   if p.click {a.typing=search}
   if key==191 || (key==70 && down(17)) {a.typing=true}
+  if key==27 && !a.typing && a.query.is_empty() {a.view=0}
   if key==27 || (edge&8192)!=0 {a.typing=false;a.query=""}
   if a.typing {
    if key==8 && a.query.len()>0 {a.query=a.query[0..a.query.len()-1].clone()}
@@ -384,9 +369,12 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  }
  let list=visible(a)
  let n=list.len().to_i32()
+ if a.tab==0 && !a.details {
+  if (btn(p,x+w-420,350,188,clip("Show   ${viewName(a)}",20),a.view!=0) || (edge&PAD_BACK)!=0) {openDialog(mut a,3);return -1}
+ }
  if n==0 {
   label(d,x,139,24,0xf8f8ff,"No matching games")
-  label(d,x,187,16,0xaaadc0,"Try a different search, choose Library or add games.")
+  label(d,x,187,16,0xaaadc0,if a.view!=0 {"This list is empty. Use Show to pick another, or open a game and choose Collections."} else {"Try a different search, choose Library or add games."})
   return -1
  }
  let cols=if w<810 {3} else if w<952 {4} else if w<1300 {5} else {6}
@@ -413,13 +401,14 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  let played=r<a.records.len()
  let kind=artIndex(a,i)
  let active=name==a.suspended
+ let shownTitle=clip(a.titles[idx],24)
  let resume=active || (played && (std.sys.Fs.exists("${a.keys[idx]}.resume") ?? false))
  let picture=a.hero[kind]
  drawPoster(d,x,86,w,239,picture,true)
  let eyebrow=if resume {"CONTINUE PLAYING"} else if a.recent==name {"LAST PLAYED"} else {"SPOTLIGHT"}
  box(d,x+28,118,7,7,7,0xff4d6a)
  label(d,x+44,112,13,0xff8296,eyebrow)
- label(d,x+26,139,if title(name).len()>17 {29} else {42},0xffffff,title(name))
+ label(d,x+26,139,if shownTitle.len()>17 {29} else {42},0xffffff,shownTitle)
  icon(d,x+28,206,16,0xd1d2e5,0xe8ea)
  label(d,x+53,202,16,0xe3e3ef,system)
  icon(d,x+207,206,15,0xc1c1d1,0xe823)
@@ -436,22 +425,22 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  if a.details {
   label(d,x,355,22,0xffffff,"Cartridge")
   label(d,x,402,17,0xe0e0ef,clip(name,42))
+  let hidden=isHidden(a.catalog,a.keys[idx])
+  let inside=groupsWith(a.catalog,a.keys[idx])
+  if btn(p,x,570,105,"Rename",false) || key==113 || (edge&PAD_START)!=0 {openDialog(mut a,1);return -1}
+  if btn(p,x+117,570,159,if inside==0 {"Collections"} else {"Collections   $inside"},false) || key==67 || (edge&PAD_BACK)!=0 {openDialog(mut a,4);return -1}
+  if btn(p,x+288,570,100,if hidden {"Unhide"} else {"Hide"},hidden) || key==72 || (edge&PAD_L3)!=0 {toggleHidden(mut a)}
   label(d,x,441,16,0xadafc0,a.meta[idx])
   label(d,x,484,16,0xbabaca,"Total play time     ${duration(a,i)}")
   label(d,x,528,16,0xbabaca,if active {"Session suspended in memory"} else if resume {"Resume point available"} else {"No suspended session"})
   label(d,x+w-280,355,20,0xffffff,"Last frame")
-  let path="${a.keys[idx]}.preview"
-  if a.shot!=path {
-   a.shot=path.clone()
-   a.preview=std.json.decode<Vec<u32>>(std.sys.Fs.read_text(path) ?? "") ?? []
-  }
-  if a.preview.len()==23040 && (a.preview[0]!=0 || a.preview[11520]!=0) {
-   let info:Vec<u32> = [40,160,4294967152,2097153,0,0,0,0,0,0]
-   let _=Win.stretch(d,x+w-280,397,260,234,0,0,160,144,a.preview,info,0,0xcc0020)
+  let shot=shotIndex(mut a,i,true)
+  if shot<a.shots.len() && a.shots[shot].pixels.len()>0 {
+   drawShot(d,x+w-280,397,260,234,a.shots[shot],screenOf(system))
   } else {label(d,x+w-280,409,15,0xb4b5ca,"Play a game to capture a frame.")}
  } else {
   label(d,x,354,22,0xffffff,"Games   $n")
-  if a.tab!=2 && (btn(p,x+w-220,350,126,if a.order==0 {"Name   A-Z"} else {"Last played"},false) || (edge&PAD_L3)!=0) {a.order=1-a.order}
+  if a.tab!=2 && (btn(p,x+w-220,350,126,orderName(a.catalog.order),false) || (edge&PAD_L3)!=0) {a.catalog.order=(a.catalog.order+1)%4;selectFirst(mut a);storeCatalog(mut a)}
   icon(d,x+w-70,362,16,if count>1 {0xffffff} else {0x555666},0xe76b)
   icon(d,x+w-25,362,16,if count>1 {0xffffff} else {0x555666},0xe76c)
   let width=(w+15)/cols-15
@@ -469,8 +458,10 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
    let top=if a.hover==g {y-a.anim} else {y}
    box(d,left-2,top-2,width+4,high+4,14,if g==i {0xff4865} else if over {0x9092af} else {0x242531})
    box(d,left,top,width,high,12,0x191a24)
-   drawPoster(d,left,top,width,high-68,a.art[artIndex(a,g)],false)
-   label(d,left+12,top+high-59,17,0xffffff,clip(title(a.names[z]),(width/10).to_u64()))
+   let shot=shotIndex(mut a,g,true)
+   if shot<a.shots.len() && a.shots[shot].pixels.len()>0 {drawShot(d,left,top,width,high-68,a.shots[shot],screenOf(a.systems[z]))}
+   else {drawPoster(d,left,top,width,high-68,a.art[artIndex(a,g)],false)}
+   label(d,left+12,top+high-59,17,0xffffff,clip(a.titles[z],(width/10).to_u64()))
    label(d,left+12,top+high-31,14,0xa9aabe,a.systems[z])
    box(d,left+width-38,top+8,29,29,29,0x171823)
    icon(d,left+width-31,top+15,15,if star(a,g) {0xff536c} else {0xffffff},if star(a,g) {0xeb52} else {0xeb51})
@@ -482,8 +473,8 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
   if hover!=a.hover {a.hover=hover;a.anim=0} else if a.anim<4 {a.anim+=1}
  }
  label(d,x,h-48,14,0x979aaf,if a.padded {
-  if a.details {"A   Play       X   Restart       Y   Favorite       B   Back"} else {"A   Play     X   Details     Y   Favorite     LB / RB   Section     LT / RT   Page     Start   Search"}
- } else {"Enter   Play       F   Favorite       Tab   Switch section       /   Search       F6   Controls"})
+  if a.details {"A   Play     X   Restart     Y   Favorite     Start   Rename     Back   Collections     L3   Hide     B   Back"} else {"A   Play     X   Details     Y   Favorite     LB / RB   Section     LT / RT   Page     Start   Search     Back   Show"}
+ } else if a.details {"Enter   Play       F   Favorite       F2   Rename       C   Collections       H   Hide       Esc   Back"} else {"Enter   Play       F   Favorite       Tab   Switch section       /   Search       F6   Controls"})
  label(d,x+w-90,h-48,14,0xa9aabd,"Page ${a.page+1} / $count")
  -1
 }
@@ -492,6 +483,12 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
 priv fn browseUi(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.sys.Env} {
  if a.remap.open {
   remapView(mut a,p,key,edge,Win.tick())
+  return -1
+ }
+ a.loadedShot=false
+ if a.dialog.kind!=0 {
+  let _=ui(mut a,Pen{dc:p.dc,x:-1,y:-1,click:false},0,0)
+  dialogStep(mut a,p,key,edge)
   return -1
  }
  let k=key
@@ -507,7 +504,7 @@ priv fn browseUi(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.F
   e=0
   q.click=false
  } else {
-  if (edge&PAD_START)!=0 {openTypist(mut a);e=0}
+  if (edge&PAD_START)!=0 && !a.details {openTypist(mut a);e=0}
   if k==0 && (edge&PAD_LT)!=0 {k=33}
   if k==0 && (edge&PAD_RT)!=0 {k=34}
  }
@@ -515,38 +512,34 @@ priv fn browseUi(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.F
  if a.typist.open {typistView(a,p)}
  chosen
 }
-priv fn describe(data:Vec<u8>)->str {
- if data.len()<328 {return "Unreadable cartridge"}
- let t=data[327]
- let kind=if t==0 {"ROM only"} else if t<=3 {"MBC1"} else if t<=6 {"MBC2"} else if t>=15 && t<=19 {"MBC3"} else if t>=25 && t<=30 {"MBC5"} else {"Other"}
- "${data.len()/1024} KB    /    $kind    /    Local"
-}
-priv fn attach(mut a:App,name:str,id:str,data:Vec<u8>)->i32 {
+priv fn attach(mut a:App,name:str,id:str,data:Vec<u8>,now:u64)->i32 needs {std.sys.Fs} {
  let hash=slot(data)
  for j in 0..a.keys.len() {if a.keys[j]==hash {return j.to_i32()}}
- let system=if data[323]>=128 {"Game Boy Color"} else {"Game Boy"}
+ let system=systemOf(data)
  a.names.push(name.clone())
  a.keys.push(hash.clone())
  a.systems.push(system.clone())
  a.meta.push("Google Drive   /   On demand")
  a.records.push(Record{key:hash,name:name.clone(),cloud:id.clone(),system:system})
+ catalogGames(mut a,now)
  a.names.len().to_i32()-1
 }
-priv fn remember(mut a:App,mut m:Machine) needs {std.sys.Fs} fails {std.sys.IoError} {
- if m.cart.name.is_empty() {return}
+priv fn remember(mut a:App,mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {
+ let key=saveKey(s)
+ if key.is_empty() {return}
  std.sys.Fs.write("history.local.json",std.bytes.of_str(std.json.encode(a.records)))?
- if m.bad {return}
- if !a.suspended.is_empty() {saveAs(mut m,"resume")?}
- else if std.sys.Fs.exists("${m.cart.name}.resume")? {std.sys.Fs.remove("${m.cart.name}.resume")?}
- std.sys.Fs.write("${m.cart.name}.preview",std.bytes.of_str(std.json.encode(m.pixels)))?
- a.shot=""
+ if s.fault {return}
+ if !a.suspended.is_empty() {suspend(mut s)?}
+ else if std.sys.Fs.exists("$key.resume")? {std.sys.Fs.remove("$key.resume")?}
+ std.sys.Fs.write("$key.preview",std.bytes.of_str(std.json.encode(s.picture().to_vec())))?
+ dropShot(mut a,key)
 }
 pub fn valid(s:str)->bool {s.ends_with(".gbc") || s.ends_with(".GBC") || s.ends_with(".gb") || s.ends_with(".GB") || s.ends_with(".zip") || s.ends_with(".ZIP")}
 priv fn cartridge(name:str)->Vec<u8> needs {std.sys.Fs} {
  let data=std.sys.Fs.read("Games/$name") ?? []
  if name.ends_with(".zip") || name.ends_with(".ZIP") {unpack(data)} else {move data}
 }
-priv fn scan(mut a:App) needs {std.sys.Fs} fails {std.sys.IoError} {
+priv fn scan(mut a:App,now:u64) needs {std.sys.Fs} fails {std.sys.IoError} {
  let names:Vec<str>=["Lunar Drift.gb","Jade Valley.gbc","Solar Tide.gb"]
  let systems:Vec<str> = ["Game Boy","Game Boy Color","Game Boy"]
  let keys:Vec<str> = [slot(demo(0)),slot(colorDemo()),slot(demo(2))]
@@ -556,7 +549,7 @@ priv fn scan(mut a:App) needs {std.sys.Fs} fails {std.sys.IoError} {
    let data=cartridge(entry.name)
    keys.push(slot(data))
    meta.push(describe(data))
-   systems.push(if data.len()>323 && data[323]>=128 {"Game Boy Color"} else {"Game Boy"})
+   systems.push(systemOf(data))
    names.push(entry.name.clone())
   }
  }
@@ -573,6 +566,7 @@ priv fn scan(mut a:App) needs {std.sys.Fs} fails {std.sys.IoError} {
  a.meta=move meta
  a.systems=move systems
  a.names=move names
+ catalogGames(mut a,now)
  a.sel=0
  for j in 0..a.names.len() {if a.names[j]==a.recent {a.sel=j.to_i32()}}
 }
@@ -718,7 +712,8 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
   if cfg.len()>4 {for i in 0..5 {if cfg[4]=="${i*25}" {a.volume=i.to_i32()*25}}}
   if cfg.len()>3 {a.recent=cfg[3].clone()}
  }
- scan(mut a)?
+ a.catalog=readCatalog()
+ scan(mut a,seconds())?
  let _=Win.aware()
  // Win64 WNDCLASSEXA with CS_OWNDC. DefWindowProc handles non-client
  // hit testing, dragging and system commands. The message pump owns input.
@@ -729,7 +724,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.5.4  |  Game Library",0x10cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.5.5  |  Game Library",0x10cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -761,6 +756,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
  while Win.alive(h)!=0 {
   let click=false
   let key:u64=0
+  a.typed=""
   while Win.peek(mut msg,0,0,0,1)!=0 {
    let code=msg[1]&0xffffffff
    if code==15 || code==5 || code==126 {painted=""}
@@ -786,13 +782,18 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
      else {a.note="Could not import. Use Add games for local .gb, .gbc or .zip files."}
     }
     Win.finish(msg[2])
-    scan(mut a)?
+    scan(mut a,seconds())?
+   }
+   if code==256 && a.dialog.kind!=0 {let _=Win.letters(msg)}
+   if code==258 && a.dialog.kind!=0 && msg[2]>=32 && msg[2]<127 {
+    let one:Vec<u8> = [msg[2].to_u8()]
+    a.typed.push(std.text.from_utf8(one) ?? "")
    }
    let _=Win.dispatch(msg)
   }
   if Win.alive(h)==0 {break}
   if a.active<0 {a.full=false; a.expanded=false; a.settings=false; a.graphics=false; surface.valid=false}
-  if key==117 && !a.shelf.open && !a.remap.open && !a.typing && !a.cloud.typing {
+  if key==117 && !a.shelf.open && !a.remap.open && !a.typing && !a.cloud.typing && a.dialog.kind==0 {
    openRemap(mut a,if a.active>=0 {machine.system} else {a.systems[a.sel.to_u64()]})
    key=0
   }
@@ -867,7 +868,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
    if chosen== -2 {
     Win.openPath(h,c"open",std.bytes.of_str("Games\0"),0,0,1)
     a.note="Copy .gb, .gbc or .zip files into Games, then click Refresh."
-   } else if chosen== -3 {scan(mut a)?; a.note="Library refreshed."}
+   } else if chosen== -3 {scan(mut a,seconds())?; a.note="Library refreshed."}
    else if chosen>=0 || chosen<= -4 {
     let rom=Vec.new<u8>()
     if chosen<= -4 {
@@ -876,13 +877,12 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
      let id=a.cloud.ids[n].clone()
      let bytes=downloadGame(mut a.cloud,id)
      rom=if lower(filename).ends_with(".zip") {unpack(bytes)} else {move bytes}
-     let cart=Cart{}
-     if !mount(mut cart,rom) {toast(mut a,"Download failed or unsupported cartridge.");continue}
-     chosen=attach(mut a,filename,id,rom)
+     if !supported(rom) {toast(mut a,"Download failed or unsupported cartridge.");continue}
+     chosen=attach(mut a,filename,id,rom,seconds())
     }
     let name=a.names[chosen.to_u64()]
     let row=record(a,chosen)
-    let resume= !a.reset && a.suspended==name && machine.core.cart.name==a.keys[chosen.to_u64()]
+    let resume= !a.reset && a.suspended==name && saveKey(machine)==a.keys[chosen.to_u64()]
     if rom.is_empty() && !resume {
      if row<a.records.len() && !a.records[row].cloud.is_empty() && a.meta[chosen.to_u64()].starts_with("Google") {
       reconnect(mut a.cloud)
@@ -892,24 +892,22 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
      } else {rom=if chosen==1 {colorDemo()} else if chosen<3 {demo(chosen)} else {cartridge(name)}}
     }
     let next=Session{}
-    if !resume && !(try persist(mut machine.core.cart)).is_ok() {
+    if !resume && !(try keepBattery(mut machine)).is_ok() {
      a.note="Cannot write battery save. Check the Saves folder."
     } else if resume || boot(mut next,rom) {
      if !resume {
-      if !(restore(mut next.core.cart,slot(rom),seconds()) ?? false) {
+      if !(openBattery(mut next,slot(rom),seconds()) ?? false) {
        a.note="Save file unreadable or wrong size. Check the Saves folder."
        continue
       }
-      if !a.reset && (std.sys.Fs.exists("${next.core.cart.name}.resume") ?? false) {
-       if loadAs(mut next.core,"resume") {clockTick(mut next.core.cart,seconds())}
-      }
+      if !a.reset {resumeSuspended(mut next,seconds())}
       machine=move next
       a.status=""
       a.saveError=false
      }
      a.reset=false
      if row>=a.records.len() {
-      a.records.push(Record{key:machine.core.cart.name.clone(),name:name.clone(),system:machine.system.clone()})
+      a.records.push(Record{key:saveKey(machine),name:name.clone(),system:machine.system.clone()})
      }
      a.records[row].touched=seconds()
      a.playedAt=Win.tick()
@@ -932,7 +930,7 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
    if row<a.records.len() && focus && !modal && !a.paused && nowPlay-a.playedAt<1000 {a.records[row].played+=nowPlay-a.playedAt}
    a.playedAt=nowPlay
    if !focus {a.paused=true}
-   if Win.tick()-rtcAt>=500 {clockTick(mut machine.core.cart,seconds());rtcAt=Win.tick()}
+   if Win.tick()-rtcAt>=500 {syncClock(mut machine,seconds());rtcAt=Win.tick()}
    if modal {
     painted=""
     if a.remap.open {remapView(mut a,p,key,edge,Win.tick())} else {shelfView(mut a,mut machine,p,key,edge)}
@@ -951,16 +949,13 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
     } else {
      if key==77 {a.volume=(a.volume+25)%125}
      if key==116 || (!a.settings && p.click && hit(p,758,265,135,38)) {
-      a.status=if (try quickSave(mut machine.core)).is_ok() {"State saved"} else {"Save failed"}
+      a.status=if (try storeQuick(mut machine)).is_ok() {"State saved"} else {"Save failed"}
      }
      if key==120 || (!a.settings && p.click && hit(p,904,265,136,38)) {
-      if quickLoad(mut machine.core) {
+      if recallQuick(mut machine,seconds()) {
        surface.valid=false
-       clearHistory(mut machine)
        a.status="State restored"
-       machine.fault=false
        a.paused=false
-       clockTick(mut machine.core.cart,seconds())
       } else {a.status="No valid state"}
      }
      if !a.settings && hit(p,759,307,281,38) && p.click {a.volume=(a.volume+25)%125}
@@ -972,14 +967,14 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
     if large || click || key==32 || (edge&PAD_R3)!=0 {painted=""} else {painted=move panel}
     player(mut a,mut machine,p,key,buttons,edge)
     if a.active>=0 && !a.rewinding && !a.paused && !a.fast && !machine.fault {
-     sendAudio(mut sound,machine.core.audio.pcm,a.volume)
+     sendAudio(mut sound,machine.sound(),a.volume)
     }
     if a.active<0 || (!a.rewinding && Win.tick()-savedAt>1500) {
-     a.saveError= !(try persist(mut machine.core.cart)).is_ok()
+     a.saveError= !(try keepBattery(mut machine)).is_ok()
      if a.saveError {a.note="Battery save failed. Check the Saves folder."}
      savedAt=Win.tick()
     }
-    if a.active<0 && !(try remember(mut a,mut machine.core)).is_ok() {toast(mut a,"Could not save session. Check disk space.")}
+    if a.active<0 && !(try remember(mut a,mut machine)).is_ok() {toast(mut a,"Could not save session. Check disk space.")}
     if sound.failed {a.status="Audio device unavailable"}
    }
   }
@@ -1031,10 +1026,11 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
    if a.rewinding {fx.ghost=0;surface.valid=false}
    let pal=if mono {a.pal} else {-1}
    if compare {surface.valid=false}
-   if !compare && filterFrame(mut surface,machine.core.pixels,machine.width,machine.height,r,fx,pal,machine.frames) {
+   if !compare && filterFrame(mut surface,machine.picture(),machine.width,machine.height,r,fx,pal,machine.frames) {
     let _=Win.stretch(out,r.x,r.y,r.w,r.h,0,0,surface.width,surface.height,surface.pixels,surface.info,0,0xcc0020)
    } else {
-    let _=Win.stretch(out,r.x,r.y,r.w,r.h,0,0,machine.width,machine.height,machine.core.pixels,machine.core.info,0,0xcc0020)
+    let info:Vec<u32> = [40,machine.width.to_u32(),4294967295-machine.height.to_u32()+1,2097153,0,0,0,0,0,0]
+    let _=Win.stretch(out,r.x,r.y,r.w,r.h,0,0,machine.width,machine.height,machine.picture(),info,0,0xcc0020)
    }
    sampleRate(mut meter,counter(),hz,machine.frames-previousFrames,machine.rate,machine.period)
    if a.display.overlay {showMeter(out,r,meter,a.paused,a.rewinding)}
@@ -1063,8 +1059,8 @@ priv fn run() needs {Win,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError
   } else if now-deadline>interval*2 {deadline=now}
  }
  cancelLogin(mut a.cloud)
- if a.active>=0 {remember(mut a,mut machine.core)?}
- persist(mut machine.core.cart)?
+ if a.active>=0 {remember(mut a,mut machine)?}
+ keepBattery(mut machine)?
 }
 pub fn main() fails {std.sys.IoError} {provide {Win,Wave,Net,std.sys.Host} {run()?}}
 
@@ -1110,7 +1106,7 @@ priv fn shelfView(mut a:App,mut s:Session,p:Pen,k:u64,e:u32) needs {Win,Wave,std
  if k==38 || k==40 || (e&3)!=0 {selectCard(mut a.shelf,(old+3)%6)}
  box(d,0,0,1100,700,0,0x101119)
  label(d,55,29,32,0xffffff,"Save slots")
- label(d,244,41,16,0xb4b4cb,title(a.recent))
+ label(d,244,41,16,0xb4b4cb,clip(a.titles[a.active.to_u64()],24))
  if btn(p,896,29,148,"Back     Esc / B",false) {a.shelf.open=false; return}
  for j in 0..6 {
   let x=56+(j%3).to_i32()*336
@@ -1150,7 +1146,7 @@ priv fn shelfView(mut a:App,mut s:Session,p:Pen,k:u64,e:u32) needs {Win,Wave,std
  } else if load || k==13 || (e&4096)!=0 {
   a.shelf.confirm=false
   if canLoad && loadSlot(mut s,idx) {
-   clockTick(mut s.core.cart,now)
+   syncClock(mut s,now)
    a.shelf.open=false
    a.status="Loaded slot 0${idx+1}"
    a.paused=false
@@ -1170,7 +1166,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32) needs {Win} {
  let mark=focusMark(a)
  if mark.y<79 {box(d,mark.x-3,mark.y-3,mark.w+6,mark.h+6,17,0xffffff)}
  if btn(p,33,24,125,"<   Library",false) || k==27 || (a.paused && !a.settings && (e&PAD_B)!=0) {a.active= -1; return}
- label(d,193,28,21,0xffffff,title(a.recent))
+ label(d,193,28,21,0xffffff,clip(a.titles[a.active.to_u64()],24))
  label(d,557,33,14,0xada5c8,m.system)
  if btn(p,733,24,155,if a.settings && !a.graphics {"Playback   F2"} else {"Display    F2"},a.settings && !a.graphics) {a.settings= !a.settings || a.graphics; a.graphics=false}
  if btn(p,899,24,168,"Fullscreen   F11",false) {a.full=true}
@@ -1202,7 +1198,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32) needs {Win} {
    a.active= -1
    return
   }
-  label(d,759,583,14,0xccc5de,if a.saveError {"Battery save failed"} else if !a.status.is_empty() {a.status.clone()} else if a.active<3 {"Catch stars with Left and Right."} else if m.core.cart.battery {"Battery save   /   Automatic"} else {"One quick save per cartridge"})
+  label(d,759,583,14,0xccc5de,if a.saveError {"Battery save failed"} else if !a.status.is_empty() {a.status.clone()} else if a.active<3 {"Catch stars with Left and Right."} else if hasBattery(m) {"Battery save   /   Automatic"} else {"One quick save per cartridge"})
  }
  if !a.paused && !a.rewinding && !m.fault {
   let mine=profileFor(a.profiles,m.system)

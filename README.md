@@ -1,14 +1,23 @@
-# Blood Arcade 0.5.4 for Windows x64
+# Blood Arcade 0.5.5 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
 ## Play
 
-Drop a .gb, .gbc or .zip onto the library or click Add games, copy the file to Games and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative. Enter starts the selected game. ZIP files must contain exactly one .gb or .gbc entry, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32 and read in memory. File imports skip identical filenames. Use simple ASCII filenames.
+Drop a .gb, .gbc or .zip onto the library or click Add games, copy the file to Games and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. ZIP files must contain exactly one .gb or .gbc entry, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32 and read in memory. File imports skip identical filenames. Use simple ASCII filenames.
 
 Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo.
 
 By default, use arrow keys, X and Z for A and B, S and A for turbo A and B, Enter for Start and Shift for Select. Space pauses Blood Arcade and Esc suspends in memory. See Controls to change the game buttons or use an XInput controller. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. The built-in test cartridges have no soundtrack.
+
+## Organise the library
+
+- **Sort:** click the sort button to cycle Name, Last played, Most played and Newest. The app remembers it. Newest uses the date a game first appeared in the library. Games already there the first time 0.5.5 runs use their file dates.
+- **Rename:** open a game's Details and choose Rename or press F2. Only the library changes, and the file keeps its name. Clear the text to go back. Search finds both names.
+- **Hide:** choose Hide or press H in Details. Hidden games leave every section. Choose Show, then Hidden games, to find one and unhide it. Settings can hide or show the three demos together.
+- **Collections:** choose Collections or press C in Details to put a game in your own groups. Use Show in the Library section to browse a collection, create one, rename it with F2 or delete it with Delete. Deleting a collection keeps its games.
+
+These choices follow the cartridge contents, like saves, and live in library.local.json beside the executable. If that file is ever unreadable, it is kept as library-damaged.local.json and the library starts fresh.
 
 ## Controls
 
@@ -28,9 +37,9 @@ The keys on this screen are fixed, and Esc, F6 and the other player shortcuts ca
 | X / Y | Details / favorite | Unassigned / save slots |
 | LB / RB | Change section | Hold to rewind / fast-forward |
 | LT / RT | Previous / next page | Turbo B / turbo A |
-| Start | On-screen letters for search | Start |
-| Back | Link folder or open Drive in a system section, more results in Drive | Select |
-| Left stick click | Change sort order | Unassigned |
+| Start | On-screen letters for search. Rename in Details. | Start |
+| Back | Show list in Library, Collections in Details, link folder or open Drive in a system section, more results in Drive | Select |
+| Left stick click | Change sort order. Hide in Details. | Unassigned |
 | Right stick click | Refresh | Pause. B then returns to the library. |
 
 LB, RB, Y and right stick click are reserved during a game. The rest can be mapped. Setting up or disconnecting Google Drive still needs a mouse or keyboard.
@@ -100,7 +109,8 @@ Game Boy and Game Boy Color modes are selected by cartridge header, including du
 Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, blood test --release, blood lint and blood build --release -o "Blood Arcade.exe". The tests use generated data and do not require commercial ROMs.
 
 - drive.blood handles the OAuth session and read-only browser. covers.blood draws the game art.
-- main.blood and session.blood handle the shell and machine adapter.
+- main.blood and session.blood handle the shell and machine adapter. main.blood reaches a machine only through session.blood.
+- catalog.blood stores names, hidden games, collections and sort order. library.blood filters and sorts games and draws the library dialogs.
 - controls.blood holds the input model: button lists, profiles, shortcuts, stick and trigger handling and turbo. remap.blood draws the Controls screen and on-screen letters. A session names its own buttons in controlsFor.
 - menu.blood lists the player's controls for controller focus.
 - graphics.blood applies palette mapping, colour correction, temporal blending and LCD grid shading to a separate presentation buffer.

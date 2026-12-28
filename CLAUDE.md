@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player. The current release is **0.5.4**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player. The current release is **0.5.5**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls and 0.5.4 controller menu work. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu and 0.5.5 library work. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.5.4 work has 54 tests. 53 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.5.5 work has 65 tests. 64 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -37,6 +37,8 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | controls.blood | Input model: button lists, bindings, reserved shortcuts, profile storage, stick and trigger folding, menu repeat, turbo |
 | remap.blood | Controls screen, on-screen letters, polling of mapped keys, migration of the old swap line |
 | menu.blood | Controller focus for the paused player: item rectangles and movement |
+| catalog.blood | Names, hidden games, collections, sort order, storage, card cropping |
+| library.blood | Library filtering and sorting, naming and collection dialogs, cached last frames |
 | graphics.blood | Shared presentation surface, LCD grid, palette mapping, colour correction, temporal blending and tests |
 | timeline.blood, slots.blood, save.blood | Generic rewind ring, numbered slot model, ROM identity, quick saves and snapshot validation |
 | gameboy.blood, clock.blood | CPU, memory bus, interrupts, divider, timer and sprite DMA |
@@ -46,7 +48,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | drive.blood, covers.blood | OAuth, read-only browsing and folder links, library artwork |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
-The shared features work with Game Boy and Game Boy Color today. Session still owns a concrete Machine. Adding a different CPU will require extending that adapter and isolating remaining direct core accesses in main.blood.
+The shared features work with Game Boy and Game Boy Color today. Session still owns a concrete Machine. main.blood no longer reads it directly. A different CPU needs a second core inside Session and answers from the adapter functions in session.blood. The library sections, Drive shortcuts and demo games still name the two handhelds.
 
 ## Important implementation details
 
@@ -82,6 +84,16 @@ The shared features work with Game Boy and Game Boy Color today. Session still o
 - a.steer is true only while the controller drives the panel. a.padded records which input was used last. The keyboard and a mouse click take over at once.
 - B closes fullscreen, then a panel, then returns to the library. Paused controller presses are muted until released so they never reach the game.
 
+### 0.5.5 library
+
+- library.local.json holds the Catalog, keyed by the save key. history.local.json is unchanged so older versions still read it. New Catalog fields need defaults.
+- visible() in library.blood runs every frame. Titles are cached in a.titles and a.folded. Call refreshTitles after changing names, keys or labels.
+- a.view is 0 for all games, -1 for hidden and 1 and up for collections. It applies only to the Library section and is not saved.
+- Cards decode at most one .preview file per frame and keep the pixels in a.shots. dropShot runs after a new frame is written. Previews are still a bare pixel list, sized by screenOf.
+- Dialogs collect text through WM_CHAR, so names follow the keyboard layout. TranslateMessage runs only while a dialog is open.
+- LB and RB now move to the previous and next section. They were reversed.
+- A Wine run with 300 generated cartridges used about 16% of one CPU core in the library.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -92,6 +104,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-No milestone is chosen after 0.5.4.
+The next milestone is **0.6**, a from-scratch NES core, pending user direction.
 
-Later ideas include library improvements, optional Drive save sync and eventually a from-scratch NES core. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.
+Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.
