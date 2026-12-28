@@ -2,22 +2,34 @@ namespace orbit
 
 // The shell retains a single in-memory session. Add future machine adapters here.
 pub struct Session {
+ rate:u64=4194304,period:u64=70224,frames:u64=0,
+ history:Timeline<Machine> = Timeline<Machine>{},
  core:Machine=Machine{mem:[]},
  width:i32=160, height:i32=144,
  system:str="Game Boy", fault:bool=false
 }
 pub fn boot(mut session:Session,rom:Vec<u8>)->bool {
  if !loadGame(mut session.core,rom) {return false}
+ session.history=Timeline<Machine>{}
+ session.frames=0
  session.system=if colorMode(session.core) {"Game Boy Color"} else {"Game Boy"}
  session.fault=false
  true
 }
-pub fn advance(mut session:Session,buttons:u64,palette:i32,double:bool) {
- if (buttons&(255^session.core.pad))!=0 {session.core.mem[65295]|=16}
- session.core.pad=buttons
- frame(mut session.core,palette)
- if double {frame(mut session.core,palette)}
- session.fault=session.core.bad
+pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {
+ for i in 0..count {
+  if session.fault {break}
+  rememberFrame(mut session)
+  if (buttons&(255^session.core.pad))!=0 {session.core.mem[65295]|=16}
+  session.core.pad=buttons
+  frame(mut session.core,palette)
+  session.fault=session.core.bad
+  if !session.fault {session.frames+=1}
+ }
+}
+pub fn setDuration(mut s:Session,seconds:u64) {
+ s.history.fps=(s.rate+s.period/2)/s.period
+ resizeHistory(mut s.history,seconds,Machine{mem:[]})
 }
 test "reject unsupported cartridge formats" {
  let session=Session{}
@@ -52,4 +64,122 @@ test "game writes the first score marker" {
  m.mem[65025]=48
  for j in 0..44 {frame(mut m,1)}
  assert m.mem[38912]==2
+}
+
+priv fn rememberFrame(mut session:Session) {
+ if !session.fault && due(mut session.history) {
+  let point=checkpoint(mut session.core)
+  recordPoint(mut session.history,move point)
+ }
+}
+pub fn clearHistory(mut session:Session) {
+ let h=session.history.capacity
+ let fps=session.history.fps
+ let stride=session.history.stride
+ session.history=Timeline<Machine>{capacity:h,fps:fps,stride:stride}
+}
+pub fn saveKey(s:Session)->str {s.core.cart.name.clone()}
+
+// The cartridge image is immutable and stays with the active core.
+pub fn checkpoint(mut m:Machine)->Machine {
+ let rom=std.mem.replace(mut m.cart.rom,[])
+ let pcm=std.mem.replace(mut m.audio.pcm,[])
+ let point=m.clone()
+ m.audio.pcm=move pcm
+ m.cart.rom=move rom
+ point
+}
+pub fn rewindFrame(mut s:Session)->bool {
+ if s.history.count==0 {return false}
+ let point=previousPoint(mut s.history,Machine{mem:[]})
+ installPoint(mut s.core,move point)
+ s.fault=s.core.bad
+ true
+}
+
+test "both handhelds rewind exactly, resume on a new branch and forget old games" {
+ for j in 0..2 {
+  let s=Session{}
+  let game=if j==0 {demo(0)} else {colorDemo()}
+  assert boot(mut s,game)
+  for i in 0..8 {advance(mut s,0,0,1)}
+  let at=s.core.ticks
+  let pc=s.core.pc
+  let pixels=s.core.pixels.clone()
+  advance(mut s,16,0,2)
+  let after=s.core.ticks
+  assert s.history.count==3
+  assert s.history.items[2].cart.rom.len()==0
+  assert rewindFrame(mut s)
+  assert s.core.ticks==at && s.core.pc==pc
+  assert s.core.cart.rom.len()==game.len() && s.core.audio.pcm.len()==0
+  for i in 0..23040 {assert pixels[i]==s.core.pixels[i]}
+  advance(mut s,16,0,2)
+  assert s.core.ticks==after
+  assert boot(mut s,demo(1))
+  assert !rewindFrame(mut s)
+ }
+}
+test "full rewind history stays bounded and rewinds through wraparound" {
+ let s=Session{}
+ assert boot(mut s,colorDemo())
+ for j in 0..610 {advance(mut s,0,0,2)}
+ assert s.history.items.len()==300
+ for i in 0..300 {
+  let t=s.core.ticks
+  assert rewindFrame(mut s)
+  assert s.core.ticks<t
+ }
+ assert !rewindFrame(mut s)
+ advance(mut s,0,0,1)
+ assert rewindFrame(mut s)
+}
+// Session adapter. The player and preview renderer never decode a CPU,
+// memory layout or cartridge. New machine adapters supply these operations.
+pub fn stageSlot(mut s:Session,path:str,now:u64)->bool needs {std.sys.Fs} {
+ if s.fault || s.core.bad {return false}
+ let point=checkpoint(mut s.core)
+ let file=SlotFile<Machine>{system:s.system.clone(),saved:now,point:move point}
+ (try std.sys.write_text(path,std.json.encode(file))).is_ok()
+}
+priv fn readSlot(s:Session,path:str)->Option<SlotFile<Machine>> needs {std.sys.Fs} {
+ let data=std.sys.Fs.read_text(path) ?? ""
+ let .Ok(file)=(try std.json.decode<SlotFile<Machine>>(data)) else {return .None}
+ if file.system!=s.system || !validPoint(s.core,file.point) {return .None}
+ .Some(move file)
+}
+pub fn previewSlot(s:Session,index:u64)->Preview needs {std.sys.Fs} {
+ let path=slotPath(s.core.cart.name,index)
+ if !(std.sys.Fs.exists(path) ?? true) {return Preview{}}
+ let .Some(file)=readSlot(s,path) else {return Preview{occupied:true}}
+ Preview{occupied:true,saved:file.saved,width:s.width,height:s.height,pixels:move file.point.pixels}
+}
+pub fn loadSlot(mut s:Session,index:u64)->bool needs {std.sys.Fs} {
+ if index>=6 {return false}
+ let path=slotPath(s.core.cart.name,index)
+ let .Some(file)=readSlot(s,path) else {return false}
+ installPoint(mut s.core,move file.point)
+ clearHistory(mut s)
+ s.fault=false
+ true
+}
+
+pub fn rewindAt(mut s:Session,now:u64) {
+ if rewindFrame(mut s) {s.core.cart.last=now}
+}
+test "fast forward advances every frame and respects disabled rewind" {
+ for j in 0..2 {
+  let s=Session{}
+  assert boot(mut s,if j==0 {demo(0)} else {colorDemo()})
+  setDuration(mut s,0)
+  advance(mut s,0,0,8)
+  assert s.frames==8 && s.history.count==0 && !rewindFrame(mut s)
+  setDuration(mut s,5)
+  advance(mut s,0,0,4)
+  assert s.frames==12 && s.history.count==1 && s.history.capacity==75
+  advance(mut s,0,0,2)
+  assert s.frames==14 && s.history.count==2
+  clearHistory(mut s)
+  assert s.history.capacity==75 && s.history.count==0
+ }
 }

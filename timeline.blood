@@ -1,0 +1,69 @@
+namespace orbit
+
+// The player owns the timeline. Cores supply an owned checkpoint and
+// an empty value to leave behind when the newest entry is consumed.
+pub struct Timeline<T> {
+ items:Vec<T> = [], cursor:u64=0, count:u64=0, capacity:u64=300, phase:u64=0,
+ stride:u64=4, fps:u64=60
+}
+pub fn due<T:std.Storable>(mut h:Timeline<T>)->bool {
+ if h.capacity==0 {return false}
+ let take=h.phase==0
+ h.phase=(h.phase+1)%h.stride
+ take
+}
+pub fn historyTenths<T:std.Storable>(h:Timeline<T>)->u64 {
+ h.count*h.stride*10/h.fps
+}
+pub fn recordPoint<T:std.Storable>(mut h:Timeline<T>,move point:T) {
+ if h.capacity==0 {return}
+ if h.cursor==h.items.len() {h.items.push(move point)}
+ else {h.items[h.cursor]=move point}
+ h.cursor=(h.cursor+1)%h.capacity
+ if h.count<h.capacity {h.count+=1}
+}
+pub fn previousPoint<T:std.Storable>(mut h:Timeline<T>,move empty:T)->T {
+ if h.count==0 {return move empty}
+ h.phase=0
+ h.cursor=(h.cursor+h.capacity-1)%h.capacity
+ h.count-=1
+ std.mem.replace(mut h.items[h.cursor],move empty)
+}
+
+test "timeline wraps, stops at the oldest frame and branches after rewind" {
+ let h=Timeline<u64>{capacity:3}
+ for i in 1..6 {recordPoint(mut h,i)}
+ assert previousPoint(mut h,0)==5
+ assert previousPoint(mut h,0)==4
+ recordPoint(mut h,9)
+ assert previousPoint(mut h,0)==9
+ assert previousPoint(mut h,0)==3
+ assert previousPoint(mut h,0)==0
+}
+
+// Retain the newest checkpoints when the duration changes. No snapshot
+// is copied or reconstructed while resizing.
+pub fn resizeHistory<T:std.Storable + std.Clone>(mut h:Timeline<T>,seconds:u64,empty:T) {
+ let capacity=seconds*h.fps/h.stride
+ if capacity==h.capacity {return}
+ let fresh=Timeline<T>{capacity:capacity,stride:h.stride,fps:h.fps,phase:h.phase}
+ let keep=if h.count<capacity {h.count} else {capacity}
+ for i in 0..keep {
+  let j=(h.cursor+h.capacity-keep+i)%h.capacity
+  let point=std.mem.replace(mut h.items[j],empty.clone())
+  recordPoint(mut fresh,move point)
+ }
+ h=move fresh
+}
+test "rewind duration changes preserve the most recent branch" {
+ let h=Timeline<u64>{capacity:4,fps:4}
+ for i in 0..7 {recordPoint(mut h,i)}
+ resizeHistory(mut h,2,0)
+ assert h.count==2 && previousPoint(mut h,0)==6
+ resizeHistory(mut h,5,0)
+ assert previousPoint(mut h,0)==5
+ resizeHistory(mut h,0,0)
+ assert !due(mut h) && h.items.len()==0
+ resizeHistory(mut h,60,0)
+ assert due(mut h)
+}

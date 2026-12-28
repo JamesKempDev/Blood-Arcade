@@ -56,6 +56,54 @@ priv fn line(mut m:Machine,y:u64,pal:[u32]) {
   m.pixels[y*160+x]=if cgb {colorRGB(m,shade)} else {pal[shade]}
  }
 }
+// Additional LCD transfer dots. Count the first fetch in each tile
+// once, even when several objects overlap that background tile.
+priv fn stalls(m:Machine,y:u64)->u8 {
+ let ctrl=m.mem[0xff40]
+ let scroll=rd(m,0xff43)&7
+ let wx=rd(m,0xff4b)
+ let window=(ctrl&32)!=0 && y>=rd(m,0xff4a) && wx<167
+ let base=scroll+flag(window,6)
+ let delay=base
+ if (ctrl&2)==0 && !colorMode(m) {return delay.to_u8()}
+ let height:u64=if (ctrl&4)!=0 {16} else {8}
+ let count:u64=0
+ let seen:u64=0
+ for i in 0..40 {
+  let a=65024+4*i
+  let sy=m.mem[a].to_u64()
+  if y+16<sy || y+16>=sy+height {continue}
+  count+=1
+  let sx=m.mem[a+1].to_u64()
+  if sx<168 {
+   let pos=if window && sx>wx {256+sx-1-wx} else {sx+scroll}
+   let bit:u64=1<<(pos/8)
+   delay+=6
+   if (seen&bit)==0 && pos%8<5 {delay+=5-pos%8}
+   seen|=bit
+  }
+  if count==10 {break}
+ }
+ // Sprite fetch stalls are sampled at machine-cycle boundaries.
+ if delay>base {return (base+((delay-base)&252)).to_u8()}
+ delay.to_u8()
+}
+pub fn lcdTime(m:Machine)->u64 {
+ let epoch=m.mem[0xfea6].to_u64()+256*m.mem[0xfea7].to_u64()+65536*(m.mem[0xfea8].to_u64()&1)
+ return m.ticks+140448-epoch
+}
+pub fn scanline(m:Machine,at:u64)->u64 {
+ let y=(at/456)%154
+ if y==153 && at%456>=4 {return 0}
+ if !colorMode(m) && y<144 && at%456>=452 {return y+1}
+ y
+}
+pub fn lcdMode(m:Machine,y:u64,dot:u64)->u8 {
+ if y>=144 {return 1}
+ if dot<80 {return if m.mem[0xfeaa]!=0 && y==0 {0} else {2}}
+ let extra=m.mem[0xfea9].to_u64()
+ if dot<252+extra {3} else {0}
+}
 pub fn frame(mut m:Machine,palette:i32) {
  let colors:Vec<u32> = if palette==0 {[0xd7fff0,0x83d9bd,0x387c80,0x122535]} else if palette==1 {[0xe0f8cf,0x86c06c,0x306850,0x071821]} else {[0xffffff,0xb0b0b0,0x626262,0x121212]}
  m.audio.pcm.clear()
@@ -65,37 +113,84 @@ pub fn frame(mut m:Machine,palette:i32) {
   let old=m.ticks
   let fast=cgb && m.mem[0xff4d]>=128
   let n=if cgb && m.mem[98434]>0 {
+   m.mem[0xfea0]=0
    m.mem[98434]-=1
    if fast {64} else {32}
   } else {step(mut m)}
   m.ticks+=if fast {n/2} else {n}
   if old/128!=m.ticks/128 {mix(mut m)}
-  let divider=if cgb {m.mem[98433].to_u64()+n} else {0}
-  if cgb {m.mem[98433]=(divider&255).to_u8()}
-  if divider>=256 || (!cgb && old/256!=m.ticks/256) {let div=rd(m,65284); m.mem[65284]=((div+1)&255).to_u8()}
-  let t=rd(m,65287)
-  if (t&4)!=0 {
-   let rate:u64=if (t&3)==0 {1024} else if (t&3)==1 {16} else if (t&3)==2 {64} else {256}
-   m.timer+=n
-   if m.timer>=rate {
-    m.timer%=rate
-    if m.mem[65285]==255 {let v=m.mem[65286]; m.mem[65285]=v; m.mem[65295]|=4}
-    else {m.mem[65285]+=1}
-   }
-  }
+  while m.mem[0xfea0].to_u64()<n {machineCycle(mut m)}
   if (m.mem[65344]&128)==0 {m.mem[65348]=0; if cgb {m.mem[98432]=0}; continue}
-  let y=(m.ticks/456)%154
-  let dot=m.ticks%456
-  let mode:u8=if y>=144 {1} else if dot<80 {2} else if dot<252 {3} else {0}
+  let at=lcdTime(m)
+  let y=(at/456)%154
+  let dot=at%456
+  if y!=0 {m.mem[0xfeaa]=0}
+  if y<144 && dot>=80 && dot<150 && (m.mem[65345]&3)!=3 {m.mem[0xfea9]=stalls(m,y)}
+  let mode=lcdMode(m,y,dot)
   let prev=m.mem[65345]
-  m.mem[65348]=y.to_u8()
+  m.mem[65348]=scanline(m,at).to_u8()
   let eq=y==rd(m,65349)
   m.mem[65345]=(prev&248)|mode|flag(eq,4).to_u8()
-  if (prev&3)!=mode && mode==0 {line(mut m,y,colors)
+  if (prev&3)==3 && mode==0 {line(mut m,y,colors)
    if cgb && m.mem[0xff55]<128 {dmaBlock(mut m)}
   }
   if cgb && mode==1 {m.mem[98432]=0}
   if (prev&3)!=mode && mode==1 {m.mem[65295]|=1}
-  if (eq && (prev&68)==64) || (mode<3 && (prev&3)!=mode && (prev&(8<<mode))!=0) {m.mem[65295]|=2}
+  let irq=(eq && (prev&64)!=0) || (mode<3 && (prev&(8<<mode))!=0) || (y==144 && dot<4 && (prev&32)!=0)
+  if irq && m.mem[0xfea5]==0 {m.mem[65295]|=2}
+  m.mem[0xfea5]=flag(irq,1).to_u8()
  }
+}
+
+test "CGB transfer time includes fine scroll, window and shared sprite fetches" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,colorDemo())
+ m.mem[0xff40]=0xb3
+ m.mem[0xff43]=3
+ m.mem[0xff4b]=87
+ for i in 0..2 {
+  m.mem[65024+i*4]=16
+  m.mem[65025+i*4]=(13+i).to_u8()
+ }
+ assert stalls(m,0)==25
+ m.mem[0xfea9]=stalls(m,0)
+ assert lcdMode(m,0,276)==3
+ assert lcdMode(m,0,277)==0
+ assert lcdMode(m,144,0)==1
+}
+test "LCD bus reads sample the data cycle at both CPU speeds" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,colorDemo())
+ m.cart.rom[256]=0xf0
+ m.cart.rom[257]=0x44
+ m.ticks=448
+ assert step(mut m)==12
+ assert m.r[7]==1
+ m.pc=256
+ m.mem[0xff4d]=128
+ assert step(mut m)==12
+ assert m.r[7]==0
+ m.pc=256
+ m.ticks=248
+ m.cart.rom[257]=0x41
+ assert step(mut m)==12
+ assert (m.r[7]&3)==0
+}
+test "HBlank transfer completes first block before subsequent VRAM bank switch" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,colorDemo())
+ m.ticks=300
+ wr(mut m,0xc000,42)
+ wr(mut m,0xc010,99)
+ wr(mut m,0xff4f,1)
+ wr(mut m,0xff51,192)
+ wr(mut m,0xff55,129)
+ assert rd(m,0xff55)==0
+ assert rd(m,0x8000)==42
+ assert rd(m,0x8010)==0
+ wr(mut m,0xff4f,0)
+ dmaBlock(mut m)
+ assert rd(m,0x8000)==0
+ assert rd(m,0x8010)==99
+ assert rd(m,0xff55)==255
 }

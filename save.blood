@@ -8,15 +8,26 @@ pub fn slot(rom:Vec<u8>)->str {
  "Saves/$id"
 }
 pub fn quickSave(mut m:Machine) needs {std.sys.Fs} fails {std.sys.IoError} {
+ saveAs(mut m,"orbit")?
+}
+pub fn saveAs(mut m:Machine,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
  let rom=std.mem.replace(mut m.cart.rom,[])
  let data=std.json.encode(m)
  m.cart.rom=move rom
- std.sys.Fs.write("${m.cart.name}.orbit",std.bytes.of_str(data))?
+ std.sys.Fs.write("${m.cart.name}.$ext",std.bytes.of_str(data))?
 }
 pub fn quickLoad(mut m:Machine)->bool needs {std.sys.Fs} {
- let data=std.sys.Fs.read_text("${m.cart.name}.orbit") ?? ""
+ loadAs(mut m,"orbit")
+}
+pub fn loadAs(mut m:Machine,ext:str)->bool needs {std.sys.Fs} {
+ let data=std.sys.Fs.read_text("${m.cart.name}.$ext") ?? ""
  let .Ok(state)=(try std.json.decode<Machine>(data)) else {return false}
- if state.cart.name!=m.cart.name || state.cart.kind!=m.cart.kind || state.cart.ram.len()!=m.cart.ram.len() ||
+ if !validPoint(m,state) {return false}
+ installPoint(mut m,move state)
+ true
+}
+pub fn validPoint(m:Machine,state:Machine)->bool {
+ if state.cart.rom.len()!=0 || state.bad || state.cart.name!=m.cart.name || state.cart.kind!=m.cart.kind || state.cart.ram.len()!=m.cart.ram.len() ||
  state.cart.rtc.len()!=5 || state.cart.frozen.len()!=5 || state.cart.fixed>m.cart.rom.len()-16384 ||
  state.cart.bank>m.cart.rom.len()-16384 || state.cart.page>15 || state.cart.lo>511 || state.cart.hi>15 ||
  state.cart.mode>1 || state.mem.len()!=m.mem.len() || state.r.len()!=8 || state.audio.voices.len()!=4 ||
@@ -27,13 +38,15 @@ pub fn quickLoad(mut m:Machine)->bool needs {std.sys.Fs} {
   let c=state.audio.voices[i]
   if c.shadow>4095 || c.phase>31 || c.volume>15 || c.elapsed>4000000 || c.sweep>8 || c.env>8 {return false}
  }
+ true
+}
+pub fn installPoint(mut m:Machine,move state:Machine) {
  let pixelsInfo=std.mem.replace(mut m.info,[])
  let rom=std.mem.replace(mut m.cart.rom,[])
  m=move state
  m.info=move pixelsInfo
  m.cart.rom=move rom
  m.cart.changed=true
- true
 }
 test "quick save round trip without embedded ROM" {
  provide {std.sys.MemFs} {

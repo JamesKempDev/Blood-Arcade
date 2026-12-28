@@ -1,0 +1,69 @@
+# Blood Arcade — development handoff
+
+## Start here
+
+Blood Arcade is a native Windows x64 retro game library and player. The current local release is **0.5.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+
+**Use the existing local working directory.** At handoff, main and origin/main pointed to 923d71e (0.3). The 0.4–0.5.1 changes are local, including essential untracked Blood files. A fresh clone or a tracked-files-only diff will miss them. Preserve this work. Avoid clean, reset, checkout over changes or broad staging. The user has not asked for a new push.
+
+## User priorities
+
+- Write all application and emulator logic from scratch in **100% Blood**. No imported emulator cores, wrapper front ends, external renderers or runtime scripts. The project already calls Windows APIs from Blood. PowerShell is used for development and packaging.
+- Keep one coherent player across systems. Afterplay and Steam inspired the library. Each future system should supply its own machine, input mapping, native timing, framebuffer and checkpoint adapter. Reuse player controls, display settings, saves and history.
+- Keep local play offline and direct Google Drive OAuth optional. Preserve saves and existing settings across upgrades. The user likes to try working Windows builds and cares about real gameplay speed.
+
+## Build and test
+
+Use PowerShell in the repository root. The last build used Blood 0.0.25, Clang and the Windows SDK. Local language guidance, if available, is in `%USERPROFILE%\.agents\skills\blood\SKILL.md`. Use `blood guide std` to check unfamiliar APIs.
+
+```powershell
+blood test --release
+blood check
+blood lint
+blood build --release -o "Blood Arcade.exe"
+```
+
+The 0.5.1 release passed 35 workspace tests, check and lint. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+
+The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
+
+## Source map
+
+| Files | Responsibility |
+| --- | --- |
+| package.blood, main.blood | Build manifest, Win32/GDI shell, input, library, player, slot screen, settings, fullscreen and frame pacing |
+| session.blood | Current handheld adapter, frame batching, checkpoint capture, restoration and validation calls |
+| display.blood | Display preferences, aspect and integer layout, measured presentation FPS and emulation speed |
+| timeline.blood, slots.blood, save.blood | Generic rewind ring, numbered slot model, ROM identity, quick saves and snapshot validation |
+| gameboy.blood, clock.blood | CPU, memory bus, interrupts, divider, timer and sprite DMA |
+| video.blood, color.blood | LCD scanlines, sprites, windows, CGB banks, palettes, speed switch and VRAM DMA |
+| cartridge.blood, zip.blood | ROM banking, battery RAM, RTC and archive unpacking |
+| audio.blood, stream.blood | Four-channel audio and Windows output, high-resolution clock |
+| drive.blood, covers.blood | OAuth, read-only browsing and folder links, library artwork |
+| demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
+
+The shared features work with Game Boy and Game Boy Color today. Session still owns a concrete Machine. Adding a different CPU will require extending that adapter and isolating remaining direct core accesses in main.blood.
+
+## Important implementation details
+
+- 0.4 introduced the library overhaul, read-only Drive browsing and per-system folder shortcuts. Local and Drive copies share a save key computed from unpacked cartridge bytes. Drive saves remain local. Directory requests can block briefly.
+- 0.4.1 fixed timing and memory-access issues. 3-D Ultra Pinball needed the first DMA block to run when armed during HBlank, before the next bank change. 4x4 World Trophy depends on precise LCD register reads. Retest both games plus Tetris and Tetris DX after timing changes.
+- 0.4.2 fixed a separate Windows slowdown. Scaling the whole UI every frame reduced maximized 4x4 to about 43.5 FPS. Retaining the panel and drawing only the game region restored about 59.7 FPS. Preserve panelKey invalidation, resize and paint handling. Test a maximized window as well as the default size. No verified original-hardware video comparison was obtained.
+- 0.5.0 added six numbered screenshot slots, overwrite confirmation and rewind. Tab/Y opens slots. F5/F9 remain separate. Hold R/LB to rewind. Snapshots omit immutable ROM data. Loading replaces cartridge RAM and clears the rewind branch. Keep older .orbit and .resume files readable.
+- 0.5.1 added F2 display controls, F3 telemetry, G scaling, F10 game-only and F11 borderless fullscreen. F/RB toggles the selected 2x, 4x or 8x speed. Preserve the original five orbit.ini lines when extending preferences. Native is the default. Integer falls back to aspect fit when space is insufficient.
+- Use session dimensions and rate/period for sizing and pacing. The meter counts frames submitted by the app and emulated frames separately. In a scripted Windows 4x4 run, the overlay tracked about 100%, 200%, 400% and 800% at roughly 60 presentations per second. Fullscreen restored normal and maximized windows on the test PC.
+- Rewind stores one checkpoint every four frames, default 20 seconds. Off releases memory. Longer settings can consume hundreds of MiB. Test wraparound, shrinking, branching, game changes and loading slots.
+
+## Local data and releases
+
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+
+Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
+
+Update version strings in package.blood, main.blood and README.md together. Package only reviewed production .blood files, README.md and the release executable. Inspect the ZIP contents. Keep Games, Saves, orbit.ini and local JSON intact when updating the installed copy.
+
+## Suggested next milestone
+
+The proposed **0.5.2 graphics update** has not been started or approved for implementation. Discuss LCD pixel grids, Game Boy Color correction, additional palettes, optional ghosting and live previews with the user. A good starting point is an optional shared presentation pass with an unchanged default image. Keep the core framebuffer and save screenshots independent of display effects. Reset temporal effects after load, rewind and game changes. Benchmark maximized and fullscreen playback against 0.5.1.
+
+Later ideas include remappable controls and controller navigation, library improvements, optional Drive save sync and eventually a from-scratch NES core. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

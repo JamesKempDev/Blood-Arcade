@@ -1,0 +1,112 @@
+namespace orbit
+// Private latches in the unused FEA0-FEAF portion of the snapshot.
+// CPU reads and writes cannot access this storage. FEA0 counts the
+// cycles already taken by bus accesses in the current instruction.
+priv fn timerBit(t:u8)->u64 {
+ let sel=t&3
+ if sel==0 {512} else if sel==1 {8} else if sel==2 {32} else {128}
+}
+priv fn incrementTimer(mut m:Machine) {
+ if m.mem[0xff05]==255 {
+  m.mem[0xff05]=0
+  m.mem[0xfea1]=1
+ } else {m.mem[0xff05]+=1}
+}
+pub fn timerWrite(mut m:Machine,a:u64,v:u8) {
+ let t=m.mem[0xff07]
+ let d=m.mem[0xff04].to_u64()*256+(m.timer&255)
+ let high=(t&4)!=0 && (d&timerBit(t))!=0
+ if a==0xff04 {
+  m.timer=0
+  m.mem[a]=0
+  if high {incrementTimer(mut m)}
+ } else if a==0xff07 {
+  // TAC gates the divider input. A falling edge caused by the bus
+  // write occurs before the end of that cycle, unlike a DIV rollover.
+  if high && ((v&4)==0 || (d&timerBit(v))==0) {
+   incrementTimer(mut m)
+   if m.mem[0xfea1]==1 {reloadTimer(mut m)}
+  }
+  m.mem[a]=v&7
+ } else if a==0xff05 {
+  if m.mem[0xfea1]!=2 {m.mem[a]=v; m.mem[0xfea1]=0}
+ } else {
+  m.mem[a]=v
+  if m.mem[0xfea1]==2 {m.mem[0xff05]=v}
+ }
+}
+priv fn reloadTimer(mut m:Machine) {
+ let reload=m.mem[0xff06]
+ m.mem[0xff05]=reload
+ m.mem[0xff0f]|=4
+ m.mem[0xfea1]=2
+}
+pub fn machineCycle(mut m:Machine) {
+ m.mem[0xfea0]=((m.mem[0xfea0].to_u64()+4)&255).to_u8()
+ let d=m.mem[0xff04].to_u64()*256+(m.timer&255)
+ m.timer=(d+4)&255
+ if m.timer==0 {m.mem[0xff04]=(((d+4)>>8)&255).to_u8()}
+ if m.mem[0xfea1]==1 {reloadTimer(mut m)} else {m.mem[0xfea1]=0}
+ let t=m.mem[0xff07]
+ if (t&4)!=0 && (d&timerBit(t))!=0 && ((d+4)&timerBit(t))==0 {incrementTimer(mut m)}
+ if m.mem[0xfea3]!=0 {
+  m.mem[0xfea3]-=1
+  if m.mem[0xfea3]==0 {
+   let page=m.mem[0xff46]
+   m.mem[0xfea4]=if page>=224 {page-32} else {page}
+   m.mem[0xfea2]=160
+  }
+ } else if m.mem[0xfea2]!=0 {m.mem[0xfea2]-=1}
+ let left=m.mem[0xfea2].to_u64()
+ if left>0 && left<=160 {
+  let index=160-left
+  let b=rd(m,m.mem[0xfea4].to_u64()*256+index)
+  m.mem[65024+index]=b.to_u8()
+ }
+}
+
+test "Divider edge, timer overflow, reload and write priorities" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,demo(0))
+ wr(mut m,0xff0f,0)
+ wr(mut m,0xff07,5)
+ wr(mut m,0xff06,12)
+ wr(mut m,0xff05,255)
+ for j in 0..4 {machineCycle(mut m)}
+ assert rd(m,0xff05)==0 && (rd(m,0xff0f)&4)==0
+ machineCycle(mut m)
+ assert rd(m,0xff05)==12 && (rd(m,0xff0f)&4)!=0
+ wr(mut m,0xff05,99)
+ assert rd(m,0xff05)==12
+ wr(mut m,0xff06,21)
+ assert rd(m,0xff05)==21
+ machineCycle(mut m)
+ wr(mut m,0xff04,0)
+ assert rd(m,0xff05)==22
+}
+test "OAM transfer starts after one idle machine cycle and copies one byte per cycle" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,colorDemo())
+ wr(mut m,0xc000,17)
+ wr(mut m,0xc09f,34)
+ wr(mut m,0xff46,192)
+ machineCycle(mut m)
+ assert m.mem[65024]==0
+ machineCycle(mut m)
+ assert m.mem[65024]==17
+ for j in 0..158 {machineCycle(mut m)}
+ assert m.mem[65183]==0
+ machineCycle(mut m)
+ assert m.mem[65183]==34
+}
+test "Interrupt selection samples IE after the high byte push" {
+ let m=Machine{mem:[]}
+ assert loadGame(mut m,demo(0))
+ m.pc=512
+ m.sp=0
+ m.ime=true
+ wr(mut m,65535,5)
+ wr(mut m,0xff0f,7)
+ assert step(mut m)==20
+ assert m.pc==72 && (rd(m,0xff0f)&7)==5
+}

@@ -18,3 +18,12 @@ Saves/
 Check/
 work/
 outputs/
+
+client_secret*.json
+google-client.json
+*.local.json
+Library/
+
+*.preview
+*.resume
+*.slot[1-6]*

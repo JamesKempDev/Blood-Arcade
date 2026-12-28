@@ -1,0 +1,96 @@
+namespace orbit
+test "mooneye timing" {
+ provide {std.sys.Host} {
+  let root="work/timing/mts/mts-20260714-0944-31510e1/acceptance"
+  if std.sys.Fs.exists(root)? {
+  let passed:u64=0
+  let cases:Vec<str> = ["add_sp_e_timing.gb",
+    "call_cc_timing.gb",
+    "call_cc_timing2.gb",
+    "call_timing.gb",
+    "call_timing2.gb",
+    "di_timing-GS.gb",
+    "div_timing.gb",
+    "ei_sequence.gb",
+    "ei_timing.gb",
+    "halt_ime0_ei.gb",
+    "halt_ime0_nointr_timing.gb",
+    "halt_ime1_timing.gb",
+    "halt_ime1_timing2-GS.gb",
+    "if_ie_registers.gb",
+    "intr_timing.gb",
+    "jp_cc_timing.gb",
+    "jp_timing.gb",
+    "ld_hl_sp_e_timing.gb",
+    "oam_dma_restart.gb",
+    "oam_dma_start.gb",
+    "oam_dma_timing.gb",
+    "pop_timing.gb",
+    "push_timing.gb",
+    "rapid_di_ei.gb",
+    "ret_cc_timing.gb",
+    "ret_timing.gb",
+    "reti_intr_timing.gb",
+    "reti_timing.gb",
+    "rst_timing.gb",
+    "bits/mem_oam.gb",
+    "bits/reg_f.gb",
+    "instr/daa.gb",
+    "interrupts/ie_push.gb",
+    "oam_dma/basic.gb",
+    "oam_dma/reg_read.gb",
+    "ppu/hblank_ly_scx_timing-GS.gb",
+    "ppu/intr_1_2_timing-GS.gb",
+    "ppu/intr_2_0_timing.gb",
+    "ppu/intr_2_mode0_timing_sprites.gb",
+    "ppu/intr_2_mode0_timing.gb",
+    "ppu/intr_2_mode3_timing.gb",
+    "ppu/intr_2_oam_ok_timing.gb",
+    "ppu/lcdon_timing-GS.gb",
+    "ppu/lcdon_write_timing-GS.gb",
+    "ppu/stat_irq_blocking.gb",
+    "ppu/stat_lyc_onoff.gb",
+    "ppu/vblank_stat_intr-GS.gb",
+    "timer/div_write.gb",
+    "timer/rapid_toggle.gb",
+    "timer/tim00_div_trigger.gb",
+    "timer/tim00.gb",
+    "timer/tim01_div_trigger.gb",
+    "timer/tim01.gb",
+    "timer/tim10_div_trigger.gb",
+    "timer/tim10.gb",
+    "timer/tim11_div_trigger.gb",
+    "timer/tim11.gb",
+    "timer/tima_reload.gb",
+    "timer/tima_write_reloading.gb",
+    "timer/tma_write_reloading.gb"]
+  let log=""
+  for i in 0..cases.len() {
+   let name=cases[i]
+   let rom=std.sys.Fs.read("$root/$name")?
+   for model in 0..2 {
+    if model==1 && name.ends_with("-GS.gb") {continue}
+    // Select the hardware model, then restore the ROM before executing it.
+    let original=rom[323]
+    rom[323]=if model==1 {128} else {0}
+    let m=Machine{mem:[]}
+    assert loadGame(mut m,rom)
+    rom[323]=original
+    m.cart.rom[323]=original
+    let status:u64=0
+    for k in 0..240 {
+     frame(mut m,0)
+     if m.r[0]==3 && m.r[1]==5 && m.r[2]==8 && m.r[3]==13 && m.r[4]==21 && m.r[5]==34 {status=1; break}
+     if m.r[0]==66 && m.r[1]==66 && m.r[2]==66 && m.r[3]==66 && m.r[4]==66 && m.r[5]==66 {status=2; break}
+     if m.bad {break}
+    }
+    let result=if status==1 {"ok"} else if status==2 {"FAIL"} else {"timeout"}
+    if status==1 {passed+=1}
+    log="$log$model $result $name\n"
+   }
+  }
+  std.sys.write_text("work/timing/results.txt",log)?
+  assert passed==113
+  }
+ }
+}

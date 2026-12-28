@@ -1,0 +1,70 @@
+namespace orbit
+
+// Keep one self-contained file per slot. The screenshot is the frame
+// already present in the checkpoint, never a separate sidecar file.
+@derive(std.Json)
+pub struct SlotFile<T> {system:str,saved:u64,point:T}
+pub struct Preview {
+ occupied:bool=false,saved:u64=0,pixels:Vec<u32> = [],width:i32=0,height:i32=0
+}
+pub struct Shelf {
+ open:bool=false,selected:u64=0,confirm:bool=false,message:str="",cards:Vec<Preview> = []
+}
+pub fn slotPath(key:str,index:u64)->str {"$key.slot${index+1}"}
+pub fn age(saved:u64,now:u64)->str {
+ let t=if now>saved {now-saved} else {0}
+ if t<60 {"Just now"} else if t<3600 {"${t/60} min ago"} else if t<86400 {"${t/3600} hr ago"} else {"${t/86400} d ago"}
+}
+pub fn selectCard(mut shelf:Shelf,index:u64) {
+ if index>=6 || index==shelf.selected {return}
+ shelf.selected=index
+ shelf.confirm=false
+ shelf.message=""
+}
+pub fn permitsSave(mut shelf:Shelf)->bool {
+ if !shelf.cards[shelf.selected].occupied || shelf.confirm {shelf.confirm=false; return true}
+ shelf.confirm=true
+ shelf.message="Press Save again to replace this slot."
+ false
+}
+
+pub fn openShelf(mut shelf:Shelf,s:Session) needs {std.sys.Fs} {
+ shelf.cards.clear()
+ for j in 0..6 {shelf.cards.push(previewSlot(s,j))}
+ shelf.message=""
+ shelf.confirm=false
+ shelf.open=true
+}
+test "numbered previews, overwrite guard, game identity and damaged saves" {
+ provide {std.sys.MemFs} {
+  let s=Session{}
+  assert boot(mut s,colorDemo())
+  s.core.cart.name="one"
+  let menu=Shelf{}
+  openShelf(mut menu,s)
+  assert menu.cards.len()==6 && permitsSave(mut menu)
+  let path=slotPath("one",0)
+  advance(mut s,0,0,1)
+  s.core.pixels[0]=12345
+  let tick=s.core.ticks
+  assert stageSlot(mut s,path,50)
+  openShelf(mut menu,s)
+  assert menu.cards[0].pixels[0]==12345
+  assert !permitsSave(mut menu)
+  assert permitsSave(mut menu)
+  selectCard(mut menu,1)
+  advance(mut s,1,0,1)
+  assert stageSlot(mut s,slotPath("one",1),60)
+  assert loadSlot(mut s,0)
+  assert s.core.ticks==tick && s.history.count==0
+  assert loadSlot(mut s,1)
+  assert s.core.ticks>tick
+  let current=s.core.ticks
+  std.sys.write_text(slotPath("two",0),std.sys.Fs.read_text(path)?)?
+  s.core.cart.name="two"
+  assert !loadSlot(mut s,0)
+  std.sys.write_text(slotPath("two",0),"broken")?
+  assert !loadSlot(mut s,0)
+  assert s.core.ticks==current && previewSlot(s,0).occupied
+ }
+}

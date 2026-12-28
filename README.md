@@ -1,18 +1,55 @@
-# Blood Arcade 0.3.0 for Windows x64
+# Blood Arcade 0.5.1 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
 ## Play
 
-Drop a .gb, .gbc or .zip onto the library or click Add games, copy the file to Games and click Refresh. Look for imported cartridges after the three demo entries. Use Next or the right arrow. Enter starts the selected game. ZIP files must contain exactly one .gb or .gbc entry, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32 and read in memory. File imports skip identical filenames. Use simple ASCII filenames.
+Drop a .gb, .gbc or .zip onto the library or click Add games, copy the file to Games and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative. Enter starts the selected game. ZIP files must contain exactly one .gb or .gbc entry, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32 and read in memory. File imports skip identical filenames. Use simple ASCII filenames.
 
-Drag a window edge or corner to resize, or double-click the title bar to maximize. F11 expands the game to fit the window at its original aspect ratio. Click the picture or press F11 to return. Jade Valley is a built-in Game Boy Color demo.
+Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo.
 
 Use arrow keys, X and Z for A and B, Enter for Start, Shift for Select, Space to pause Blood Arcade and Esc to suspend in memory. D-pad and A/B on an XInput controller are supported. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. The built-in test cartridges have no soundtrack.
 
-## Saves
+## Google Drive
 
-F5 writes one quick state per ROM. F9 restores that snapshot, including cartridge RAM. Save your current progress before replacing an older state. Quick saves are specific to this version. Only use trusted local files. Returning to the library keeps one session in memory. End session discards the running session.
+This is optional. Local play works offline. Use a Google Cloud project with the Google Drive API enabled. Set up an OAuth consent screen, add your account as a test user if needed, then download a Desktop app OAuth client JSON. Choose Google Drive in the sidebar, click Client JSON folder and save the file there as google-client.json. The folder is %LOCALAPPDATA%\\Blood Arcade. Keep this file private.
+
+Connect Google Drive opens the system browser. The app uses a loopback callback with PKCE and requests drive.readonly so you can browse existing files. That scope covers your entire Drive. Shortcuts are navigation preferences, not access restrictions. A refresh token is stored in Windows Credential Manager under BloodArcade/Drive. Disconnect removes the local sign-in and shortcuts. To revoke authorization at Google, use your Google Account connections page.
+
+Navigate into a folder, then use Link or Set for to assign it to a system. The cloud beside each system jumps to its saved folder. Unlink removes the shortcut without changing any Drive files. Use Up or My Drive to navigate out. The page filter searches only the current batch of results, not child folders. More results requests the next batch. Files are transferred on demand into memory with a 16 MiB response limit. A live connection is required to launch a cloud-only game after restarting. Folder requests may briefly block the interface. Saves are local.
+
+The library keeps titles, file identifiers, play history and folder preferences in history.local.json and drive.local.json beside the executable. These files are private. Disconnecting does not delete play history. Never distribute your entire installation directory.
+
+## Display and performance
+
+Open **Display** or press **F2** while playing. The game keeps running while you adjust the settings. Press Space first to pause. Your choices apply across systems and are stored in orbit.ini.
+
+| Control | Function |
+| --- | --- |
+| G | Cycle Native, Integer, 4:3 and Stretch. Native preserves the source frame shape. Integer uses the largest whole pixel multiple, falling back to Native for a smaller window. |
+| F3 | Toggle the measured player FPS and emulation speed. 100% means the core is keeping up with its target timing. FPS counts presentation calls, including repeated images. |
+| F or right bumper | Toggle the selected fast-forward speed. Choose 2x, 4x or 8x in Display. Fast-forward runs all emulated frames but only draws the last frame of each batch. |
+| Rewind history | Click to cycle 5, 10, 20, 30 or 60 seconds and Off. Reducing the duration keeps the newest checkpoints. Off releases history immediately. |
+
+Rendering rates depend on the PC and game. The overlay measures the app's presentation loop, not physical monitor refresh or unique game animation frames. Display settings persist, while new sessions start at normal speed in the window.
+
+## Rewind and save slots
+
+Hold **R** or the left bumper (LB) to move backwards at about 4x speed. Release to continue from the displayed frame. Rewind is silent and works while paused. A meter shows how much history remains. Playing forward after rewinding replaces the discarded future, including changes to cartridge RAM. Loading a save, restarting, changing games or closing the app clears the timeline.
+
+Press **Tab** or **Y**, or click **Save slots**. The game stops while you browse. Each game has six slots with screenshots and save ages. Choose a card with the mouse, keys 1-6, arrows or the D-pad.
+
+| Action | Keyboard | XInput |
+| --- | --- | --- |
+| Save to the selected slot | S | X |
+| Load and resume | Enter | A |
+| Cancel replacement or go back | Esc | B |
+
+Saving over an occupied slot requires a second press. The slot state includes cartridge RAM. Loading an earlier save can replace subsequent battery progress. Files live in Saves alongside the quick state and automatic resume, with extensions .slot1 through .slot6. The cartridge content determines the save key for both local and Drive games. No ROM is stored in a snapshot.
+
+At the default setting the player keeps up to 300 checkpoints in RAM, one every four emulated frames, or about 20 seconds at 60 Hz. For the current cores this uses roughly 45–95 MiB when full, depending on cartridge RAM. A full 60-second buffer requires roughly three times that amount.
+
+F5 writes one quick state per ROM. F9 restores that snapshot, including cartridge RAM. Save your current progress before replacing an older state. The quick save and automatic resume file formats are unchanged from 0.4.2. Only use trusted local files. Returning to the library or exiting writes a separate automatic resume point and last-frame preview. Restart starts from the cartridge with its battery save. End session clears automatic resume. F5 and F9 remain independent.
 
 For cartridges with a battery, use the game's own save command. Blood Arcade writes changed RAM automatically about every 1.5 seconds and when leaving gameplay or closing the window. MBC3 timer data is stored separately. Back up the entire Saves folder while Blood Arcade is closed. File names are based on cartridge contents so compressed and raw versions share progress. Keep the Games and Saves directories together with the executable.
 
@@ -24,8 +61,17 @@ Game Boy and Game Boy Color modes are selected by cartridge header, including du
 
 Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, blood test --release, blood lint and blood build --release -o "Blood Arcade.exe". The tests use generated data and do not require commercial ROMs.
 
+- drive.blood handles the OAuth session and read-only browser. covers.blood draws the game art.
 - main.blood and session.blood handle the shell and machine adapter.
+- display.blood handles frame layout, player preferences and the performance meter. Each session supplies its source dimensions and native frame rate as rate divided by period.
+- timeline.blood owns a bounded generic rewind buffer. slots.blood defines the generic save container, preview model and slot controls. Future cores provide checkpoint capture, validation, restoration and a frame with its own dimensions.
 - gameboy.blood, color.blood and video.blood implement the interpreter and display.
 - cartridge.blood and save.blood handle banking, RTC, battery files and states.
 - audio.blood generates samples and stream.blood submits them to Windows.
 - zip.blood decodes archives. demo.blood and verification.blood provide cartridge fixtures and tests.
+
+## Timing checks
+
+The core advances the divider, timer and sprite DMA on CPU machine cycles. Display access uses the LCD phase at the bus operation. LCD transitions between instructions, speed switching and individual hardware revisions are still approximate.
+
+For optional hardware checks, extract the [Mooneye test suite](https://gekkio.fi/files/mooneye-test-suite/mts-20260714-0944-31510e1/) ZIP into work/timing/mts so that mts-20260714-0944-31510e1/acceptance is underneath it. Run blood test "mooneye timing" --release. With the directory present the runner requires all 113 selected cases to report success, and writes work/timing/results.txt with model 0 for DMG and 1 for CGB. Without the directory the optional test does nothing. The ROMs are not bundled.

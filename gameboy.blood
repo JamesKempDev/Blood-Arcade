@@ -30,6 +30,10 @@ pub fn rd(m:Machine,addr:u64)->u64 {
  if a<16384 {return m.cart.rom[m.cart.fixed+a].to_u64()}
  if a<32768 {return m.cart.rom[m.cart.bank+a-16384].to_u64()}
  if a>=40960 && a<49152 {return external(m.cart,a)}
+ if a>=0xfea0 && a<0xff00 {return 0}
+ if a==0xff0f {return m.mem[a].to_u64()|224}
+ if a==0xff07 {return m.mem[a].to_u64()|248}
+ if a==0xff41 {return m.mem[a].to_u64()|128}
  if a==0xff26 {return soundStatus(m)}
  if a==65280 {
   let s=m.mem[a].to_u64()&48
@@ -45,22 +49,70 @@ pub fn rd(m:Machine,addr:u64)->u64 {
 }
 pub fn wr(mut m:Machine,addr:u64,v:u64) {
  let a=addr&65535
+ if a>=0xfea0 && a<0xff00 {return}
+ if a>=0xff04 && a<=0xff07 {timerWrite(mut m,a,(v&255).to_u8()); return}
+ if a==0xff41 {let status=m.mem[a]&7; m.mem[a]=status|(v&120).to_u8(); return}
+ if a==0xff44 {return}
+ if a==0xff40 && (v&128)!=(m.mem[a].to_u64()&128) {
+  m.mem[0xff44]=0
+  m.mem[0xff41]&=252
+  m.mem[0xfeaa]=1
+  m.mem[0xfea5]=flag((m.mem[0xff41]&68)==68,1).to_u8()
+  let phase=(m.ticks+70224-flag(!colorMode(m),4)+m.mem[0xfea0].to_u64()/if colorMode(m) && m.mem[0xff4d]>=128 {2} else {1})%70224
+  m.mem[0xfea6]=(phase&255).to_u8()
+  m.mem[0xfea7]=((phase>>8)&255).to_u8()
+  m.mem[0xfea8]=(phase>>16).to_u8()
+ }
  if a>=0xff10 && a<=0xff26 {soundWrite(mut m,a,v&255); return}
  if a<32768 {selectBank(mut m.cart,a,v&255); return}
  if a>=40960 && a<49152 {storeRam(mut m.cart,a,v&255); return}
  if a>=57344 && a<65024 {a-=8192}
  if colorMode(m) {
   if a>=0xff4d && a<=0xff70 {colorWrite(mut m,a,(v&255).to_u8()); return}
-  if a==65284 {m.mem[98433]=0}
   a=ramIndex(m,a)
  }
- m.mem[a]=if a==65284 {0} else {(v&255).to_u8()}
- if a==65350 {
-  for j in 0..160 {let b=rd(m,(v&255)*256+j); m.mem[65024+j]=b.to_u8()}
+ m.mem[a]=(v&255).to_u8()
+ if a==65350 {m.mem[0xfea3]=2}
+}
+priv fn blocked(m:Machine,addr:u64,cycles:u64,write:bool)->bool {
+ let oam=addr>=65024 && addr<65184
+ if !oam && (addr<32768 || addr>=40960) {return false}
+ if oam && m.mem[0xfea2]!=0 {return true}
+ if m.mem[0xff40]<128 {return false}
+ let at=lcdTime(m)+if colorMode(m) && m.mem[0xff4d]>=128 {cycles/2} else {cycles}
+ let y=(at/456)%154
+ let dot=at%456
+ let mode=lcdMode(m,y,dot)
+ if mode==3 {return true}
+ if !write && !colorMode(m) && y<144 && ((dot>=76 && dot<80 && m.mem[0xfeaa]==0) || (oam && dot>=452 && y<143)) {return true}
+ if oam && mode==2 {
+  if write && !colorMode(m) && dot>=76 {return false}
+  return true
  }
+ false
+}
+priv fn busWrite(mut m:Machine,addr:u64,v:u64) {
+ machineCycle(mut m)
+ if blocked(m,addr,m.mem[0xfea0].to_u64()-4,true) {return}
+ wr(mut m,addr,v)
+}
+// The final machine cycle samples the LCD registers after the opcode
+// and any immediate address bytes have been fetched.
+priv fn busRead(mut m:Machine,addr:u64)->u64 {
+ let cycles=m.mem[0xfea0].to_u64()
+ machineCycle(mut m)
+ if blocked(m,addr,cycles,false) {return 255}
+ if (addr==0xff44 || addr==0xff41) && m.mem[0xff40]>=128 {
+  let at=lcdTime(m)+if colorMode(m) && m.mem[0xff4d]>=128 {cycles/2} else {cycles}
+  let y=(at/456)%154
+  if addr==0xff44 {return scanline(m,at)}
+  let mode=lcdMode(m,y,at%456).to_u64()
+  return (rd(m,addr)&248)|mode|flag(y==rd(m,0xff45) && (colorMode(m) || at%456<452),4)
+ }
+ rd(m,addr)
 }
 pub fn fetch(mut m:Machine)->u64 {
- let b=rd(m,m.pc)
+ let pc=m.pc; let b=busRead(mut m,pc)
  m.pc=(m.pc+1)&65535
  b
 }
@@ -69,18 +121,21 @@ pub fn pair(m:Machine,i:u64)->u64 {if i==3 {m.sp} else {m.r[i*2]*256+m.r[i*2+1]}
 pub fn put(mut m:Machine,i:u64,v:u64) {
  if i==3 {m.sp=v&65535} else {m.r[i*2]=(v>>8)&255; m.r[i*2+1]=v&255}
 }
-pub fn reg(m:Machine,i:u64)->u64 {if i==6 {rd(m,pair(m,2))} else {m.r[i]}}
+pub fn reg(mut m:Machine,i:u64)->u64 {if i==6 {let addr=pair(m,2); busRead(mut m,addr)} else {m.r[i]}}
 pub fn setr(mut m:Machine,i:u64,v:u64) {
- if i==6 {let a=pair(m,2); wr(mut m,a,v)} else {m.r[i]=v&255}
+ if i==6 {let a=pair(m,2); busWrite(mut m,a,v)} else {m.r[i]=v&255}
 }
 pub fn push16(mut m:Machine,v:u64) {
  m.sp=(m.sp+65534)&65535
  let a=m.sp
- wr(mut m,a,v)
- wr(mut m,a+1,v>>8)
+ machineCycle(mut m)
+ busWrite(mut m,(a+1)&65535,v>>8)
+ busWrite(mut m,a,v)
 }
 pub fn pop16(mut m:Machine)->u64 {
- let v=rd(m,m.sp)+256*rd(m,m.sp+1)
+ let a=m.sp
+ let lo=busRead(mut m,a)
+ let v=lo+256*busRead(mut m,(a+1)&65535)
  m.sp=(m.sp+2)&65535
  v
 }
@@ -113,21 +168,32 @@ pub fn rotate(mut m:Machine,y:u64,v:u64)->u64 {
  t&255
 }
 pub fn step(mut m:Machine)->u64 {
+ m.mem[0xfea0]=0
  let pending=rd(m,65535)&rd(m,65295)&31
  if pending!=0 {
   m.halt=false
   if m.ime {
+   m.ime=false
+   let pc=m.pc
+   machineCycle(mut m)
+   machineCycle(mut m)
+   m.sp=(m.sp+65535)&65535
+   let high=m.sp
+   busWrite(mut m,high,pc>>8)
+   let requested=rd(m,65535)&rd(m,65295)&31
+   m.sp=(m.sp+65535)&65535
+   let low=m.sp
+   busWrite(mut m,low,pc)
+   m.pc=0
    for i in 0..5 {
     let bit:u64=1<<i
-    if (pending&bit)!=0 {
-     m.ime=false
-     let pc=m.pc
-     push16(mut m,pc)
+    if (requested&bit)!=0 {
      m.pc=64+8*i
-     m.mem[65295]^=bit.to_u8()
-     return 20
+     m.mem[65295]&=(255-bit).to_u8()
+     break
     }
    }
+   return 20
   }
  }
  if m.halt {return 4}
@@ -143,25 +209,26 @@ pub fn step(mut m:Machine)->u64 {
  let hl=pair(m,2)
  if x==1 {
   if op==118 {m.bug= !m.ime && pending!=0; m.halt= !m.bug; return 4}
-  let v=reg(m,z)
+  let v=reg(mut m,z)
   setr(mut m,y,v)
   return if y==6 || z==6 {8} else {4}
  }
- if x==2 {let v=reg(m,z); alu(mut m,y,v); return if z==6 {8} else {4}}
+ if x==2 {let v=reg(mut m,z); alu(mut m,y,v); return if z==6 {8} else {4}}
  if x==0 {
   if z==0 {
    if y==0 {return 4}
-   if y==1 {let dst=word(mut m); let s=m.sp; wr(mut m,dst,s); wr(mut m,dst+1,s>>8); return 20}
-   let v=fetch(mut m)
+   if y==1 {let dst=word(mut m); let s=m.sp; busWrite(mut m,dst,s); busWrite(mut m,dst+1,s>>8); return 20}
    if y==2 {
+    m.pc=(m.pc+1)&65535
     if colorMode(m) && (m.mem[0xff4d]&1)!=0 {
      let speed=m.mem[0xff4d]&128
      m.mem[0xff4d]=speed^128
      m.mem[65284]=0
-     m.mem[98433]=0
+     m.timer=0
     }
     return 4
    }
+   let v=fetch(mut m)
    if y==3 || cond(m,y-4) {m.pc=(m.pc+signed(v))&65535; return 12}
    return 8
   }
@@ -174,13 +241,13 @@ pub fn step(mut m:Machine)->u64 {
   }
   if z==2 {
    let addr=if i<2 {pair(m,i)} else {hl}
-   if q==0 {wr(mut m,addr,a)} else {let t=rd(m,addr); m.r[7]=t}
+   if q==0 {busWrite(mut m,addr,a)} else {let t=busRead(mut m,addr); m.r[7]=t}
    if i>=2 {put(mut m,2,hl+if i==2 {1} else {65535})}
    return 8
   }
   if z==3 {let v=pair(m,i); put(mut m,i,v+if q==0 {1} else {65535}); return 8}
   if z==4 || z==5 {
-   let b=reg(m,y)
+   let b=reg(mut m,y)
    let t=(b+if z==4 {1} else {255})&255
    m.f=(m.f&16)+flag(t==0,128)+flag(z==5,64)+flag((b&15)==(if z==4 {15} else {0}),32)
    setr(mut m,y,t)
@@ -200,9 +267,9 @@ pub fn step(mut m:Machine)->u64 {
   return 4
  }
  if z==0 {
-  if y<4 {if cond(m,y) {let addr=pop16(mut m); m.pc=addr; return 20}; return 8}
+  if y<4 {if cond(m,y) {machineCycle(mut m); let addr=pop16(mut m); m.pc=addr; return 20}; return 8}
   let b=fetch(mut m)
-  if y==4 {wr(mut m,65280+b,a)} else if y==6 {let v=rd(m,65280+b); m.r[7]=v}
+  if y==4 {busWrite(mut m,65280+b,a)} else if y==6 {let v=busRead(mut m,65280+b); m.r[7]=v}
   else {
    let s=m.sp
    m.f=flag((s&15)+(b&15)>15,32)+flag((s&255)+b>255,16)
@@ -221,7 +288,7 @@ pub fn step(mut m:Machine)->u64 {
  if z==2 {
   if y<4 {let b=word(mut m); if cond(m,y) {m.pc=b; return 16}; return 12}
   let addr=if q==0 {65280+m.r[1]} else {word(mut m)}
-  if y<6 {wr(mut m,addr,a)} else {let b=rd(m,addr); m.r[7]=b}
+  if y<6 {busWrite(mut m,addr,a)} else {let b=busRead(mut m,addr); m.r[7]=b}
   return if q==0 {8} else {16}
  }
  if op==195 {let b=word(mut m); m.pc=b; return 16}
@@ -230,7 +297,7 @@ pub fn step(mut m:Machine)->u64 {
   let k=b&7
   let t=(b>>3)&7
   let mask:u64=1<<t
-  let v=reg(m,k)
+  let v=reg(mut m,k)
   if b<64 {let r=rotate(mut m,t,v); setr(mut m,k,r)}
   else if b<128 {m.f=(m.f&16)+32+flag((v&mask)==0,128)}
   else {setr(mut m,k,if b<192 {v&(255-mask)} else {v|mask})}

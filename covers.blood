@@ -1,0 +1,161 @@
+namespace orbit
+
+// Draw at a low native resolution for crisp pixel edges at every window size.
+pub struct Poster {pixels:Vec<u32>, info:Vec<u32>}
+priv fn blend(a:u32,b:u32,t:u32)->u32 {
+ let s=256-t
+ ((((a&0xff00ff)*s+(b&0xff00ff)*t)>>8)&0xff00ff)|((((a&65280)*s+(b&65280)*t)>>8)&65280)
+}
+priv fn rect(mut v:Vec<u32>,x:i32,y:i32,w:i32,h:i32,c:u32) {
+ for i in 0..h.to_u64() {
+  let py=y+i.to_i32()
+  if py<0 || py>=144 {continue}
+  for j in 0..w.to_u64() {
+   let px=x+j.to_i32()
+   if px>=0 && px<480 {v[py.to_u64()*480+px.to_u64()]=c}
+  }
+ }
+}
+priv fn block(mut v:Vec<u32>,x:i32,y:i32,n:i32,c:u32) {
+ rect(mut v,x+2,y+4,n,n,0x170e2c)
+ rect(mut v,x,y,n,n,blend(c,0xffffff,160))
+ rect(mut v,x+1,y+1,n-1,n-1,blend(c,0x130933,120))
+ rect(mut v,x+1,y+1,n-3,n-3,c)
+ rect(mut v,x+2,y+2,n-5,n-5,blend(c,0xffffff,35))
+ rect(mut v,x+2,y+2,n-6,1,blend(c,0xffffff,90))
+}
+priv fn shape(mut v:Vec<u32>,x:i32,y:i32,n:i32,mask:u64,c:u32) {
+ for j in 0..16 {
+  let i=15-j
+  if (mask&(1<<i))!=0 {block(mut v,x+(i%4).to_i32()*n,y+(i/4).to_i32()*n,n,c)}
+ }
+}
+priv fn peak(x:i32,n:i32)->i32 {
+ let v=x%(2*n)
+ if v>n {2*n-v} else {v}
+}
+pub fn poster(seed:u64)->Poster {
+ let k=seed%6
+ let top:Vec<u32> = [0x110e35,0x071f35,0x481337,0x101e33,0x180e45,0x202143]
+ let sky:Vec<u32> = [0x7b55dd,0x159495,0xe94766,0x346bbb,0x8424b5,0x73489b]
+ let glow:Vec<u32> = [0xf29ace,0xe3ce85,0xffbb5e,0x79ebe9,0xff486b,0xf590b2]
+ let moon:Vec<u32> = [0xfff5dc,0xffdfa1,0xffdf79,0xd5ffff,0xffdc75,0xffecdd]
+ let v=Vec.filled<u32>(69120,0)
+ for j in 0..144 {
+  let y=j.to_i32()
+  for i in 0..480 {
+   let x=i.to_i32()
+   let dx=x-343
+   let dy=y-63
+   let dist=dx*dx+dy*dy
+   let c=if y<59 {blend(top[k],sky[k],j.to_u32()*4)} else if y<102 {blend(sky[k],glow[k],(j.to_u32()-59)*6)} else {blend(sky[k],top[k],(j.to_u32()-102)*6)}
+   if dist<8000 {c=blend(c,glow[k],(8000-dist).to_u32()/65)}
+   if y<68 && (x*173+y*311+x*y*13)%353==0 {c=0xfffcde}
+   if dist<1156 && (y<65 || y%5<3) {c=blend(moon[k],glow[k],(j.to_u32()-29)*3)}
+   if y>101 && (x/9+y*59+x/23)%7==2 {c=blend(c,glow[k],115)}
+   if y>101 && dx*dx<(y-81)*25 && y%3==0 {c=moon[k]}
+   if y<104 && y>92-peak(x+9,33)/2-peak(x,10)/2 {c=blend(sky[k],top[k],88)}
+   if y<105 && y>106-peak(x+17,42)/2-peak(x,13)/2 {c=blend(sky[k],top[k],168)}
+   v[j*480+i]=c
+  }
+ }
+ for i in 0..26 {
+  let x=207+i.to_i32()*11
+  let y=9+(i*i*13%52).to_i32()
+  rect(mut v,x-1,y,3,1,0xffeacc)
+  rect(mut v,x,y-1,1,3,0xffffff)
+ }
+ if k==3 || k==4 {
+  for i in 0..53 {
+   let x=166+i.to_i32()*6
+   let h=9+((i*47+i*i*19)%39).to_i32()
+   let z=if x>298 && x<389 {h/3} else {h}
+   rect(mut v,x,109-z,8,z,top[k])
+   if i%3==0 {rect(mut v,x+2,103-z,1,7,top[k]);rect(mut v,x+2,102-z,1,1,0xff416d)}
+   for j in 0..(z/4).to_u64() {
+    rect(mut v,x+2,111-z+j.to_i32()*4,if j%3==0 {4} else {1},1,if j%2==0 {sky[k]} else {glow[k]})
+   }
+  }
+  let bright=k==4
+  shape(mut v,267,27,15,0x71,if bright {0xff743d} else {0x418cfe})
+  shape(mut v,330,45,18,0x72,if bright {0xc949ff} else {0x39ebe0})
+  shape(mut v,403,16,13,0x33,if bright {0xffd634} else {0x83a5ff})
+  shape(mut v,244,81,12,0x63,if bright {0x33eabc} else {0x40b7c5})
+  shape(mut v,409,75,15,0x113,if bright {0x1cb6ff} else {0x9d99ff})
+  shape(mut v,302,101,12,0x36,if bright {0xff3261} else {0x4680d5})
+  shape(mut v,366,113,10,0xf,0x49e9ee)
+ } else {
+  for j in 0..144 {
+   let x=200+j.to_i32()*2
+   let h=peak(x+23,61)/4+peak(x,16)/3
+   rect(mut v,x,144-h,2,h,0x100f26)
+   if j%6==0 && (x<307 || x>378) {
+    let n=(i32height(j))
+    for l in 0..n.to_u64() {
+     let w=l.to_i32()/4
+     rect(mut v,x-w,146-h-n+l.to_i32(),w*2+1,1,0x100f26)
+    }
+   }
+  }
+  for i in 0..6 {
+   let x=285+i.to_i32()*9
+   let y=40+(i*i%13).to_i32()
+   rect(mut v,x,y,2,1,top[k]);rect(mut v,x+2,y+1,2,1,top[k]);rect(mut v,x+4,y,2,1,top[k])
+  }
+ }
+ if k==0 {
+  // Twin engine ship
+  for i in 0..41 {
+   let z=i.to_i32()
+   let span=if z<23 {2+z/4} else {9+(z-23)*2}
+   rect(mut v,347-span,56+z,span*2,2,0x140e30)
+   rect(mut v,349-span,56+z,span*2-4,1,if z%7==0 {0xf27995} else {0xd9d0fc})
+   rect(mut v,347,56+z,span,1,0x6059aa)
+  }
+  rect(mut v,342,72,10,19,0x22194a)
+  rect(mut v,344,73,5,9,0x39edef)
+  for i in 0..2 {
+   let x=if i==0 {325} else {360}
+   rect(mut v,x,83,9,18,0x291c51)
+   rect(mut v,x+2,85,3,10,0xe25886)
+   for j in 0..7 {rect(mut v,x+j.to_i32()/2,101+j.to_i32()*2,9-j.to_i32(),2,if j<3 {0xffed93} else {0xff5a89})}
+  }
+ } else if k==1 {
+  rect(mut v,332,53,4,53,0x0c2833)
+  for i in 0..3 {
+   let y=51+i.to_i32()*17
+   let w=13+i.to_i32()*6
+   rect(mut v,334-w,y+8,2*w,14,0x10263b)
+   for n in 0..4 {rect(mut v,324+6*n.to_i32(),y+11,3,6,0xffbd75)}
+   for j in 0..9 {
+    let s=w+10-j.to_i32()*2
+    rect(mut v,334-s,y+9-j.to_i32(),s*2,2,0x11223b)
+   }
+   rect(mut v,321-w,y+5,4,4,0x11223b)
+   rect(mut v,343+w,y+5,4,4,0x11223b)
+  }
+  rect(mut v,333,41,2,13,0x14223b)
+ } else if k==2 {
+  for j in 0..47 {
+   let w=j.to_i32()*2/3
+   rect(mut v,357-w,58+j.to_i32(),w+1,1,0xfff1be)
+   rect(mut v,362,65+j.to_i32(),w/2+1,1,0xff965b)
+  }
+  rect(mut v,359,53,2,61,0x391734)
+  rect(mut v,360,53,15,5,0xff2850)
+  for i in 0..10 {rect(mut v,318+i.to_i32(),111+i.to_i32(),74-2*i.to_i32(),1,0x241428)}
+ }
+ Poster{pixels:move v,info:[40,480,4294967152,2097153,0,0,0,0,0,0]}
+}
+priv fn i32height(j:u64)->i32 {12+(j*29%45).to_i32()}
+pub fn banner(p:Poster)->Poster {
+ let v=p.pixels.clone()
+ for j in 0..144 {
+  for i in 0..340 {
+   let t=if i<72 {256} else {((340-i)*256/268).to_u32()}
+   let c=v[j*480+i]
+   v[j*480+i]=blend(c,0x12121e,t)
+  }
+ }
+ Poster{pixels:move v,info:p.info.clone()}
+}

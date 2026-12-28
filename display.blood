@@ -1,0 +1,88 @@
+namespace orbit
+
+@derive(Copy)
+pub struct Display {
+ scale:i32=0, overlay:bool=false, boost:u64=2, rewind:u64=20
+}
+pub fn readDisplay(lines:Vec<str>)->Display {
+ let d=Display{}
+ if lines.len()>5 {for i in 0..4 {if lines[5]=="$i" {d.scale=i.to_i32()}}}
+ if lines.len()>6 {d.overlay=lines[6]=="true"}
+ if lines.len()>7 {d.boost=if lines[7]=="8" {8} else if lines[7]=="4" {4} else {2}}
+ if lines.len()>8 {
+  let options:Vec<u64>=[0,5,10,20,30,60]
+  for i in 0..options.len() {if lines[8]=="${options[i]}" {d.rewind=options[i]}}
+ }
+ d
+}
+pub fn nextRewind(n:u64)->u64 {
+ if n==0 {5} else if n==5 {10} else if n==10 {20} else if n==20 {30} else if n==30 {60} else {0}
+}
+pub fn scaleName(n:i32)->str {
+ if n==1 {"Integer"} else if n==2 {"4:3"} else if n==3 {"Stretch"} else {"Native"}
+}
+@derive(Copy)
+pub struct Viewport { x:i32,y:i32,w:i32,h:i32 }
+pub fn layout(w:i32,h:i32,x:i32,y:i32)->Viewport {
+ let width=if w*y>h*x {h*x/y} else {w}
+ let height=if w*y>h*x {h} else {w*y/x}
+ Viewport{x:(w-width)/2,y:(h-height)/2,w:width,h:height}
+}
+pub fn screenArea(area:Viewport,sw:i32,sh:i32,mode:i32)->Viewport {
+ let w=area.w
+ let h=area.h
+ if mode==3 {return area}
+ let fit=if mode==2 {layout(w,h,4,3)} else {layout(w,h,sw,sh)}
+ if mode==1 && w>=sw && h>=sh {
+  let n=if w/sw<h/sh {w/sw} else {h/sh}
+  fit=Viewport{x:(w-sw*n)/2,y:(h-sh*n)/2,w:sw*n,h:sh*n}
+ }
+ fit.x+=area.x
+ fit.y+=area.y
+ fit
+}
+
+// A presentation may advance several emulated frames. Report each rate
+// independently, over the same wall-clock sample.
+@derive(Copy)
+pub struct Meter {
+ since:u64=0, draws:u64=0, steps:u64=0, fps10:u64=0, percent:u64=0, factor:u64=0
+}
+pub fn sampleRate(mut m:Meter,now:u64,hz:u64,steps:u64,rate:u64,period:u64) {
+ if steps==0 || m.factor!=steps || now<m.since {
+  m=Meter{since:now,factor:steps}
+  return
+ }
+ m.draws+=1
+ m.steps+=steps
+ let dt=now-m.since
+ if dt>=hz/2 && dt>0 {
+  m.fps10=(m.draws*10*hz+dt/2)/dt
+  m.percent=(m.steps*100*hz*period+dt*rate/2)/(dt*rate)
+  m.draws=0
+  m.steps=0
+  m.since=now
+ }
+}
+test "native, integer, stretched and forced aspect fit different screen sizes" {
+ let area=Viewport{x:12,y:7,w:960,h:540}
+ let a=screenArea(area,256,240,0)
+ assert a.w==576 && a.h==540 && a.x==204
+ let b=screenArea(area,256,240,1)
+ assert b.w==512 && b.h==480 && b.y==37
+ let c=screenArea(area,256,240,2)
+ assert c.w==720 && c.h==540
+ let d=screenArea(area,256,240,3)
+ assert d.w==960 && d.x==12
+ let tiny=screenArea(Viewport{x:0,y:0,w:80,h:80},160,144,1)
+ assert tiny.w==80 && tiny.h==72
+}
+test "meter separates presentation FPS, emulation speed and pauses" {
+ let m=Meter{}
+ for i in 0..26 {sampleRate(mut m,100+i*20,1000,4,50,1)}
+ assert m.fps10==500 && m.percent==400
+ sampleRate(mut m,700,1000,0,50,1)
+ assert m.percent==0
+ for i in 0..21 {sampleRate(mut m,800+i*25,1000,1,50,1)}
+ assert m.fps10==400 && m.percent==80
+}

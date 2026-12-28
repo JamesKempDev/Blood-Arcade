@@ -1,0 +1,393 @@
+namespace orbit
+// Windows supplies HTTPS, CNG, the per-user vault and loopback sockets.
+// Network destinations are constants, never supplied by the client file.
+pub extern service Net {
+ fn open(agent:std.ffi.CStr,kind:u32,proxy:u64,bypass:u64,flags:u32)->u64 = "InternetOpenA"
+ fn connect(h:u64,host:std.ffi.CStr,port:u16,user:u64,password:u64,service:u32,flags:u32,ctx:u64)->u64 = "InternetConnectA"
+ fn request(h:u64,method:std.ffi.CStr,@ptr path:[u8],ver:u64,refer:u64,accept:u64,flags:u32,ctx:u64)->u64 = "HttpOpenRequestA"
+ fn submit(h:u64,@ptr header:[u8],n:u32,@ptr body:[u8],size:u32)->i32 = "HttpSendRequestA"
+ fn query(h:u64,field:u32,@ptr mut value:[u32],@ptr mut bytes:[u32],index:u64)->i32 = "HttpQueryInfoA"
+ fn read(h:u64,@ptr mut data:[u8],n:u32,@ptr mut count:[u32])->i32 = "InternetReadFile"
+ fn close(h:u64)->i32 = "InternetCloseHandle"
+ fn random(h:u64,@ptr mut data:[u8],n:u32,flags:u32)->i32 = "BCryptGenRandom"
+ fn provider(@ptr mut h:[u64],@ptr alg:[u16],imp:u64,flags:u32)->i32 = "BCryptOpenAlgorithmProvider"
+ fn hash(h:u64,k:u64,kl:u32,@ptr data:[u8],n:u32,@ptr mut out:[u8],size:u32)->i32 = "BCryptHash"
+ fn release(h:u64,f:u32)->i32 = "BCryptCloseAlgorithmProvider"
+ fn vaultWrite(@ptr fields:[u64],flags:u32)->i32 = "CredWriteA"
+ fn vaultRead(name:std.ffi.CStr,t:u32,f:u32,@ptr mut out:[u64])->i32 = "CredReadA"
+ fn erase(name:std.ffi.CStr,t:u32,f:u32)->i32 = "CredDeleteA"
+ fn free(addr:u64) = "CredFree"
+ fn address(@ptr mut buf:[u8],@ptr source:[u8])->u64 = "lstrcpyA"
+ fn copy(@ptr mut buf:[u8],src:u64,count:u64)->u64 = "memcpy"
+ fn startup(ver:u16,@ptr mut data:[u8])->i32 = "WSAStartup"
+ fn cleanup()->i32 = "WSACleanup"
+ fn socket(f:i32,t:i32,p:i32)->u64 = "socket"
+ fn bind(s:u64,@ptr addr:[u8],n:i32)->i32 = "bind"
+ fn listen(s:u64,n:i32)->i32 = "listen"
+ fn local(s:u64,@ptr mut addr:[u8],@ptr mut n:[i32])->i32 = "getsockname"
+ fn mode(s:u64,cmd:u32,@ptr mut val:[u32])->i32 = "ioctlsocket"
+ fn accept(s:u64,p:u64,n:u64)->u64 = "accept"
+ fn recv(s:u64,@ptr mut b:[u8],n:i32,flags:i32)->i32 = "recv"
+ fn send(s:u64,@ptr b:[u8],n:i32,flags:i32)->i32 = "send"
+ fn shutdown(s:u64)->i32 = "closesocket"
+ fn launch(h:u64,verb:std.ffi.CStr,@ptr url:[u8],args:u64,dir:u64,n:i32)->i64 = "ShellExecuteA"
+}
+pub struct Cloud {
+ token:str="", client:str="", secret:str="", state:str="", verifier:str="", redirect:str="",
+ listener:u64=0, peer:u64=0, expires:u64=0, request:str="", note:str="",
+ folders:Vec<str> = ["root"], names:Vec<str> = ["My Drive"], ids:Vec<str> = [], items:Vec<str> = [],
+ dirs:Vec<bool> = [], page:i32=0, selected:i32=0, next:str="", loaded:bool=false, tried:bool=false, filter:str="", typing:bool=false, http:u32=0, target:i32= -1, shortcuts:Vec<Bookmark> = []
+}
+priv fn closeHandle(h:u64) needs {Net} {let _=Net.close(h)}
+priv fn https(mut status:u32,path:str,body:str,token:str)->Vec<u8> needs {Net} {
+ status=0
+ let post= !body.is_empty()
+ let h=Net.open(c"BloodArcade/0.4",0,0,0,0)
+ if h==0 {return []}
+ defer closeHandle(h)
+ let host=Net.connect(h,if post {c"oauth2.googleapis.com"} else {c"www.googleapis.com"},443,0,0,3,0,0)
+ if host==0 {return []}
+ defer closeHandle(host)
+ let url=std.bytes.of_str("$path\0")
+ let q=Net.request(host,if post {c"POST"} else {c"GET"},url,0,0,0,0x84e80000,0)
+ if q==0 {return []}
+ defer closeHandle(q)
+ let hdr=if post {"Content-Type: application/x-www-form-urlencoded\r\n"} else {"Authorization: Bearer $token\r\n"}
+ let head=std.bytes.of_str(hdr)
+ let data=std.bytes.of_str("$body\0")
+ if Net.submit(q,head,head.len().to_u32(),data,body.len().to_u32())==0 {return []}
+ let code:Vec<u32> = [0]
+ let size:Vec<u32> = [4]
+ if Net.query(q,0x20000013,mut code,mut size,0)==0 {return []}
+ status=code[0]
+ if status!=200 {return []}
+ let buf=Vec.filled<u8>(32768,0)
+ let out=std.bytes.Bytes.new()
+ while out.len()<=16777216 {
+  if Net.read(q,mut buf,32768,mut size)==0 {return []}
+  if size[0]==0 {return std.bytes.Bytes.into_vec(move out)}
+  out.push_bytes(buf[0..size[0].to_u64()])
+ }
+ []
+}
+priv fn encode(s:str)->str {
+ let hex="0123456789ABCDEF"
+ let r=std.bytes.Bytes.new()
+ for j in 0..s.len() {
+  let c=s.byte(j)
+  if (c>=65 && c<=90) || (c>=97 && c<=122) || (c>=48 && c<=57) || c==45 || c==46 || c==95 || c==126 {r.push_byte(c)}
+  else {r.push_byte(37);r.push_byte(hex.byte(c.to_u64()/16));r.push_byte(hex.byte(c.to_u64()%16))}
+ }
+ r.to_str() ?? ""
+}
+priv fn b64(data:Vec<u8>)->str {
+ let table="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+ let s=std.bytes.Bytes.new()
+ let pool:u64=0
+ let n:u64=0
+ for i in 0..data.len() {
+  pool=(pool&63)*256+data[i].to_u64()
+  n+=8
+  while n>=6 {n-=6;s.push_byte(table.byte((pool>>n)&63))}
+ }
+ if n>0 {s.push_byte(table.byte((pool<<(6-n))&63))}
+ s.to_str() ?? ""
+}
+priv fn nonce() ->str needs {Net} {
+ let bytes=Vec.filled<u8>(32,0)
+ if Net.random(0,mut bytes,32,2)!=0 {return ""}
+ b64(bytes)
+}
+priv fn challenge(verifier:str)->str needs {Net} {
+ let h:Vec<u64> = [0]
+ let alg:Vec<u16> = [83,72,65,50,53,54,0]
+ if Net.provider(mut h,alg,0,0)!=0 {return ""}
+ let digest=Vec.filled<u8>(32,0)
+ let data=std.bytes.of_str(verifier)
+ let result=Net.hash(h[0],0,0,data,data.len().to_u32(),mut digest,32)
+ Net.release(h[0],0)
+ if result!=0 {return ""}
+ b64(digest)
+}
+priv fn vault(token:str)->bool needs {Net} {
+ if token.len()>2500 || token.is_empty() {return false}
+ let name=Vec.filled<u8>(64,0)
+ let secret=Vec.filled<u8>(token.len()+1,0)
+ let target=Net.address(mut name,std.bytes.of_str("BloodArcade/Drive\0"))
+ let blob=Net.address(mut secret,std.bytes.of_str("$token\0"))
+ let fields:Vec<u64> = [4294967296,target,0,0,token.len(),blob,2,0,0,0]
+ let ok=Net.vaultWrite(fields,0)
+ ok!=0 && name[0]==66 && secret[0]!=0
+}
+priv fn savedToken()->str needs {Net} {
+ let ptr:Vec<u64> = [0]
+ if Net.vaultRead(c"BloodArcade/Drive",1,0,mut ptr)==0 {return ""}
+ defer Net.free(ptr[0])
+ let b=Vec.filled<u8>(16,0)
+ Net.copy(mut b,ptr[0]+32,16)
+ let size=b[0].to_u64()+b[1].to_u64()*256
+ if size==0 || size>2500 {return ""}
+ let p:u64=0
+ for i in 0..8 {p|=b[8+i].to_u64()<<(i*8)}
+ if p==0 {return ""}
+ let buf=Vec.filled<u8>(size,0)
+ Net.copy(mut buf,p,size)
+ std.text.from_utf8(buf) ?? ""
+}
+priv fn field(c:std.json.Cursor,k:str)->str fails {std.json.Bad} {c.field(k)?.as_str()?}
+
+priv fn configure(mut c:Cloud) ->bool needs {std.sys.Fs,std.sys.Env} {
+ let .Some(local)=std.sys.Env.var("LOCALAPPDATA") else {return false}
+ let data=std.sys.Fs.read("$local/Blood Arcade/google-client.json") ?? []
+ let .Ok(config)=(try std.json.Cursor.new(data).field("installed")) else {return false}
+ c.client=field(config,"client_id") ?? ""
+ c.secret=field(config,"client_secret") ?? ""
+ c.client.ends_with(".apps.googleusercontent.com") && !c.secret.is_empty()
+}
+priv fn exchange(mut c:Cloud,grant:str)->bool needs {Net} {
+ let id=encode(c.client)
+ let secret=encode(c.secret)
+ let data=https(mut c.http,"/token","client_id=$id&client_secret=$secret&$grant","")
+ let result=std.json.Cursor.new(data)
+ c.token=field(result,"access_token") ?? ""
+ let refresh=field(result,"refresh_token") ?? ""
+ if !refresh.is_empty() && !vault(refresh) {c.note="Signed in for this session only."}
+ !c.token.is_empty()
+}
+priv fn renew(mut c:Cloud)->bool needs {Net} {
+ let t=savedToken()
+ if t.is_empty() {return false}
+ exchange(mut c,"grant_type=refresh_token&refresh_token=${encode(t)}")
+}
+pub fn cancelLogin(mut c:Cloud) needs {Net} {
+ if c.peer!=0 {Net.shutdown(c.peer); c.peer=0}
+ if c.listener!=0 {Net.shutdown(c.listener);Net.cleanup();c.listener=0}
+ c.verifier=""
+ c.state=""
+ c.request=""
+}
+priv fn loopback(mut c:Cloud)->bool needs {Net} {
+ let info=Vec.filled<u8>(512,0)
+ if Net.startup(514,mut info)!=0 {return false}
+ let s=Net.socket(2,1,6)
+ if s==std.u64.MAX {Net.cleanup();return false}
+ c.listener=s
+ let addr:Vec<u8> = [2,0,0,0,127,0,0,1,0,0,0,0,0,0,0,0]
+ let n:Vec<i32> = [16]
+ let mode:Vec<u32> = [1]
+ if Net.bind(s,addr,16)!=0 || Net.local(s,mut addr,mut n)!=0 || Net.mode(s,0x8004667e,mut mode)!=0 || Net.listen(s,3)!=0 {cancelLogin(mut c);return false}
+ let port=addr[2].to_u64()*256+addr[3].to_u64()
+ c.redirect="http://127.0.0.1:$port/"
+ true
+}
+pub fn reconnect(mut c:Cloud) needs {Net,std.sys.Fs,std.sys.Env} {
+ if c.tried || c.listener!=0 || !c.token.is_empty() {return}
+ c.tried=true
+ if configure(mut c) {let _=renew(mut c)}
+}
+pub fn signIn(mut c:Cloud,now:u64) needs {Net,std.sys.Fs,std.sys.Env} {
+ if !configure(mut c) {c.note="Place google-client.json in %LOCALAPPDATA% / Blood Arcade.";return}
+ if renew(mut c) {c.note="Connected";return}
+ if !loopback(mut c) {c.note="Cannot open local callback port.";return}
+ c.state=nonce()
+ c.verifier=nonce()
+ let hash=challenge(c.verifier)
+ if hash.is_empty() || c.verifier.is_empty() || c.state.is_empty() {cancelLogin(mut c);c.note="Windows security services unavailable.";return}
+ let link="https://accounts.google.com/o/oauth2/v2/auth?client_id=${encode(c.client)}&redirect_uri=${encode(c.redirect)}&response_type=code&scope=https%3A%2F%2Fwww.googleapis.com%2Fauth%2Fdrive.readonly&access_type=offline&prompt=consent&state=${c.state}&code_challenge=$hash&code_challenge_method=S256\0"
+ c.expires=now+240000
+ c.note="Complete sign-in in your browser."
+ if Net.launch(0,c"open",std.bytes.of_str(link),0,0,1)<=32 {cancelLogin(mut c);c.note="Browser unavailable."}
+}
+priv fn callback(line:str,state:str)->str {
+ if !line.starts_with("GET /?") || state.is_empty() {return ""}
+ let parts=line.split(" ")
+ if parts.len()<3 {return ""}
+ let url=parts[1]
+ let params=url[2..url.len()].clone().split("&")
+ let valid=false
+ let code=""
+ for i in 0..params.len() {
+  let f=params[i]
+  if f=="state=$state" {valid=true}
+  if f.starts_with("code=") {code=f[5..f.len()].clone()}
+ }
+ if valid {code} else {""}
+}
+pub fn pollLogin(mut c:Cloud,now:u64) needs {Net} {
+ if c.listener==0 {return}
+ if now>c.expires {cancelLogin(mut c);c.note="Sign-in expired.";return}
+ if c.peer==0 {
+  let s=Net.accept(c.listener,0,0)
+  if s==std.u64.MAX {return}
+  c.peer=s
+ }
+ let data=Vec.filled<u8>(8192,0)
+ let n=Net.recv(c.peer,mut data,8192,0)
+ if n<0 {return}
+ if n>0 {c.request.push(std.text.from_utf8_slice(data[0..n.to_u64()]) ?? "")}
+ if n>0 && c.request.len()<16384 && !c.request.contains("\r\n") {return}
+ let code=callback(c.request,c.state)
+ let reply=std.bytes.of_str("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nCache-Control: no-store\r\nConnection: close\r\n\r\nReturn to Blood Arcade to check your connection.")
+ Net.send(c.peer,reply,reply.len().to_i32(),0)
+ Net.shutdown(c.peer)
+ c.peer=0
+ c.request=""
+ if code.is_empty() {c.note="No valid grant. Retry or cancel sign-in.";return}
+ let body="grant_type=authorization_code&redirect_uri=${encode(c.redirect)}&code_verifier=${c.verifier}&code=$code"
+ cancelLogin(mut c)
+ c.note="Connected"
+ if !exchange(mut c,body) {c.note="Sign-in failed. Check client settings and try again."}
+}
+@derive(std.Json)
+pub struct Bookmark {ids:Vec<str> = [],names:Vec<str> = []}
+priv fn validPin(pin:Bookmark)->bool {
+ pin.ids.len()>0 && pin.ids.len()==pin.names.len() && pin.ids[0]=="root"
+}
+pub fn readPin(mut c:Cloud) needs {std.sys.Fs} {
+ let data=std.sys.Fs.read_text("drive.local.json") ?? ""
+ c.shortcuts=std.json.decode<Vec<Bookmark>>(data) ?? []
+ if c.shortcuts.len()<2 {c.shortcuts.push(Bookmark{})}
+ if c.shortcuts.len()<2 {c.shortcuts.push(Bookmark{})}
+ for j in 0..c.shortcuts.len() {
+  if !validPin(c.shortcuts[j]) {c.shortcuts[j]=Bookmark{}}
+ }
+}
+pub fn linked(c:Cloud,i:u64)->bool {
+ i<c.shortcuts.len() && validPin(c.shortcuts[i])
+}
+pub fn here(c:Cloud,i:u64)->bool {
+ if !linked(c,i) {return false}
+ let ids=c.shortcuts[i].ids
+ ids[ids.len()-1]==c.folders[c.folders.len()-1]
+}
+pub fn jump(mut c:Cloud,i:u64) {
+ c.target=i.to_i32()
+ if linked(c,i) {
+  c.folders=c.shortcuts[i].ids.clone()
+  c.names=c.shortcuts[i].names.clone()
+ } else {
+  c.folders=["root"]
+  c.names=["My Drive"]
+ }
+ c.loaded=false
+ c.filter=""
+ c.typing=false
+ c.selected=0
+}
+pub fn togglePin(mut c:Cloud,i:u64) needs {std.sys.Fs} fails {std.sys.IoError} {
+ let data=std.json.encode(c.shortcuts)
+ let updated=std.json.decode<Vec<Bookmark>>(data) ?? []
+ if updated.len()<=i {
+  let extra=i+1-updated.len()
+  updated.reserve(extra)
+  for j in 0..extra {updated.push(Bookmark{})}
+ }
+ if here(c,i) {updated[i]=Bookmark{}}
+ else {updated[i]=Bookmark{ids:c.folders.clone(),names:c.names.clone()}}
+ std.sys.Fs.write("drive.local.json",std.bytes.of_str(std.json.encode(updated)))?
+ c.shortcuts=move updated
+ c.target=i.to_i32()
+}
+pub fn disconnect(mut c:Cloud) needs {Net,std.sys.Fs} {
+ cancelLogin(mut c)
+ let removed=Net.erase(c"BloodArcade/Drive",1,0)
+ c=Cloud{tried:true}
+ if (std.sys.Fs.exists("drive.local.json") ?? false) && !(try std.sys.Fs.remove("drive.local.json")).is_ok() {c.note="Sign-in cleared. Unable to clear local folder shortcuts."}
+ if removed==0 && !savedToken().is_empty() {c.note="Remove BloodArcade/Drive from Windows Credential Manager."}
+ readPin(mut c)
+}
+priv fn fetchGoogle(mut c:Cloud,path:str)->Vec<u8> needs {Net} {
+ let bytes=https(mut c.http,path,"",c.token)
+ if !bytes.is_empty() {return bytes}
+ if c.http==401 && renew(mut c) {return https(mut c.http,path,"",c.token)}
+ []
+}
+pub fn downloadGame(mut c:Cloud,id:str)->Vec<u8> needs {Net} {
+ if c.token.is_empty() {return []}
+ fetchGoogle(mut c,"/drive/v3/files/${encode(id)}?alt=media&supportsAllDrives=true")
+}
+priv fn parsePage(mut c:Cloud,data:Vec<u8>)->bool fails {std.json.Bad} {
+ let root=std.json.Cursor.new(data)
+ let list=root.field("files")?
+ let names=Vec.new<str>()
+ let ids=Vec.new<str>()
+ let dirs=Vec.new<bool>()
+ while list.next_elem()? is .Some(item) {
+  let name=field(item,"name")?
+  let dir=field(item,"mimeType")?=="application/vnd.google-apps.folder"
+  if dir || valid(name) {
+   names.push(move name)
+   ids.push(field(item,"id")?)
+   dirs.push(dir)
+  }
+ }
+ c.next=field(root,"nextPageToken") ?? ""
+ c.items=move names
+ c.ids=move ids
+ c.dirs=move dirs
+ c.loaded=true
+ c.filter=""
+ c.typing=false
+ c.selected=0
+ c.page=0
+ true
+}
+pub fn browse(mut c:Cloud,more:bool) needs {Net} {
+ let id=c.folders[c.folders.len()-1]
+ let filter=encode("'$id' in parents and trashed=false")
+ let cursor=if more {encode(c.next)} else {""}
+ let page=fetchGoogle(mut c,"/drive/v3/files?q=$filter&fields=nextPageToken%2Cfiles%28id%2Cname%2CmimeType%29&orderBy=folder%2Cname_natural&pageSize=1000${if more {"&pageToken=$cursor"} else {""}}")
+ if !(parsePage(mut c,page) ?? false) {
+  c.loaded=true
+  c.items=[]
+  c.next=""
+  c.note=if c.http==403 {"Access denied. Enable Google Drive API in the OAuth project, then refresh."} else if c.http==401 {"Sign-in expired. Disconnect and sign in again."} else {"Cannot list files. Check your internet connection or permissions."}
+ } else {c.note=""}
+}
+test "OAuth PKCE reference and callback state" {
+ provide {Net} {
+  assert challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")=="E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+  assert nonce().len()==43
+  let c=Cloud{}
+  assert loopback(mut c)
+  cancelLogin(mut c)
+ }
+ assert callback("GET /?code=abc&state=a HTTP/1.1","b")==""
+ assert callback("GET /?state=a&code=4%2Fx HTTP/1.1","a")=="4%2Fx"
+}
+test "Drive file filtering" {
+ let c=Cloud{}
+ let bytes=std.bytes.of_str("""
+{"files":[{"name":"a.gb","id":"123","mimeType":"application/octet-stream"},{"name":"readme.txt","id":"abc","mimeType":"text/plain"}]}
+""")
+ assert parsePage(mut c,bytes)?
+ assert c.ids.len()==1
+}
+
+test "folder shortcut persists only navigation data" {
+ provide {std.sys.MemFs} {
+  let c=Cloud{}
+  c.folders.push("sample")
+  c.names.push("Games")
+  togglePin(mut c,0)?
+  let d=Cloud{}
+  readPin(mut d)
+  assert linked(d,0)
+  assert !linked(d,1)
+  jump(mut d,0)
+  assert d.names[1]=="Games"
+  d.folders.push("color")
+  d.names.push("Color")
+  togglePin(mut d,1)?
+  assert here(d,1)
+  assert !here(d,0)
+  jump(mut d,0)
+  assert here(d,0)
+  togglePin(mut d,0)?
+  readPin(mut d)
+  assert !linked(d,0)
+  assert linked(d,1)
+  jump(mut d,1)
+  assert d.names[2]=="Color"
+ }
+}
