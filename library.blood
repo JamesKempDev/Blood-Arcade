@@ -11,7 +11,10 @@ priv fn storeCatalog(mut a:App) needs {std.sys.Fs} {
  if !writeCatalog(a.catalog) {toast(mut a,"Could not save library changes. Check disk space.")}
 }
 priv fn trimmedTitle(s:str)->str {
- s.replace(" (SGB Enhanced)","").replace(" (World)","").replace(" (Rev A)","").replace(".zip","").replace(".ZIP","").replace(".nes","").replace(".NES","").replace(".gbc","").replace(".GBC","").replace(".gb","").replace(".GB","").replace("_"," ")
+ let name=s.replace(" (SGB Enhanced)","").replace(" (World)","").replace(" (Rev A)","").replace("_"," ")
+ let short=lower(name)
+ for ext in [".zip",".nes",".gbc",".gb",".sms",".gg"] {if short.ends_with(ext) && name.len()>ext.len() {return name[0..name.len()-ext.len()].clone()}}
+ name
 }
 // Labels are looked up every frame, so keep the finished text.
 priv fn refreshTitles(mut a:App) {
@@ -31,8 +34,11 @@ priv fn catalogGames(mut a:App,now:u64) needs {std.sys.Fs} {
  let fresh=false
  for i in 0..a.keys.len() {
   // The first run has no history of arrivals, so file dates stand in.
-  let when=if i<4 {0} else if first {fileSeconds("Games/${a.names[i]}")} else {now}
-  if noteGame(mut a.catalog,a.keys[i],when) {fresh=true}
+  let when=if i<DEMOS {0} else if first {fileSeconds("Games/${a.names[i]}")} else {now}
+  if !noteGame(mut a.catalog,a.keys[i],when) {continue}
+  fresh=true
+  // Someone who put the demos away does not want a new one either.
+  if i>0 && i<DEMOS && !first && isHidden(a.catalog,a.keys[0]) {setHidden(mut a.catalog,a.keys[i],true)}
  }
  if fresh {storeCatalog(mut a)}
  refreshTitles(mut a)
@@ -57,6 +63,7 @@ priv fn visible(a:App)->Vec<i32> {
  let v=Vec.new<i32>()
  let rank=Vec.filled<u64>(a.names.len(),0)
  let q=lower(a.query)
+ let systems=systemNames()
  for j in 0..a.names.len() {
   let i=j.to_i32()
   rank[j]=orderValue(a,i)
@@ -67,9 +74,7 @@ priv fn visible(a:App)->Vec<i32> {
   if a.tab==0 && a.view>0 && !inGroup(a.catalog.groups[a.view.to_u64()-1],a.keys[j]) {continue}
   if a.tab==1 && !star(a,i) {continue}
   if a.tab==2 && touched(a,i)==0 && a.names[j]!=a.recent {continue}
-  if a.tab==3 && a.systems[j]!="Game Boy" {continue}
-  if a.tab==4 && a.systems[j]!="Game Boy Color" {continue}
-  if a.tab==5 && a.systems[j]!="NES" {continue}
+  if a.tab>=3 && a.tab<TAB_DRIVE && a.systems[j]!=systems[a.tab.to_u64()-3] {continue}
   if q.is_empty() || a.folded[j].contains(q) || lower(a.names[j]).contains(q) {v.push(i)}
  }
  v.sort_by { x,y =>
@@ -88,12 +93,12 @@ priv fn viewName(a:App)->str {
  if a.view<0 {"Hidden games"} else if a.view>0 {a.catalog.groups[a.view.to_u64()-1].name.clone()} else {"All games"}
 }
 priv fn demosHidden(a:App)->bool {
- for i in 0..4 {if !isHidden(a.catalog,a.keys[i]) {return false}}
+ for i in 0..DEMOS {if !isHidden(a.catalog,a.keys[i]) {return false}}
  true
 }
 priv fn toggleDemos(mut a:App) needs {std.sys.Fs} {
  let hide= !demosHidden(a)
- for i in 0..4 {setHidden(mut a.catalog,a.keys[i],hide)}
+ for i in 0..DEMOS {setHidden(mut a.catalog,a.keys[i],hide)}
  storeCatalog(mut a)
 }
 priv fn toggleHidden(mut a:App) needs {std.sys.Fs} {
@@ -110,8 +115,8 @@ priv fn shotIndex(mut a:App,i:i32,load:bool)->u64 needs {std.sys.Fs} {
  for j in 0..a.shots.len() {if a.shots[j].key==key {return j}}
  if !load || a.loadedShot {return a.shots.len()}
  a.loadedShot=true
- let area=screenOf(a.systems[i.to_u64()])
  let pixels=std.json.decode<Vec<u32>>(std.sys.Fs.read_text("$key.preview") ?? "") ?? []
+ let area=shotArea(a.systems[i.to_u64()],pixels.len())
  if !worthShowing(pixels,(area.w*area.h).to_u64()) {pixels=[]}
  a.shots.push(Shot{key:key.clone(),pixels:move pixels})
  a.shots.len()-1
@@ -345,7 +350,7 @@ test "hidden games leave every section but their own list" {
  let a=testLibrary()
  a.fav="|d.gb|"
  setHidden(mut a.catalog,"k3",true)
- for tab in [0i32,1,2,3,4,5] {
+ for tab in [0i32,1,2,3,4,5,6,7] {
   a.tab=tab
   assert !visible(a).contains(3)
  }

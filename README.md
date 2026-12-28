@@ -1,31 +1,32 @@
-# Blood Arcade 0.6.1 for Windows x64
+# Blood Arcade 0.7.0 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
 ## Play
 
-Blood Arcade plays Game Boy, Game Boy Color and NES cartridges. Drop a .nes, .gb, .gbc or .zip onto the library or click Add games, copy the file to Games and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. ZIP files must contain exactly one .nes, .gb or .gbc entry, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32 and read in memory. File imports skip identical filenames. Use simple ASCII filenames.
+Blood Arcade plays Game Boy, Game Boy Color, NES, Master System and Game Gear cartridges. Drop a .gb, .gbc, .nes, .sms, .gg or .zip onto the library or click Add games, copy the file to Games and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. ZIP files must contain exactly one .gb, .gbc, .nes, .sms or .gg entry, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32 and read in memory. File imports skip identical filenames. Use simple ASCII filenames.
 
-Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo and Nova Drop is a built-in NES demo.
+Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo, Nova Drop is for the NES, Coral Dive for the Master System and Ember Run for the Game Gear.
 
-By default, use arrow keys, X and Z for A and B, S and A for turbo A and B, Enter for Start and Shift for Select. Space pauses Blood Arcade and Esc suspends in memory. See Controls to change the game buttons or use an XInput controller. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. Nova Drop has sound. The handheld demos are silent.
+By default, use arrow keys, X and Z for A and B, S and A for turbo A and B, Enter for Start and Shift for Select. Space pauses Blood Arcade and Esc suspends in memory. See Controls to change the game buttons or use an XInput controller. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. Nova Drop, Coral Dive and Ember Run have sound. The Game Boy demos are silent.
 
 ## Organise the library
 
 - **Sort:** click the sort button to cycle Name, Last played, Most played and Newest. The app remembers it. Newest uses the date a game first appeared in the library. Games already there the first time 0.5.5 runs use their file dates.
 - **Rename:** open a game's Details and choose Rename or press F2. Only the library changes, and the file keeps its name. Clear the text to go back. Search finds both names.
-- **Hide:** choose Hide or press H in Details. Hidden games leave every section. Choose Show, then Hidden games, to find one and unhide it. Settings can hide or show the four demos together.
+- **Hide:** choose Hide or press H in Details. Hidden games leave every section. Choose Show, then Hidden games, to find one and unhide it. Settings can hide or show the six demos together.
 - **Collections:** choose Collections or press C in Details to put a game in your own groups. Use Show in the Library section to browse a collection, create one, rename it with F2 or delete it with Delete. Deleting a collection keeps its games.
 
 These choices follow the cartridge contents, like saves, and live in library.local.json beside the executable. If that file is ever unreadable, it is kept as library-damaged.local.json and the library starts fresh.
 
 ## Controls
 
-Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Game Boy, Game Boy Color and NES keep separate mappings for the keyboard and controller, stored in orbit.ini. NES Player 2 has its own list too.
+Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Each system keeps its own mapping for the keyboard and controller, stored in orbit.ini. Player 2 has one list, used by the NES and the Master System.
 
 - Pick a cell and press Enter or A, then press the new key or button. Esc cancels, and listening stops after 8 seconds.
 - A key or button already used by another game button trades places with it. Delete or X clears a cell.
 - **Turbo A** and **Turbo B** repeat while held. Turbo speed cycles 7, 10 and 15 presses per second of game time and applies to every system.
+- On the Sega systems Z is button 1 and X is button 2. A controller uses B for button 1 and A for button 2. Enter is Pause on the Master System and Start on the Game Gear. The console's Reset button has no key until you set one.
 - **Copy** replaces the mapping of the system named on the button. **Reset to defaults** restores the selected system. Both ask for a second press.
 
 The keys on this screen are fixed, and Esc, F6 and the other player shortcuts cannot be mapped to a game. A reset is therefore always within reach of the keyboard. The A and B swap from earlier versions carries over.
@@ -39,20 +40,20 @@ The keys on this screen are fixed, and Esc, F6 and the other player shortcuts ca
 | LT / RT | Previous / next page | Turbo B / turbo A |
 | Start | On-screen letters for search. Rename in Details. | Start |
 | Back | Show list in Library, Collections in Details, link folder or open Drive in a system section, more results in Drive | Select |
-| Left stick click | Change sort order. Hide in Details. Link the NES folder in Drive. | Unassigned |
+| Left stick click | Change sort order. Hide in Details. Link the NES folder in Drive. X links a Sega folder when you opened Drive from that section. | Unassigned |
 | Right stick click | Refresh | Pause. B then returns to the library. |
 
 LB, RB, Y and right stick click are reserved during a game. The rest can be mapped. Setting up or disconnecting Google Drive still needs a mouse or keyboard.
 
 **While paused**, the controller works the player's own menus. Click the right stick to pause, move the white outline with the D-pad or left stick and press A to choose. This covers Graphics, Display, Controls, save and load, volume, save slots, fullscreen and End session. B goes back one step: out of fullscreen, then out of a panel, then to the library. In Graphics, hold X to compare with the original frame. Press the right stick again to resume from anywhere.
 
-## NES setup
+## Console setup
 
-Press **F7** or click **Setup** while an NES game is open.
+Press **F7** or click **Setup** while an NES or Master System game is open. The light gun choice is for the NES only.
 
-- **Second player:** a second XInput controller plays as player 2. On the keyboard, player 2 uses I, J, K and L to move, O and U for A and B, P for Start and Y for Select. Change any of these under NES Player 2 in Controls. **Your controls** swaps the two players, which helps when a game wants one person on the second controller.
+- **Second player:** a second XInput controller plays as player 2. On the keyboard, player 2 uses I, J, K and L to move, O and U for A and B, P for Start and Y for Select. Change any of these under Player 2 in Controls. **Your controls** swaps the two players, which helps when a game wants one person on the second controller.
 - **Light gun:** aim with the mouse. Left click fires. Right click fires away from the screen, which some games use to reload. While the gun is on, clicking the picture in fullscreen fires instead of leaving, so use Esc or F11 to return. Auto turns the gun on for games known to use one, going by the cartridge header or file name.
-- **TV standard:** European games ran at 50 Hz and slower music speed. Auto goes by the cartridge header, then by names such as (Europe) or (E). Choose 50 Hz or 60 Hz if it guesses wrong.
+- **TV standard:** European games ran at 50 Hz and slower music speed. Auto goes by the NES cartridge header, then by names such as (Europe) or (E). Master System cartridges do not say, so only the name counts there. Choose 50 Hz or 60 Hz if it guesses wrong.
 
 The gun and TV choices are kept for each game in nes.local.json beside the executable. Loading a save does not change them.
 
@@ -85,7 +86,8 @@ Click **Graphics** or press **F4** during play. Changes preview immediately, eve
 
 - **Game Boy** offers Mint LCD, Classic green, Monochrome, Pocket, Amber, Ice blue and Lavender. The same palette is available in library settings.
 - **Game Boy Color** offers Off, Soft and LCD colour correction. These are aesthetic approximations of a handheld screen, not calibration profiles.
-- **NES** uses its own television colours, so it has no palette or LCD correction.
+- **Game Gear** has the same colour correction choices as Game Boy Color.
+- **NES** and **Master System** use their own television colours, so they have no palette or LCD correction.
 - **LCD grid** and **Ghosting** each have Off, Light, Medium and Strong settings. The grid needs at least 3x enlargement in both directions. Ghosting blends successive displayed frames and stops accumulating while paused.
 - **Reset graphics** clears the shared grid and ghosting settings and resets the active system's palette or colour correction.
 
@@ -105,7 +107,7 @@ Press **Tab** or **Y**, or click **Save slots**. The game stops while you browse
 
 Saving over an occupied slot requires a second press. The slot state includes cartridge RAM. Loading an earlier save can replace subsequent battery progress. Files live in Saves alongside the quick state and automatic resume, with extensions .slot1 through .slot6. The cartridge content determines the save key for both local and Drive games. No ROM is stored in a snapshot.
 
-At the default setting the player keeps up to 300 checkpoints in RAM, one every four emulated frames, or about 20 seconds at 60 Hz. For the handhelds this uses roughly 45–95 MiB when full, depending on cartridge RAM. An NES game needs about 45 MiB. A full 60-second buffer requires roughly three times that amount.
+At the default setting the player keeps up to 300 checkpoints in RAM, one every four emulated frames, or about 20 seconds at 60 Hz. For the handhelds this uses roughly 45–95 MiB when full, depending on cartridge RAM. An NES, Master System or Game Gear game needs about 45 to 60 MiB. A full 60-second buffer requires roughly three times that amount.
 
 F5 writes one quick state per ROM. F9 restores that snapshot, including cartridge RAM. Save your current progress before replacing an older state. The quick save and automatic resume file formats are unchanged from 0.4.2. Only use trusted local files. Returning to the library or exiting writes a separate automatic resume point and last-frame preview. Restart starts from the cartridge with its battery save. End session clears automatic resume. F5 and F9 remain independent.
 
@@ -127,6 +129,12 @@ Reads iNES and NES 2.0 files. Supported boards:
 
 The extra sound channels of MMC5, VRC6, Namco 163 and Sunsoft 5B are included. Their loudness against the console's own sound is approximate. The library shows the board of each game and marks the ones it cannot run. Not supported: the Famicom Disk System, which needs Nintendo's own firmware, the VRC7 sound chip, adapters for four players and the rarer boards missing from the table. The picture is the full 256 by 240 frame, so some games show clutter at the edges that a television would have hidden. Choose 4:3 scaling for the shape of a television picture.
 
+### Master System and Game Gear
+
+Reads .sms and .gg files from 8 KB to 4 MB, with or without a 512-byte copier header. Supported cartridges are plain ones, the Sega board with its battery RAM, the Codemasters board and the common Korean board. The file extension decides the system. A ZIP goes by the name inside it. Pictures of 192, 224 and 240 lines work, as does the older picture mode that a few early games use. A name containing (Japan) makes the console report itself as a Japanese one.
+
+Not supported: the FM sound unit, the light gun, the paddle and 3-D glasses, the Game Gear link cable and the few baseball games that save to a special memory chip. No firmware is needed or used.
+
 ### Game Boy and Game Boy Color
 
 Game Boy and Game Boy Color modes are selected by cartridge header, including dual-mode games. Color rendering uses the cartridge's native palettes. Supports ROM-only, MBC1, MBC2, MBC3 and MBC5 including banked RAM and the MBC3 clock. No Super Game Boy borders, link cable, rumble, unusual multicarts or special chips. CPU timing, LCD effects, audio envelopes and mixing are approximate. Four-channel audio is generated at 32768 Hz. No claim of cycle accuracy. Windows XInput import libraries may produce a linker warning for DllMain.
@@ -144,7 +152,8 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - display.blood handles frame layout, player preferences and the performance meter. Each session supplies its source dimensions and native frame rate as rate divided by period.
 - timeline.blood owns a bounded generic rewind buffer. slots.blood defines the generic save container, preview model and slot controls. Future cores provide checkpoint capture, validation, restoration and a frame with its own dimensions.
 - gameboy.blood, color.blood and video.blood implement the interpreter and display.
-- nes.blood holds the NES bus, DMA and frame loop. cpu.blood, ppu.blood, apu.blood and pak.blood hold its processor, picture, sound and cartridge boards. mmc5.blood holds the MMC5 board and chips.blood the extra sound chips. state.blood handles snapshots and battery files. setup.blood keeps the light gun and TV choices. nesdemo.blood is the Nova Drop cartridge.
+- nes.blood holds the NES bus, DMA and frame loop. cpu.blood, ppu.blood, apu.blood and pak.blood hold its processor, picture, sound and cartridge boards. mmc5.blood holds the MMC5 board and chips.blood the extra sound chips. state.blood handles snapshots and battery files. setup.blood keeps the light gun and TV choices for both consoles. nesdemo.blood is the Nova Drop cartridge.
+- sega.blood holds the Master System and Game Gear memory, ports, cartridge boards and frame loop. z80.blood, vdp.blood and psg.blood hold their processor, picture and sound. segastate.blood handles snapshots and battery files. segademo.blood is the Coral Dive and Ember Run cartridges, and segatest.blood holds tests.
 - cartridge.blood and save.blood handle banking, RTC, battery files and states.
 - audio.blood generates samples and stream.blood submits them to Windows.
 - zip.blood decodes archives. demo.blood and verification.blood provide cartridge fixtures and tests.

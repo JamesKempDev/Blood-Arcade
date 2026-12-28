@@ -93,45 +93,55 @@ priv fn inflate(data:Vec<u8>,limit:u64)->Vec<u8> {
 }
 priv fn le(z:Vec<u8>,at:u64)->u64 {z[at].to_u64()+256*z[at+1].to_u64()}
 priv fn longLE(z:Vec<u8>,at:u64)->u64 {le(z,at)+65536*le(z,at+2)}
-priv fn nesName(z:Vec<u8>,from:u64,to:u64)->bool {
- to>=from+4 && z[to-4]==46 && (z[to-3]|32)==110 && (z[to-2]|32)==101 && (z[to-1]|32)==115
+// A game taken out of its archive, with the name it had inside.
+pub struct Loaded {data:Vec<u8> = [],name:str=""}
+priv fn gameName(z:Vec<u8>,from:u64,to:u64)->str {
+ let name=lower(std.text.from_utf8_slice(z[from..to]) ?? "")
+ for ext in [".gb",".gbc",".nes",".sms",".gg"] {if name.ends_with(ext) && name.len()>=ext.len() {return name}}
+ ""
 }
-pub fn unpack(z:Vec<u8>)->Vec<u8> {
- if z.len()<22 {return []}
+priv fn unpack(z:Vec<u8>)->Vec<u8> {
+ let game=unpackGame(z)
+ move game.data
+}
+pub fn unpackGame(z:Vec<u8>)->Loaded {
+ if z.len()<22 {return Loaded{}}
  let end=z.len()-22
  while longLE(z,end)!=0x06054b50 {
-  if end==0 || z.len()-end>65557 {return []}
+  if end==0 || z.len()-end>65557 {return Loaded{}}
   end-=1
  }
  let at=longLE(z,end+16)
  let result=Vec.new<u8>()
+ let inside=""
  for i in 0..le(z,end+10) {
-  if at+46>end || longLE(z,at)!=0x02014b50 {return []}
+  if at+46>end || longLE(z,at)!=0x02014b50 {return Loaded{}}
   let tail=at+46+le(z,at+28)
-  if tail>end {return []}
-  let ext=if tail>=at+50 && (z[tail-1]|32)==99 {tail-1} else {tail}
-  if (ext>=at+49 && z[ext-3]==46 && (z[ext-2]|32)==103 && (z[ext-1]|32)==98) || nesName(z,at+46,tail) {
-   if result.len()!=0 || (le(z,at+8)&1)!=0 {return []}
+  if tail>end {return Loaded{}}
+  let name=gameName(z,at+46,tail)
+  if !name.is_empty() {
+   if result.len()!=0 || (le(z,at+8)&1)!=0 {return Loaded{}}
    let head=longLE(z,at+42)
-   if head+30>at || longLE(z,head)!=0x04034b50 {return []}
+   if head+30>at || longLE(z,head)!=0x04034b50 {return Loaded{}}
    let start=head+30+le(z,head+26)+le(z,head+28)
    let size=longLE(z,at+24)
    let stop=start+longLE(z,at+20)
-   if stop>at || size<16384 || size>8388608 || stop-start>9437184 {return []}
+   if stop>at || size<(if name.ends_with(".sms") || name.ends_with(".gg") {8192} else {16384}) || size>8388608 || stop-start>9437184 {return Loaded{}}
    let method=le(z,at+10)
    if method==0 {result=z.slice(start,stop)}
    else if method==8 {result=inflate(z.slice(start,stop),size)}
-   if result.len()!=size {return []}
+   if result.len()!=size {return Loaded{}}
    let crc:u64=4294967295
    for j in 0..size {
     crc^=result[j].to_u64()
     for k in 0..8 {crc=(crc>>1)^if (crc&1)!=0 {0xedb88320} else {0}}
    }
-   if (crc^4294967295)!=longLE(z,at+16) {return []}
+   if (crc^4294967295)!=longLE(z,at+16) {return Loaded{}}
+   inside=move name
   }
   at=tail+le(z,at+30)+le(z,at+32)
  }
- result
+ Loaded{data:move result,name:move inside}
 }
 test "reject truncated archives" {
  assert unpack([]).is_empty()

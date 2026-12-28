@@ -175,10 +175,15 @@ priv fn gunLight(n:Nes)->bool {
 pub fn setRegion(mut n:Nes,pal:bool) {n.ppu.last=if pal {311} else {261}}
 pub fn europeanRom(rom:Vec<u8>,name:str)->bool {
  if (rom[7]&12)==8 {return (rom[12]&3)==1}
- let s=name.lower()
- if s.contains("usa") || s.contains("world") || s.contains("(u)") || s.contains("ntsc") {return false}
- for word in ["(europe","(e)","(pal","(uk","(germany","(france","(spain","(italy","(sweden","(australia","(scandinavia","[pal]"] {if s.contains(word) {return true}}
- (rom[9]&1)==1
+ let home=nameRegion(name)
+ if home.is_empty() {(rom[9]&1)==1} else {home=="Europe"}
+}
+// What a file name says about where a game was sold, or nothing.
+pub fn nameRegion(name:str)->str {
+ let s=lower(name)
+ if s.contains("usa") || s.contains("world") || s.contains("(u)") || s.contains("ntsc") {return "America"}
+ for word in ["(europe","(e)","(pal","(uk","(germany","(france","(spain","(italy","(sweden","(australia","(scandinavia","[pal]"] {if s.contains(word) {return "Europe"}}
+ if s.contains("(japan") || s.contains("(j)") {"Japan"} else {""}
 }
 // Only the NES 2.0 header can name a light gun, so known titles help out.
 pub fn gunRom(rom:Vec<u8>,name:str)->bool {

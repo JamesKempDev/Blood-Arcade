@@ -1,0 +1,554 @@
+namespace orbit
+
+// Z80 processor for the Sega systems, including the undocumented instructions
+// and flag bits. Opcodes split into fields the way the chip decodes them: two
+// bits x, three bits y and three bits z. Time is spent in the memory accesses
+// themselves, so the picture and sound units see each one at the right moment.
+@derive(std.Json)
+pub struct Z80 {
+ // B C D E H L F A, which matches the register field in an opcode.
+ r:Vec<u64> = [], other:Vec<u64> = [], ix:u64=0xffff, iy:u64=0xffff, sp:u64=0xdff0, pc:u64=0,
+ i:u64=0, fresh:u64=0, wz:u64=0, set:u64=0, was:u64=0,
+ on:bool=false, kept:bool=false, mode:u64=1, wait:bool=false, halted:bool=false, nmi:bool=false,
+ // 0 uses HL, 1 IX and 2 IY in the instruction being run.
+ index:u64=0
+}
+const HL:u64=2
+pub fn startZ80(mut z:Z80) {
+ z=Z80{r:Vec.filled<u64>(8,0),other:Vec.filled<u64>(8,0)}
+}
+// Flags: carry 1, subtract 2, parity or overflow 4, half carry 16, zero 64,
+// sign 128. Bits 8 and 32 copy the result.
+priv fn setF(mut z:Z80,v:u64) {z.r[6]=v;z.set=v}
+priv fn even(v:u64)->u64 {
+ let x=v^(v>>4)
+ x^=x>>2
+ x^=x>>1
+ if (x&1)==0 {4} else {0}
+}
+priv fn signs(v:u64)->u64 {(v&168)|if v==0 {64} else {0}}
+priv fn signsP(v:u64)->u64 {signs(v)|even(v)}
+
+// One opcode fetch. The refresh counter keeps its top bit.
+priv fn opcode(mut s:Sega)->u64 {
+ let pc=s.cpu.pc
+ spend(mut s,4)
+ s.cpu.pc=(pc+1)&65535
+ s.cpu.fresh=(s.cpu.fresh&128)|((s.cpu.fresh+1)&127)
+ segaRead(s,pc)
+}
+priv fn load(mut s:Sega,a:u64)->u64 {
+ spend(mut s,3)
+ segaRead(s,a&65535)
+}
+priv fn store(mut s:Sega,a:u64,v:u64) {
+ spend(mut s,3)
+ segaWrite(mut s,a&65535,v&255)
+}
+priv fn inline8(mut s:Sega)->u64 {
+ let pc=s.cpu.pc
+ s.cpu.pc=(pc+1)&65535
+ load(mut s,pc)
+}
+priv fn inline16(mut s:Sega)->u64 {let lo=inline8(mut s);lo+256*inline8(mut s)}
+priv fn loadPair(mut s:Sega,a:u64)->u64 {let lo=load(mut s,a);lo+256*load(mut s,a+1)}
+priv fn storePair(mut s:Sega,a:u64,v:u64) {store(mut s,a,v);store(mut s,a+1,v>>8)}
+priv fn pushWord(mut s:Sega,v:u64) {
+ let sp=(s.cpu.sp+65534)&65535
+ s.cpu.sp=sp
+ store(mut s,sp+1,v>>8)
+ store(mut s,sp,v)
+}
+priv fn popWord(mut s:Sega)->u64 {
+ let sp=s.cpu.sp
+ s.cpu.sp=(sp+2)&65535
+ loadPair(mut s,sp)
+}
+priv fn duo(z:Z80,p:u64)->u64 {
+ if p==3 {return z.sp}
+ if p==HL && z.index==1 {return z.ix}
+ if p==HL && z.index==2 {return z.iy}
+ z.r[p*2]*256+z.r[p*2+1]
+}
+priv fn setDuo(mut z:Z80,p:u64,v:u64) {
+ if p==3 {z.sp=v} else if p==HL && z.index==1 {z.ix=v} else if p==HL && z.index==2 {z.iy=v}
+ else {z.r[p*2]=v>>8;z.r[p*2+1]=v&255}
+}
+// Register fields. An index prefix turns H and L into halves of IX or IY.
+priv fn getR(z:Z80,i:u64)->u64 {
+ if i==4 && z.index!=0 {return duo(z,HL)>>8}
+ if i==5 && z.index!=0 {return duo(z,HL)&255}
+ z.r[i]
+}
+priv fn setR(mut z:Z80,i:u64,v:u64) {
+ if z.index!=0 && (i==4 || i==5) {
+  let old=duo(z,HL)
+  setDuo(mut z,HL,if i==4 {v*256+(old&255)} else {(old&0xff00)|v})
+ } else {z.r[i]=v}
+}
+priv fn offset(a:u64,d:u64)->u64 {(a+d+if d>=128 {0xff00} else {0})&65535}
+// The address of a memory operand: HL, or an index register with an offset.
+priv fn target8(mut s:Sega,extra:u64)->u64 {
+ if s.cpu.index==0 {return duo(s.cpu,HL)}
+ let d=inline8(mut s)
+ spend(mut s,extra)
+ let a=offset(duo(s.cpu,HL),d)
+ s.cpu.wz=a
+ a
+}
+priv fn add8(mut z:Z80,v:u64,carry:u64) {
+ let a=z.r[7]
+ let sum=a+v+carry
+ let r=sum&255
+ z.r[7]=r
+ setF(mut z,signs(r)|((a^v^r)&16)|flag(((a^r)&(v^r)&128)!=0,4)|flag(sum>255,1))
+}
+priv fn less8(mut z:Z80,v:u64,carry:u64)->u64 {
+ let a=z.r[7]
+ let r=(a+512-v-carry)&255
+ setF(mut z,signs(r)|((a^v^r)&16)|flag(((a^v)&(a^r)&128)!=0,4)|2|flag(v+carry>a,1))
+ r
+}
+priv fn math(mut z:Z80,op:u64,v:u64) {
+ let carry=z.r[6]&1
+ if op==0 {add8(mut z,v,0)}
+ else if op==1 {add8(mut z,v,carry)}
+ else if op==2 {z.r[7]=less8(mut z,v,0)}
+ else if op==3 {z.r[7]=less8(mut z,v,carry)}
+ else if op==7 {
+  let _=less8(mut z,v,0)
+  // A comparison copies the undocumented bits from its operand.
+  let f=(z.r[6]&215)|(v&40)
+  setF(mut z,f)
+ } else {
+  let r=if op==4 {z.r[7]&v} else if op==5 {z.r[7]^v} else {z.r[7]|v}
+  z.r[7]=r
+  setF(mut z,signsP(r)|if op==4 {16} else {0})
+ }
+}
+priv fn up8(mut z:Z80,v:u64)->u64 {
+ let r=(v+1)&255
+ let c=z.r[6]&1
+ setF(mut z,signs(r)|flag((r&15)==0,16)|flag(r==128,4)|c)
+ r
+}
+priv fn down8(mut z:Z80,v:u64)->u64 {
+ let r=(v+255)&255
+ let c=z.r[6]&1
+ setF(mut z,signs(r)|flag((r&15)==15,16)|flag(r==127,4)|2|c)
+ r
+}
+priv fn addPair(mut s:Sega,v:u64) {
+ let a=duo(s.cpu,HL)
+ let sum=a+v
+ let r=sum&65535
+ spend(mut s,7)
+ s.cpu.wz=(a+1)&65535
+ setDuo(mut s.cpu,HL,r)
+ let f=(s.cpu.r[6]&196)|((r>>8)&40)|(((a^v^r)>>8)&16)|flag(sum>65535,1)
+ setF(mut s.cpu,f)
+}
+// Rotations and shifts, in opcode order.
+priv fn turn(mut z:Z80,op:u64,v:u64)->u64 {
+ let carry=z.r[6]&1
+ let out=if (op&1)==0 {v>>7} else {v&1}
+ let r=if op==0 {(v<<1)|out} else if op==1 {(v>>1)|(out<<7)} else if op==2 {(v<<1)|carry} else if op==3 {(v>>1)|(carry<<7)}
+ else if op==4 {v<<1} else if op==5 {(v>>1)|(v&128)} else if op==6 {(v<<1)|1} else {v>>1}
+ r&=255
+ setF(mut z,signsP(r)|out)
+ r
+}
+priv fn meets(z:Z80,y:u64)->bool {
+ let bit:u64=if y<2 {64} else if y<4 {1} else if y<6 {4} else {128}
+ ((z.r[6]&bit)!=0)==((y&1)==1)
+}
+priv fn decimal(mut z:Z80) {
+ let a=z.r[7]
+ let f=z.r[6]
+ let fix:u64=0
+ let carry=f&1
+ if (f&16)!=0 || (a&15)>9 {fix=6}
+ if carry==1 || a>0x99 {fix|=0x60;carry=1}
+ let r=(if (f&2)!=0 {a+256-fix} else {a+fix})&255
+ z.r[7]=r
+ setF(mut z,signsP(r)|((a^r)&16)|(f&2)|carry)
+}
+// Runs one instruction, or takes a waiting interrupt.
+pub fn stepZ80(mut s:Sega) {
+ s.cpu.was=s.cpu.set
+ s.cpu.set=0
+ s.cpu.index=0
+ let held=s.cpu.wait
+ s.cpu.wait=false
+ if s.cpu.nmi {
+  s.cpu.nmi=false
+  s.cpu.halted=false
+  s.cpu.on=false
+  spend(mut s,5)
+  let pc=s.cpu.pc
+  pushWord(mut s,pc)
+  s.cpu.pc=0x66
+  return
+ }
+ if s.cpu.on && !held && segaIrq(s) {
+  s.cpu.halted=false
+  s.cpu.on=false
+  s.cpu.kept=false
+  spend(mut s,7)
+  let pc=s.cpu.pc
+  pushWord(mut s,pc)
+  // The bus floats high, which reads as RST 38 or as vector 255.
+  s.cpu.pc=if s.cpu.mode==2 {let at=s.cpu.i*256+255;loadPair(mut s,at)} else {0x38}
+  let to=s.cpu.pc
+  s.cpu.wz=to
+  return
+ }
+ if s.cpu.halted {spend(mut s,4);return}
+ let op=opcode(mut s)
+ while op==0xdd || op==0xfd {
+  s.cpu.index=if op==0xdd {1} else {2}
+  op=opcode(mut s)
+ }
+ if op==0xcb {bitOps(mut s);return}
+ if op==0xed {s.cpu.index=0;extended(mut s);return}
+ let x=op>>6
+ let y=(op>>3)&7
+ let z=op&7
+ if x==1 {
+  if op==0x76 {s.cpu.halted=true}
+  else if z==6 {let a=target8(mut s,5);s.cpu.r[y]=load(mut s,a)}
+  else if y==6 {let a=target8(mut s,5);let v=s.cpu.r[z];store(mut s,a,v)}
+  else {let v=getR(s.cpu,z);setR(mut s.cpu,y,v)}
+ } else if x==2 {
+  let v=if z==6 {let a=target8(mut s,5);load(mut s,a)} else {getR(s.cpu,z)}
+  math(mut s.cpu,y,v)
+ } else if x==0 {lowOps(mut s,y,z)} else {highOps(mut s,y,z)}
+}
+priv fn lowOps(mut s:Sega,y:u64,z:u64) {
+ let p=y>>1
+ let q=y&1
+ if z==0 {
+  if y==0 {return}
+  if y==1 {
+   let a=s.cpu.r[7]
+   let f=s.cpu.r[6]
+   s.cpu.r[7]=s.cpu.other[7]
+   s.cpu.r[6]=s.cpu.other[6]
+   s.cpu.other[7]=a
+   s.cpu.other[6]=f
+   return
+  }
+  let go=true
+  if y==2 {
+   spend(mut s,1)
+   s.cpu.r[0]=(s.cpu.r[0]+255)&255
+   go=s.cpu.r[0]!=0
+  } else if y>3 {go=meets(s.cpu,y-4)}
+  let d=inline8(mut s)
+  if go {
+   spend(mut s,5)
+   let to=offset(s.cpu.pc,d)
+   s.cpu.pc=to
+   s.cpu.wz=to
+  }
+ } else if z==1 {
+  if q==0 {let v=inline16(mut s);setDuo(mut s.cpu,p,v)} else {let v=duo(s.cpu,p);addPair(mut s,v)}
+ } else if z==2 {
+  if p<2 {
+   let a=duo(s.cpu,p)
+   if q==0 {
+    let v=s.cpu.r[7]
+    store(mut s,a,v)
+    s.cpu.wz=((a+1)&255)|(v<<8)
+   } else {s.cpu.r[7]=load(mut s,a);s.cpu.wz=(a+1)&65535}
+   return
+  }
+  let a=inline16(mut s)
+  if p==2 {
+   s.cpu.wz=(a+1)&65535
+   if q==0 {let v=duo(s.cpu,HL);storePair(mut s,a,v)} else {let v=loadPair(mut s,a);setDuo(mut s.cpu,HL,v)}
+  } else if q==0 {
+   let v=s.cpu.r[7]
+   store(mut s,a,v)
+   s.cpu.wz=((a+1)&255)|(v<<8)
+  } else {s.cpu.r[7]=load(mut s,a);s.cpu.wz=(a+1)&65535}
+ } else if z==3 {
+  spend(mut s,2)
+  let v=duo(s.cpu,p)
+  setDuo(mut s.cpu,p,(v+if q==0 {1} else {65535})&65535)
+ } else if z<6 {
+  if y==6 {
+   let a=target8(mut s,5)
+   let v=load(mut s,a)
+   spend(mut s,1)
+   let r=if z==4 {up8(mut s.cpu,v)} else {down8(mut s.cpu,v)}
+   store(mut s,a,r)
+  } else {
+   let v=getR(s.cpu,y)
+   let r=if z==4 {up8(mut s.cpu,v)} else {down8(mut s.cpu,v)}
+   setR(mut s.cpu,y,r)
+  }
+ } else if z==6 {
+  if y==6 {
+   let indexed=s.cpu.index!=0
+   let a=target8(mut s,0)
+   let v=inline8(mut s)
+   if indexed {spend(mut s,2)}
+   store(mut s,a,v)
+  } else {let v=inline8(mut s);setR(mut s.cpu,y,v)}
+ } else {
+  let a=s.cpu.r[7]
+  let f=s.cpu.r[6]
+  if y<4 {
+   let r=turn(mut s.cpu,y,a)
+   s.cpu.r[7]=r
+   let out=s.cpu.r[6]&1
+   setF(mut s.cpu,(f&196)|(r&40)|out)
+  } else if y==4 {decimal(mut s.cpu)}
+  else if y==5 {s.cpu.r[7]=a^255;setF(mut s.cpu,(f&197)|18|((a^255)&40))}
+  else {
+   let copy=((s.cpu.was^f)|a)&40
+   setF(mut s.cpu,(f&196)|copy|if y==6 {1} else if (f&1)!=0 {16} else {1})
+  }
+ }
+}
+priv fn highOps(mut s:Sega,y:u64,z:u64) {
+ let p=y>>1
+ let q=y&1
+ if z==0 {
+  spend(mut s,1)
+  if meets(s.cpu,y) {let to=popWord(mut s);s.cpu.pc=to;s.cpu.wz=to}
+ } else if z==1 {
+  if q==0 {
+   let v=popWord(mut s)
+   if p==3 {s.cpu.r[7]=v>>8;s.cpu.r[6]=v&255} else {setDuo(mut s.cpu,p,v)}
+  } else if p==0 {let to=popWord(mut s);s.cpu.pc=to;s.cpu.wz=to}
+  else if p==1 {
+   for i in 0..6 {
+    let v=s.cpu.r[i]
+    s.cpu.r[i]=s.cpu.other[i]
+    s.cpu.other[i]=v
+   }
+  } else if p==2 {s.cpu.pc=duo(s.cpu,HL)}
+  else {spend(mut s,2);s.cpu.sp=duo(s.cpu,HL)}
+ } else if z==2 {
+  let to=inline16(mut s)
+  s.cpu.wz=to
+  if meets(s.cpu,y) {s.cpu.pc=to}
+ } else if z==3 {
+  if y==0 {let to=inline16(mut s);s.cpu.pc=to;s.cpu.wz=to}
+  else if y==2 {
+   let port=inline8(mut s)
+   let a=s.cpu.r[7]
+   spend(mut s,4)
+   segaOut(mut s,port,a)
+   s.cpu.wz=((port+1)&255)|(a<<8)
+  } else if y==3 {
+   let port=inline8(mut s)
+   let a=s.cpu.r[7]
+   spend(mut s,4)
+   s.cpu.r[7]=segaIn(mut s,port)
+   s.cpu.wz=(a*256+port+1)&65535
+  } else if y==4 {
+   let sp=s.cpu.sp
+   let v=loadPair(mut s,sp)
+   spend(mut s,1)
+   let old=duo(s.cpu,HL)
+   store(mut s,sp+1,old>>8)
+   store(mut s,sp,old)
+   spend(mut s,2)
+   setDuo(mut s.cpu,HL,v)
+   s.cpu.wz=v
+  } else if y==5 {
+   // The only HL instruction an index prefix leaves alone.
+   for i in 2..4 {
+    let v=s.cpu.r[i]
+    s.cpu.r[i]=s.cpu.r[i+2]
+    s.cpu.r[i+2]=v
+   }
+  } else {
+   s.cpu.on=y==7
+   s.cpu.kept=y==7
+   s.cpu.wait=y==7
+  }
+ } else if z==4 || z==5 {
+  if z==5 && q==0 {
+   spend(mut s,1)
+   let v=if p==3 {s.cpu.r[7]*256+s.cpu.r[6]} else {duo(s.cpu,p)}
+   pushWord(mut s,v)
+   return
+  }
+  let to=inline16(mut s)
+  s.cpu.wz=to
+  if z==5 || meets(s.cpu,y) {
+   spend(mut s,1)
+   let pc=s.cpu.pc
+   pushWord(mut s,pc)
+   s.cpu.pc=to
+  }
+ } else if z==6 {let v=inline8(mut s);math(mut s.cpu,y,v)}
+ else {
+  spend(mut s,1)
+  let pc=s.cpu.pc
+  pushWord(mut s,pc)
+  s.cpu.pc=y*8
+  s.cpu.wz=y*8
+ }
+}
+priv fn bitOps(mut s:Sega) {
+ let indexed=s.cpu.index!=0
+ let a=if indexed {target8(mut s,0)} else {duo(s.cpu,HL)}
+ let op=if indexed {let v=inline8(mut s);spend(mut s,2);v} else {opcode(mut s)}
+ s.cpu.index=0
+ let x=op>>6
+ let y=(op>>3)&7
+ let z=op&7
+ let memory=indexed || z==6
+ let v=if memory {let b=load(mut s,a);spend(mut s,1);b} else {s.cpu.r[z]}
+ if x==1 {
+  let bit=v&(1<<y)
+  let copy=if memory {s.cpu.wz>>8} else {v}
+  let f=(s.cpu.r[6]&1)|16|(bit&128)|(copy&40)|if bit==0 {68} else {0}
+  setF(mut s.cpu,f)
+  return
+ }
+ let r=if x==0 {turn(mut s.cpu,y,v)} else if x==2 {v&(255^(1<<y))} else {v|(1<<y)}
+ if memory {store(mut s,a,r)}
+ // Indexed forms also copy the result into the register field.
+ if z!=6 {s.cpu.r[z]=r}
+}
+priv fn extended(mut s:Sega) {
+ let op=opcode(mut s)
+ let x=op>>6
+ let y=(op>>3)&7
+ let z=op&7
+ let p=y>>1
+ let q=y&1
+ if x==2 && y>=4 && z<4 {blockOps(mut s,y,z);return}
+ if x!=1 {return}
+ let port=s.cpu.r[1]
+ if z<2 {
+  let bc=duo(s.cpu,0)
+  spend(mut s,4)
+  s.cpu.wz=(bc+1)&65535
+  if z==0 {
+   let v=segaIn(mut s,port)
+   if y!=6 {s.cpu.r[y]=v}
+   let c=s.cpu.r[6]&1
+   setF(mut s.cpu,signsP(v)|c)
+  } else {let v=if y==6 {0} else {s.cpu.r[y]};segaOut(mut s,port,v)}
+ } else if z==2 {
+  let a=duo(s.cpu,HL)
+  let v=duo(s.cpu,p)
+  let c=s.cpu.r[6]&1
+  spend(mut s,7)
+  s.cpu.wz=(a+1)&65535
+  if q==1 {
+   let sum=a+v+c
+   let r=sum&65535
+   setDuo(mut s.cpu,HL,r)
+   setF(mut s.cpu,((r>>8)&168)|flag(r==0,64)|(((a^v^r)>>8)&16)|flag(((a^r)&(v^r)&32768)!=0,4)|flag(sum>65535,1))
+  } else {
+   let r=(a+131072-v-c)&65535
+   setDuo(mut s.cpu,HL,r)
+   setF(mut s.cpu,((r>>8)&168)|flag(r==0,64)|(((a^v^r)>>8)&16)|flag(((a^v)&(a^r)&32768)!=0,4)|2|flag(v+c>a,1))
+  }
+ } else if z==3 {
+  let a=inline16(mut s)
+  s.cpu.wz=(a+1)&65535
+  if q==0 {let v=duo(s.cpu,p);storePair(mut s,a,v)} else {let v=loadPair(mut s,a);setDuo(mut s.cpu,p,v)}
+ } else if z==4 {
+  let a=s.cpu.r[7]
+  s.cpu.r[7]=0
+  s.cpu.r[7]=less8(mut s.cpu,a,0)
+ } else if z==5 {
+  s.cpu.on=s.cpu.kept
+  let to=popWord(mut s)
+  s.cpu.pc=to
+  s.cpu.wz=to
+ } else if z==6 {s.cpu.mode=if (y&3)<2 {0} else {(y&3)-1}}
+ else if y<4 {
+  spend(mut s,1)
+  if y==0 {s.cpu.i=s.cpu.r[7]} else if y==1 {s.cpu.fresh=s.cpu.r[7]} else {
+   let v=if y==2 {s.cpu.i} else {s.cpu.fresh}
+   s.cpu.r[7]=v
+   let c=s.cpu.r[6]&1
+   setF(mut s.cpu,signs(v)|flag(s.cpu.kept,4)|c)
+  }
+ } else if y<6 {
+  // RRD and RLD move decimal digits between A and memory.
+  let at=duo(s.cpu,HL)
+  let v=load(mut s,at)
+  let a=s.cpu.r[7]
+  spend(mut s,4)
+  let r=if y==4 {(a&240)|(v&15)} else {(a&240)|(v>>4)}
+  store(mut s,at,if y==4 {(v>>4)|((a&15)<<4)} else {(v<<4)|(a&15)})
+  s.cpu.r[7]=r
+  s.cpu.wz=(at+1)&65535
+  let c=s.cpu.r[6]&1
+  setF(mut s.cpu,signsP(r)|c)
+ }
+}
+// LDI, CPI, INI, OUTI and their downward and repeating forms.
+priv fn blockOps(mut s:Sega,y:u64,z:u64) {
+ let step:u64=if (y&1)==0 {1} else {65535}
+ let hl=duo(s.cpu,HL)
+ let bc=duo(s.cpu,0)
+ let again=false
+ if z==0 {
+  let v=load(mut s,hl)
+  let de=duo(s.cpu,1)
+  store(mut s,de,v)
+  spend(mut s,2)
+  setDuo(mut s.cpu,1,(de+step)&65535)
+  bc=(bc+65535)&65535
+  setDuo(mut s.cpu,0,bc)
+  let n=v+s.cpu.r[7]
+  let f=(s.cpu.r[6]&193)|(n&8)|((n&2)<<4)|flag(bc!=0,4)
+  setF(mut s.cpu,f)
+  again=bc!=0
+ } else if z==1 {
+  let v=load(mut s,hl)
+  spend(mut s,5)
+  bc=(bc+65535)&65535
+  setDuo(mut s.cpu,0,bc)
+  let a=s.cpu.r[7]
+  let r=(a+256-v)&255
+  let half=(a^v^r)&16
+  let n=r+256-(half>>4)
+  let c=s.cpu.r[6]&1
+  setF(mut s.cpu,(r&128)|flag(r==0,64)|half|(n&8)|((n&2)<<4)|flag(bc!=0,4)|2|c)
+  s.cpu.wz=(s.cpu.wz+step)&65535
+  again=bc!=0 && r!=0
+ } else {
+  let port=s.cpu.r[1]
+  spend(mut s,1)
+  let v:u64=0
+  let k:u64=0
+  if z==2 {
+   spend(mut s,4)
+   v=segaIn(mut s,port)
+   store(mut s,hl,v)
+   s.cpu.wz=(bc+step)&65535
+   s.cpu.r[0]=(s.cpu.r[0]+255)&255
+   k=v+((port+step)&255)
+  } else {
+   v=load(mut s,hl)
+   s.cpu.r[0]=(s.cpu.r[0]+255)&255
+   spend(mut s,4)
+   segaOut(mut s,port,v)
+   s.cpu.wz=(duo(s.cpu,0)+step)&65535
+   k=v+((hl+step)&255)
+  }
+  let b=s.cpu.r[0]
+  setF(mut s.cpu,signs(b)|flag((v&128)!=0,2)|flag(k>255,17)|even((k&7)^b))
+  again=b!=0
+ }
+ setDuo(mut s.cpu,HL,(hl+step)&65535)
+ if y>=6 && again {
+  spend(mut s,5)
+  let pc=(s.cpu.pc+65534)&65535
+  s.cpu.pc=pc
+  if z<2 {s.cpu.wz=(pc+1)&65535}
+ }
+}

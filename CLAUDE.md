@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color and NES. The current release is **0.6.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System and Game Gear. The current release is **0.7.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES and 0.6.1 NES additions. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions and 0.7.0 Sega systems. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.6.1 work has 91 tests. 90 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.7.0 work has 100 tests. 99 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -50,10 +50,13 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | ppu.blood, apu.blood, pak.blood | NES picture, sound and cartridge boards |
 | mmc5.blood, chips.blood, setup.blood | MMC5 board, extra sound chips, light gun and TV choices per game |
 | nesmore.blood | Tests for the 0.6.1 boards, PAL, gun, second controller and chips |
+| sega.blood, z80.blood | Master System and Game Gear bus, ports, boards and frame loop, and the Z80 |
+| vdp.blood, psg.blood | Sega picture and sound |
+| segastate.blood, segademo.blood, segatest.blood | Sega snapshots and battery files, the Coral Dive and Ember Run demos, tests |
 | state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
-Session owns both a handheld Machine and an Nes. Its tv flag says which one is in use, and main.blood reaches either only through the adapter functions in session.blood. A third core needs another field, another Point variant and its own answers there. The library sections, Drive shortcuts and demo games are still listed by hand in main.blood, library.blood and drive.blood.
+Session owns a handheld Machine, an Nes and a Sega. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
 
 ## Important implementation details
 
@@ -108,7 +111,6 @@ Session owns both a handheld Machine and an Nes. Its tv flag says which one is i
 - MMC3 counts lines through ppuBus, which only runs when pak.watch is set. MMC2 and MMC4 use tileLatch.
 - The 82 public programs in nestiming.blood and the nestest trace passed on Linux. No commercial NES game was tested.
 - nesdemo.blood stores assembled 6502 bytes with a comment per routine. Tile 4 is the ship, 8 the gem and 16 onwards the digits.
-- Tabs are 0 Library, 1 Favorites, 2 Recent, 3 to 5 systems, 6 Drive and 7 Settings. The first four games in every list are the demos.
 - Graphics has no colour setting for a console, so menuItems has a separate kind 3 for it.
 
 ### 0.6.1 NES additions
@@ -117,10 +119,25 @@ Session owns both a handheld Machine and an Nes. Its tv flag says which one is i
 - MMC5 keeps its extra RAM at ppu.names 2048 and its fill screen at 3072. mixed routes tile fetches through fiveTile and fiveByte. The line counter hooks in at dot 4.
 - ppu.last is 261 for American and 311 for European machines. It selects the PAL dot ratio, sound tables, frame counter and emphasis bits. tune() in session.blood sets it with the session rate. installNes keeps the player's TV and gun choice.
 - chipLevel runs once per CPU cycle for boards in chipKind. Levels use the same scale as the console mixer. VRC7 is not written.
-- NES Player 2 is a row in systemNames but not a system a game can have. Swapping exchanges both inputs in player().
+- Player 2 is a row in systemNames but not a system a game can have. Swapping exchanges both inputs in player().
 - With the gun on, a click in fullscreen fires. aiming() decides this. gameArea() gives the picture rectangle for both drawing and aiming.
 - nes.local.json is separate from the catalog so older versions never see fields they do not know.
 - MMC5 was checked with two public demos and a bank test. The other new boards have only generated tests, because no public programs for them were at hand.
+
+### 0.7.0 Master System and Game Gear
+
+- One Sega struct covers both. small means Game Gear, which changes colours, window, stereo and the Start button. Time passes in spend, which the Z80 calls inside each memory access, so picture and sound are always up to date.
+- vdpRun orders events within a line on purpose: the line number and frame interrupt, the line interrupt one cycle later, the frame flag at cycle three. The SMS VDP test by FluBBa checks this. In the last NTSC run every data and sprite check passed, and every misc check except VINT flag HCount.
+- ZEXALL passed in full. It ran through a CP/M stand-in on the flat board (9), which exists only for that kind of test. Neither program is bundled, and the runner is not in the repo.
+- Windows of 8 KB come from banks through segaMap. Offsets at or above MARK mean cartridge RAM. validSega must bound any new field.
+- A Master System game can change its picture height, so read session.height each frame. shotArea works out the height of a stored preview from its length. panelKey includes the height so the borders are redrawn.
+- systemOf needs the file name, because many Sega games have no header. openGame returns the name inside a ZIP. Library rows store the system, and bootAs uses it.
+- A cartridge does not say if it has a battery. A .sav appears once the game turns its RAM on.
+- Buttons are matched by mask, not by row, when copying controls or labelling the player panel. Button 2 shares its mask with A. Player 2 was called NES Player 2 before, and its old settings line is still read.
+- Tabs are 0 Library, 1 Favorites, 2 Recent, 3 to 7 systems, then TAB_DRIVE and TAB_SETTINGS. The first DEMOS games in every list are the demos. A demo that is new to a library follows the hidden state of the others.
+- The Setup panel stores Master System choices in nes.local.json too, because entries are keyed by cartridge.
+- segademo.blood stores one assembled Z80 program for both demos. Its layout, colours and art are written into the image separately.
+- No commercial Sega game was tested. The FM sound unit, light gun and Game Gear serial memory are not written.
 
 ## Local data and releases
 
@@ -132,6 +149,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Test commercial NES games on the user's PC and fix what turns up. After that, VRC7 sound or a four-player adapter would widen NES support.
+Test commercial NES, Master System and Game Gear games on the user's PC and fix what turns up. After that, the Master System FM sound unit and light gun, or VRC7 sound for the NES, would widen support.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

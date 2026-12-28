@@ -6,8 +6,10 @@ namespace orbit
 @derive(Copy)
 pub struct Menu {at:u64=0,kind:u64=0}
 // Kind 3 is Graphics for a console, which has no colour setting. Kind 4 is the
-// player with an NES game and kind 5 its setup panel.
+// player with a console game. Kind 5 is the NES setup panel and kind 6 the
+// Master System one, which has no light gun.
 pub fn menuItems(kind:u64)->Vec<Viewport> {
+ if kind==6 {return [Viewport{x:754,y:150,w:292,h:49},Viewport{x:754,y:208,w:292,h:49},Viewport{x:754,y:554,w:292,h:38}]}
  if kind==5 {
   return [
    Viewport{x:754,y:150,w:292,h:49},Viewport{x:754,y:208,w:292,h:49},Viewport{x:754,y:266,w:292,h:49},
@@ -50,7 +52,7 @@ pub fn menuItems(kind:u64)->Vec<Viewport> {
 pub fn menuKind(mut m:Menu,kind:u64) {
  if m.kind==kind {return}
  let base=kind==0 || kind==4
- if !base || m.kind!=0 && m.kind!=4 {m.at=if !base {0} else if m.kind==1 || m.kind==3 {2} else if m.kind==5 {8} else {10}}
+ if !base || m.kind!=0 && m.kind!=4 {m.at=if !base {0} else if m.kind==1 || m.kind==3 {2} else if m.kind>=5 {8} else {10}}
  m.kind=kind
 }
 priv fn apart(a:i32,b:i32)->i32 {if a>b {a-b} else {b-a}}
@@ -76,7 +78,7 @@ pub fn menuMove(items:Vec<Viewport>,at:u64,edge:u32)->u64 {
  best
 }
 test "every player control can be reached with the D-pad" {
- for kind in 0..6 {
+ for kind in 0..7 {
   let items=menuItems(kind)
   let seen=Vec.filled<bool>(items.len(),false)
   seen[0]=true

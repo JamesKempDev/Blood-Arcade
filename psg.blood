@@ -1,0 +1,67 @@
+namespace orbit
+
+// Master System and Game Gear sound: three square waves and a noise source,
+// stepped every sixteen processor cycles. The Game Gear adds stereo switches.
+@derive(std.Json)
+pub struct Psg {
+ period:Vec<u64> = [], loud:Vec<i64> = [], timer:Vec<u64> = [], high:Vec<bool> = [],
+ pick:u64=0, volume:bool=false, noise:u64=0x8000, sides:u64=255, wait:u64=0, phase:u64=0,
+ left:i64=0, right:i64=0, taken:i64=0, driftL:i64=0, driftR:i64=0
+}
+pub fn startPsg(mut p:Psg) {
+ p=Psg{period:Vec.filled<u64>(4,0),loud:Vec.filled<i64>(4,0),timer:Vec.filled<u64>(4,0),high:Vec.filled<bool>(4,false)}
+}
+// Each step is two decibels quieter than the last.
+priv fn loudOf(v:u64)->i64 {
+ let levels:Vec<i64> = [4000,3177,2524,2005,1592,1265,1005,798,634,504,400,318,252,201,159,0]
+ levels[v]
+}
+pub fn psgWrite(mut p:Psg,v:u64) {
+ if v>=128 {p.pick=(v>>5)&3;p.volume=(v&16)!=0}
+ let i=p.pick
+ if p.volume {p.loud[i]=loudOf(v&15)}
+ else if i==3 {p.period[3]=v&7;p.noise=0x8000}
+ else if v>=128 {p.period[i]=(p.period[i]&0x3f0)|(v&15)}
+ else {p.period[i]=(p.period[i]&15)|((v&63)<<4)}
+}
+priv fn psgStep(mut p:Psg) {
+ for i in 0..4 {
+  if p.timer[i]>1 {p.timer[i]-=1;continue}
+  let set=if i<3 {p.period[i]} else if (p.period[3]&3)==3 {p.period[2]} else {16<<(p.period[3]&3)}
+  p.timer[i]=set
+  // A period of one or less never swings. Games play samples through it.
+  p.high[i]=if i<3 && set<2 {true} else {!p.high[i]}
+  if i==3 && p.high[3] {
+   let bit=if (p.period[3]&4)!=0 {(p.noise^(p.noise>>3))&1} else {p.noise&1}
+   p.noise=(p.noise>>1)|(bit<<15)
+  }
+ }
+}
+pub fn psgRun(mut p:Psg,cycles:u64,clock:u64,mut pcm:Vec<i16>) {
+ p.wait+=cycles
+ while p.wait>=16 {
+  p.wait-=16
+  psgStep(mut p)
+  for i in 0..4 {
+   let on=if i==3 {(p.noise&1)==1} else {p.high[i]}
+   if !on {continue}
+   let v=p.loud[i]
+   if (p.sides&(16<<i))!=0 {p.left+=v}
+   if (p.sides&(1<<i))!=0 {p.right+=v}
+  }
+  p.taken+=1
+  p.phase+=524288
+  if p.phase>=clock {
+   p.phase-=clock
+   let l=p.left/p.taken-p.driftL/64
+   let r=p.right/p.taken-p.driftR/64
+   p.driftL+=l
+   p.driftR+=r
+   p.left=0
+   p.right=0
+   p.taken=0
+   pcm.push(l.to_i16())
+   pcm.push(r.to_i16())
+  }
+ }
+}

@@ -4,20 +4,24 @@ namespace orbit
 pub struct Session {
  rate:u64=4194304,period:u64=70224,frames:u64=0,
  history:Timeline<Point> = Timeline<Point>{},
- core:Machine=Machine{mem:[]}, nes:Nes=Nes{}, tv:bool=false,
+ core:Machine=Machine{mem:[]}, nes:Nes=Nes{}, sega:Sega=Sega{}, kind:Core=.Handheld,
  width:i32=160, height:i32=144,
  system:str="Game Boy", fault:bool=false
 }
 // One rewind checkpoint. Only the machine being played makes them.
-pub enum Point {Empty, Handheld(Machine), Console(Nes)}
-pub fn monochrome(s:Session)->bool {!s.tv && !colorMode(s.core)}
+pub enum Point {Empty, Handheld(Machine), Console(Nes), Arcade(Sega)}
+// The machine in use. The other two stay idle.
+@derive(Copy,Eq)
+pub enum Core {Handheld, Nes, Sega}
+pub fn monochrome(s:Session)->bool {s.kind==.Handheld && !colorMode(s.core)}
 // A console drew for a television, so handheld screen colours do not apply.
-pub fn television(s:Session)->bool {s.tv}
+pub fn television(s:Session)->bool {s.kind==.Nes || (s.kind==.Sega && !s.sega.small)}
 
 // Input adapter. Name each button and the bits it sets. The first row is
 // the top of the remapping screen. Turbo rows repeat an ordinary button.
-pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES",secondPlayer()]}
-pub fn secondPlayer()->str {"NES Player 2"}
+pub const SYSTEMS:u64=5
+pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES","Master System","Game Gear",secondPlayer()]}
+pub fn secondPlayer()->str {"Player 2"}
 pub fn controlsFor(system:str)->Vec<Control> {
  if system==secondPlayer() {
   return [
@@ -25,41 +29,74 @@ pub fn controlsFor(system:str)->Vec<Control> {
    Control{name:"Down",mask:8,key:75,pad:2},
    Control{name:"Left",mask:2,key:74,pad:4},
    Control{name:"Right",mask:1,key:76,pad:8},
-   Control{name:"A",mask:16,key:79,pad:PAD_A},
-   Control{name:"B",mask:32,key:85,pad:PAD_B},
+   Control{name:"A or button 2",mask:16,key:79,pad:PAD_A},
+   Control{name:"B or button 1",mask:32,key:85,pad:PAD_B},
    Control{name:"Select",mask:64,key:89,pad:PAD_BACK},
    Control{name:"Start",mask:128,key:80,pad:PAD_START},
-   Control{name:"Turbo A",mask:16,turbo:true,key:0,pad:PAD_RT},
-   Control{name:"Turbo B",mask:32,turbo:true,key:0,pad:PAD_LT}
+   Control{name:"Turbo A or 2",mask:16,turbo:true,key:0,pad:PAD_RT},
+   Control{name:"Turbo B or 1",mask:32,turbo:true,key:0,pad:PAD_LT}
   ]
  }
- [
+ let list:Vec<Control> = [
   Control{name:"Up",mask:4,key:38,pad:1},
   Control{name:"Down",mask:8,key:40,pad:2},
   Control{name:"Left",mask:2,key:37,pad:4},
-  Control{name:"Right",mask:1,key:39,pad:8},
-  Control{name:"A",mask:16,key:88,pad:PAD_A},
-  Control{name:"B",mask:32,key:90,pad:PAD_B},
-  Control{name:"Select",mask:64,key:16,pad:PAD_BACK},
-  Control{name:"Start",mask:128,key:13,pad:PAD_START},
-  Control{name:"Turbo A",mask:16,turbo:true,key:83,pad:PAD_RT},
-  Control{name:"Turbo B",mask:32,turbo:true,key:65,pad:PAD_LT}
+  Control{name:"Right",mask:1,key:39,pad:8}
  ]
+ // Button 1 sits on the left of a Sega pad, like B on a Nintendo one.
+ if system=="Master System" || system=="Game Gear" {
+  list.push(Control{name:"Button 1",mask:32,key:90,pad:PAD_B})
+  list.push(Control{name:"Button 2",mask:16,key:88,pad:PAD_A})
+  if system=="Game Gear" {list.push(Control{name:"Start",mask:128,key:13,pad:PAD_START})} else {
+   list.push(Control{name:"Pause",mask:128,key:13,pad:PAD_START})
+   list.push(Control{name:"Reset",mask:64,key:0,pad:0})
+  }
+  list.push(Control{name:"Turbo 1",mask:32,turbo:true,key:65,pad:PAD_LT})
+  list.push(Control{name:"Turbo 2",mask:16,turbo:true,key:83,pad:PAD_RT})
+  return list
+ }
+ list.push(Control{name:"A",mask:16,key:88,pad:PAD_A})
+ list.push(Control{name:"B",mask:32,key:90,pad:PAD_B})
+ list.push(Control{name:"Select",mask:64,key:16,pad:PAD_BACK})
+ list.push(Control{name:"Start",mask:128,key:13,pad:PAD_START})
+ list.push(Control{name:"Turbo A",mask:16,turbo:true,key:83,pad:PAD_RT})
+ list.push(Control{name:"Turbo B",mask:32,turbo:true,key:65,pad:PAD_LT})
+ list
 }
 // Everything the shell needs from a machine, so main.blood never looks inside
 // one. A second core gives its own answers here.
-pub fn screenOf(system:str)->Viewport {if system=="NES" {Viewport{x:0,y:0,w:256,h:240}} else {Viewport{x:0,y:0,w:160,h:144}}}
-pub fn systemOf(rom:Vec<u8>)->str {if isNes(rom) {"NES"} else if rom.len()>323 && rom[323]>=128 {"Game Boy Color"} else {"Game Boy"}}
-pub fn supported(rom:Vec<u8>)->bool {
- if isNes(rom) {
+pub fn screenOf(system:str)->Viewport {
+ if system=="NES" {Viewport{x:0,y:0,w:256,h:240}} else if system=="Master System" {Viewport{x:0,y:0,w:256,h:192}} else {Viewport{x:0,y:0,w:160,h:144}}
+}
+// A Master System game can switch to a taller picture, so a stored frame says
+// how tall it is by its size.
+pub fn shotArea(system:str,count:u64)->Viewport {
+ let area=screenOf(system)
+ if system=="Master System" && (count==57344 || count==61440) {area.h=(count/256).to_i32()}
+ area
+}
+// The name settles it for Sega games, which often carry no header.
+pub fn systemOf(rom:Vec<u8>,name:str)->str {
+ if isNes(rom) {return "NES"}
+ let sega=segaSystem(rom,name)
+ if !sega.is_empty() {return sega}
+ if rom.len()>323 && rom[323]>=128 {"Game Boy Color"} else {"Game Boy"}
+}
+priv fn coreOf(system:str)->Core {if system=="NES" {.Nes} else if system=="Master System" || system=="Game Gear" {.Sega} else {.Handheld}}
+pub fn supported(rom:Vec<u8>,name:str)->bool {
+ let kind=coreOf(systemOf(rom,name))
+ if kind==.Sega {return segaFits(rom)}
+ if kind==.Nes {
   let pak=Pak{}
   return mountPak(mut pak,rom)
  }
  let cart=Cart{}
  mount(mut cart,rom)
 }
-pub fn describe(data:Vec<u8>)->str {
- if isNes(data) {
+pub fn describe(data:Vec<u8>,system:str)->str {
+ let core=coreOf(system)
+ if core==.Sega {return if segaFits(data) {"${data.len()/1024} KB    /    ${segaBoardName(data)}    /    Local"} else {"Unreadable cartridge"}}
+ if core==.Nes {
   let kind=boardOf(data)
   let name=boardName(kind)
   return "${data.len()/1024} KB    /    ${if name.is_empty() {"Mapper $kind, not supported"} else {name}}    /    Local"
@@ -69,52 +106,80 @@ pub fn describe(data:Vec<u8>)->str {
  let kind=if t==0 {"ROM only"} else if t<=3 {"MBC1"} else if t<=6 {"MBC2"} else if t>=15 && t<=19 {"MBC3"} else if t>=25 && t<=30 {"MBC5"} else {"Other"}
  "${data.len()/1024} KB    /    $kind    /    Local"
 }
-pub fn Session.picture(s:Session)->[u32] {if s.tv {s.nes.fixed.pixels} else {s.core.pixels}}
-pub fn Session.sound(s:Session)->view Vec<i16> {if s.tv {s.nes.fixed.pcm} else {s.core.audio.pcm}}
-pub fn hasBattery(s:Session)->bool {if s.tv {s.nes.pak.battery} else {s.core.cart.battery}}
-pub fn openBattery(mut s:Session,key:str,now:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {if s.tv {restorePak(mut s.nes.pak,key)?} else {restore(mut s.core.cart,key,now)?}}
-pub fn keepBattery(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {if s.tv {persistPak(mut s.nes.pak)?} else {persist(mut s.core.cart)?}}
-pub fn syncClock(mut s:Session,now:u64) {if !s.tv {clockTick(mut s.core.cart,now)}}
-pub fn storeQuick(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {if s.tv {saveNes(mut s.nes,"orbit")?} else {quickSave(mut s.core)?}}
+pub fn Session.picture(s:Session)->[u32] {match s.kind {.Handheld => s.core.pixels, .Nes => s.nes.fixed.pixels, .Sega => s.sega.fixed.pixels}}
+pub fn Session.sound(s:Session)->view Vec<i16> {match s.kind {.Handheld => s.core.audio.pcm, .Nes => s.nes.fixed.pcm, .Sega => s.sega.fixed.pcm}}
+pub fn hasBattery(s:Session)->bool {match s.kind {.Handheld => s.core.cart.battery, .Nes => s.nes.pak.battery, .Sega => s.sega.battery}}
+pub fn openBattery(mut s:Session,key:str,now:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ match s.kind {.Handheld => restore(mut s.core.cart,key,now)?, .Nes => restorePak(mut s.nes.pak,key)?, .Sega => restoreSega(mut s.sega,key)?}
+}
+pub fn keepBattery(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {
+ match s.kind {.Handheld => persist(mut s.core.cart)?, .Nes => persistPak(mut s.nes.pak)?, .Sega => persistSega(mut s.sega)?}
+}
+pub fn syncClock(mut s:Session,now:u64) {if s.kind==.Handheld {clockTick(mut s.core.cart,now)}}
+pub fn storeQuick(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {
+ match s.kind {.Handheld => quickSave(mut s.core)?, .Nes => saveNes(mut s.nes,"orbit")?, .Sega => saveSega(mut s.sega,"orbit")?}
+}
 pub fn recallQuick(mut s:Session,now:u64)->bool needs {std.sys.Fs} {
- let ok=if s.tv {recallNes(mut s.nes,"orbit")} else {quickLoad(mut s.core)}
+ let ok=match s.kind {.Handheld => quickLoad(mut s.core), .Nes => recallNes(mut s.nes,"orbit"), .Sega => recallSega(mut s.sega,"orbit")}
  if !ok {return false}
  clearHistory(mut s)
  s.fault=false
+ fitPicture(mut s)
  syncClock(mut s,now)
  true
 }
-pub fn suspend(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {if s.tv {saveNes(mut s.nes,"resume")?} else {saveAs(mut s.core,"resume")?}}
+pub fn suspend(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {
+ match s.kind {.Handheld => saveAs(mut s.core,"resume")?, .Nes => saveNes(mut s.nes,"resume")?, .Sega => saveSega(mut s.sega,"resume")?}
+}
 pub fn resumeSuspended(mut s:Session,now:u64) needs {std.sys.Fs} {
- if s.tv {let _=recallNes(mut s.nes,"resume");return}
+ if s.kind==.Nes {let _=recallNes(mut s.nes,"resume");return}
+ if s.kind==.Sega {let _=recallSega(mut s.sega,"resume");fitPicture(mut s);return}
  if (std.sys.Fs.exists("${s.core.cart.name}.resume") ?? false) && loadAs(mut s.core,"resume") {syncClock(mut s,now)}
 }
-pub fn boot(mut session:Session,rom:Vec<u8>)->bool {
- let tv=isNes(rom)
- if tv {if !loadNes(mut session.nes,rom) {return false}} else if !loadGame(mut session.core,rom) {return false}
- session.tv=tv
+priv fn boot(mut session:Session,rom:Vec<u8>)->bool {
+ let system=systemOf(rom,"")
+ bootAs(mut session,rom,system)
+}
+pub fn bootAs(mut session:Session,rom:Vec<u8>,system:str)->bool {
+ // Trust the cartridge over a stored name where the cartridge can tell.
+ let kind=if isNes(rom) {Core.Nes} else {coreOf(system)}
+ let ok=match kind {.Handheld => loadGame(mut session.core,rom), .Nes => loadNes(mut session.nes,rom), .Sega => loadSega(mut session.sega,rom,system=="Game Gear")}
+ if !ok {return false}
+ session.kind=kind
  session.history=Timeline<Point>{}
  session.frames=0
- session.system=if tv {"NES"} else if colorMode(session.core) {"Game Boy Color"} else {"Game Boy"}
+ session.system=if kind==.Nes {"NES"} else if kind==.Sega {system.clone()} else if colorMode(session.core) {"Game Boy Color"} else {"Game Boy"}
  let area=screenOf(session.system)
  session.width=area.w
  session.height=area.h
  // NES: 1.789773 MHz and 29780.5 cycles a frame, doubled to stay whole.
- session.rate=if tv {3579546} else {4194304}
- session.period=if tv {59561} else {70224}
+ session.rate=if kind==.Nes {3579546} else if kind==.Sega {3579545} else {4194304}
+ session.period=if kind==.Nes {59561} else if kind==.Sega {59736} else {70224}
  session.fault=false
  true
 }
+// Only the Master System changes its picture height during a game.
+priv fn fitPicture(mut s:Session) {if s.kind==.Sega {s.height=segaTall(s.sega).to_i32()}}
 // European machines have more picture lines, so fewer and longer frames.
 pub fn tune(mut s:Session,w:Wanted) {
- if !s.tv {return}
+ if s.kind==.Sega {
+  // A Game Gear always runs at 60 Hz.
+  let pal=w.pal && !s.sega.small
+  segaRegion(mut s.sega,Wanted{pal:pal,home:w.home})
+  s.rate=if pal {3546893} else {3579545}
+  s.period=if pal {71364} else {59736}
+ }
+ if s.kind!=.Nes {return}
  setRegion(mut s.nes,w.pal)
  s.nes.gun=w.gun
  s.rate=if w.pal {3325214} else {3579546}
  s.period=if w.pal {66495} else {59561}
 }
-pub fn hasGun(s:Session)->bool {s.tv && s.nes.gun}
-pub fn secondPad(mut s:Session,buttons:u64) {s.nes.pad2=buttons}
+pub fn hasGun(s:Session)->bool {s.kind==.Nes && s.nes.gun}
+pub fn secondPad(mut s:Session,buttons:u64) {
+ s.nes.pad2=buttons
+ s.sega.pad2=buttons
+}
 // A spot in game pixels. Anything off the picture counts as a miss.
 pub fn aimGun(mut s:Session,x:u64,y:u64,fire:bool) {
  s.nes.aimX=x
@@ -126,7 +191,15 @@ pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {
  for i in 0..count {
   if session.fault {break}
   rememberFrame(mut session)
-  if session.tv {
+  if session.kind==.Sega {
+   session.sega.pad=buttons
+   segaFrame(mut session.sega)
+   session.fault=session.sega.bad
+   fitPicture(mut session)
+   if !session.fault {session.frames+=1}
+   continue
+  }
+  if session.kind==.Nes {
    session.nes.pad=buttons
    nesFrame(mut session.nes)
    session.fault=session.nes.bad
@@ -181,7 +254,7 @@ test "game writes the first score marker" {
 
 priv fn rememberFrame(mut session:Session) {
  if !session.fault && due(mut session.history) {
-  let point:Point=if session.tv {.Console(nesPoint(mut session.nes))} else {.Handheld(checkpoint(mut session.core))}
+  let point:Point=match session.kind {.Handheld => .Handheld(checkpoint(mut session.core)), .Nes => .Console(nesPoint(mut session.nes)), .Sega => .Arcade(segaPoint(mut session.sega))}
   recordPoint(mut session.history,move point)
  }
 }
@@ -191,7 +264,7 @@ pub fn clearHistory(mut session:Session) {
  let stride=session.history.stride
  session.history=Timeline<Point>{capacity:h,fps:fps,stride:stride}
 }
-pub fn saveKey(s:Session)->str {if s.tv {s.nes.pak.name.clone()} else {s.core.cart.name.clone()}}
+pub fn saveKey(s:Session)->str {match s.kind {.Handheld => s.core.cart.name.clone(), .Nes => s.nes.pak.name.clone(), .Sega => s.sega.name.clone()}}
 
 // The cartridge image is immutable and stays with the active core.
 pub fn checkpoint(mut m:Machine)->Machine {
@@ -208,6 +281,7 @@ pub fn rewindFrame(mut s:Session)->bool {
  match move point {
   .Handheld(m) => {installPoint(mut s.core,move m);s.fault=s.core.bad}
   .Console(n) => {installNes(mut s.nes,move n);s.fault=s.nes.bad}
+  .Arcade(g) => {installSega(mut s.sega,move g);s.fault=s.sega.bad;fitPicture(mut s)}
   .Empty => {}
  }
  true
@@ -254,7 +328,12 @@ test "full rewind history stays bounded and rewinds through wraparound" {
 // memory layout or cartridge. New machine adapters supply these operations.
 pub fn stageSlot(mut s:Session,path:str,now:u64)->bool needs {std.sys.Fs} {
  if s.fault {return false}
- if s.tv {
+ if s.kind==.Sega {
+  let point=segaPoint(mut s.sega)
+  let file=SlotFile<Sega>{system:s.system.clone(),saved:now,point:move point}
+  return (try std.sys.write_text(path,std.json.encode(file))).is_ok()
+ }
+ if s.kind==.Nes {
   let point=nesPoint(mut s.nes)
   let file=SlotFile<Nes>{system:s.system.clone(),saved:now,point:move point}
   return (try std.sys.write_text(path,std.json.encode(file))).is_ok()
@@ -276,10 +355,20 @@ priv fn readNesSlot(s:Session,path:str)->Option<SlotFile<Nes>> needs {std.sys.Fs
  if file.system!=s.system || !validNes(s.nes,file.point) {return .None}
  .Some(move file)
 }
+priv fn readSegaSlot(s:Session,path:str)->Option<SlotFile<Sega>> needs {std.sys.Fs} {
+ let data=std.sys.Fs.read_text(path) ?? ""
+ let .Ok(file)=(try std.json.decode<SlotFile<Sega>>(data)) else {return .None}
+ if file.system!=s.system || !validSega(s.sega,file.point) {return .None}
+ .Some(move file)
+}
 pub fn previewSlot(s:Session,index:u64)->Preview needs {std.sys.Fs} {
  let path=slotPath(saveKey(s),index)
  if !(std.sys.Fs.exists(path) ?? true) {return Preview{}}
- if s.tv {
+ if s.kind==.Sega {
+  let .Some(file)=readSegaSlot(s,path) else {return Preview{occupied:true}}
+  return Preview{occupied:true,saved:file.saved,width:s.width,height:segaTall(file.point).to_i32(),pixels:segaShot(file.point)}
+ }
+ if s.kind==.Nes {
   let .Some(file)=readNesSlot(s,path) else {return Preview{occupied:true}}
   let colors=nesColors()
   let pixels=Vec.with_capacity<u32>(61440)
@@ -292,7 +381,11 @@ pub fn previewSlot(s:Session,index:u64)->Preview needs {std.sys.Fs} {
 pub fn loadSlot(mut s:Session,index:u64)->bool needs {std.sys.Fs} {
  if index>=6 {return false}
  let path=slotPath(saveKey(s),index)
- if s.tv {
+ if s.kind==.Sega {
+  let .Some(file)=readSegaSlot(s,path) else {return false}
+  installSega(mut s.sega,move file.point)
+  fitPicture(mut s)
+ } else if s.kind==.Nes {
   let .Some(file)=readNesSlot(s,path) else {return false}
   installNes(mut s.nes,move file.point)
  } else {
@@ -305,7 +398,7 @@ pub fn loadSlot(mut s:Session,index:u64)->bool needs {std.sys.Fs} {
 }
 
 pub fn rewindAt(mut s:Session,now:u64) {
- if rewindFrame(mut s) && !s.tv {s.core.cart.last=now}
+ if rewindFrame(mut s) && s.kind==.Handheld {s.core.cart.last=now}
 }
 test "fast forward advances every frame and respects disabled rewind" {
  for j in 0..2 {
