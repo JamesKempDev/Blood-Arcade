@@ -1,0 +1,181 @@
+namespace orbit
+
+// Extra sound channels some boards carry: MMC5, VRC6, Namco 163 and the
+// Sunsoft 5B. Each returns its level once per CPU cycle, on the same scale as
+// the console's own mixer. Cartridges sold in the West only use MMC5.
+@derive(std.Json)
+pub struct Chip {
+ regs:Vec<u64> = [], timers:Vec<u64> = [], steps:Vec<u64> = [], tones:Vec<Tone> = [],
+ at:u64=0, wait:u64=0, noise:u64=1, climb:bool=false, level:i64=0, quiet:bool=false
+}
+priv fn chipKind(kind:u64)->bool {kind==5 || kind==19 || kind==24 || kind==26 || kind==69}
+pub fn startChip(mut c:Chip) {
+ c=Chip{regs:Vec.filled<u64>(128,0),timers:Vec.filled<u64>(8,0),steps:Vec.filled<u64>(8,0),tones:Vec.filled<Tone>(2,Tone{})}
+}
+priv fn soundRegister(mut n:Nes,a:u64,v:u64)->bool {
+ let kind=n.pak.kind
+ if kind==24 || kind==26 {
+  let page=a>>12
+  let r=if kind==24 {a&3} else {((a&1)<<1)|((a>>1)&1)}
+  if page<9 || page>11 || r==3 {return false}
+  n.chip.regs[(page-9)*3+r]=v
+  return true
+ }
+ if kind==69 && a>=0xc000 {
+  if a<0xe000 {n.chip.at=v&15} else {
+   n.chip.regs[n.chip.at]=v
+   if n.chip.at==13 {n.chip.steps[4]=0;n.chip.timers[4]=0}
+  }
+  return true
+ }
+ if kind==19 {
+  if a>=0xf800 {n.chip.at=v;return true}
+  // The first program register also silences the chip.
+  if a>=0xe000 && a<0xe800 {n.chip.quiet=(v&64)!=0}
+ }
+ false
+}
+priv fn namcoPort(mut n:Nes,a:u64,v:u64) {
+ if a>=0x5800 {
+  n.pak.counter=(n.pak.counter&255)|((v&127)<<8)
+  n.pak.counting=v>=128
+  n.pak.irq=false
+ } else if a>=0x5000 {n.pak.counter=(n.pak.counter&0x7f00)|v;n.pak.irq=false}
+ else if a>=0x4800 {
+  n.chip.regs[n.chip.at&127]=v
+  if n.chip.at>=128 {n.chip.at=128|((n.chip.at+1)&127)}
+ }
+}
+priv fn namcoRead(mut n:Nes,a:u64,open:u64)->u64 {
+ if a>=0x5800 {return (n.pak.counter>>8)|flag(n.pak.counting,128)}
+ if a>=0x5000 {return n.pak.counter&255}
+ if a<0x4800 {return open}
+ let v=n.chip.regs[n.chip.at&127]
+ if n.chip.at>=128 {n.chip.at=128|((n.chip.at+1)&127)}
+ v
+}
+priv fn fiveSound(mut n:Nes,a:u64,v:u64) {
+ if a==0x5011 {n.chip.regs[17]=v;return}
+ if a==0x5015 {
+  for i in 0..2 {n.chip.tones[i].on=(v&(1<<i))!=0;if !n.chip.tones[i].on {n.chip.tones[i].left=0}}
+  return
+ }
+ if a>=0x5008 {return}
+ let i=(a-0x5000)/4
+ let t=n.chip.tones[i].clone()
+ let r=a&3
+ if r==0 {t.duty=v>>6;t.hold=(v&32)!=0;t.flat=(v&16)!=0;t.level=v&15}
+ else if r==2 {t.period=(t.period&0x700)|v}
+ else if r==3 {
+  if t.on {t.left=lengthOf(v>>3)}
+  t.restart=true
+  t.step=0
+  t.period=(t.period&255)|((v&7)<<8)
+ }
+ n.chip.tones[i]=move t
+}
+priv fn fiveLevel(mut c:Chip)->i64 {
+ c.wait+=1
+ let beat=c.wait==7457
+ if beat {c.wait=0}
+ let v:u64=0
+ for i in 0..2 {
+  if beat {
+   envelope(mut c.tones[i])
+   if !c.tones[i].hold && c.tones[i].left>0 {c.tones[i].left-=1}
+  }
+  if c.tones[i].timer==0 {c.tones[i].timer=2*c.tones[i].period+1;c.tones[i].step=(c.tones[i].step+1)&7} else {c.tones[i].timer-=1}
+  if c.tones[i].left>0 && ((dutyBits(c.tones[i].duty)>>(7-c.tones[i].step))&1)==1 {v+=volumeOf(c.tones[i])}
+ }
+ (v*198+c.regs[17]*34).to_i64()
+}
+priv fn sixLevel(mut c:Chip)->i64 {
+ let v:u64=0
+ for i in 0..3 {
+  let base=i*3
+  let on=c.regs[base+2]>=128
+  if !on {c.steps[i]=0;if i==2 {c.at=0};continue}
+  if c.timers[i]==0 {
+   c.timers[i]=c.regs[base+1]|((c.regs[base+2]&15)<<8)
+   if i<2 {c.steps[i]=(c.steps[i]+1)&15} else {
+    c.steps[2]=(c.steps[2]+1)%14
+    if c.steps[2]==0 {c.at=0} else if (c.steps[2]&1)==0 {c.at=(c.at+(c.regs[6]&63))&255}
+   }
+  } else {c.timers[i]-=1}
+  if i==2 {v+=c.at>>3} else if c.regs[base]>=128 || c.steps[i]<=((c.regs[base]>>4)&7) {v+=c.regs[base]&15}
+ }
+ (v*198).to_i64()
+}
+// One channel moves on every fifteen cycles, so more channels mean a lower
+// update rate, as on the real chip.
+priv fn namcoLevel(mut c:Chip)->i64 {
+ if c.quiet {return 0}
+ c.wait+=1
+ if c.wait<15 {return c.level}
+ c.wait=0
+ let count=((c.regs[127]>>4)&7)+1
+ c.steps[0]=(c.steps[0]+1)%count
+ let i=7-c.steps[0]
+ let b=64+i*8
+ let speed=c.regs[b]|(c.regs[b+2]<<8)|((c.regs[b+4]&3)<<16)
+ let phase=c.regs[b+1]|(c.regs[b+3]<<8)|(c.regs[b+5]<<16)
+ let size=(256-(c.regs[b+4]&252))<<16
+ phase=(phase+speed)%size
+ c.regs[b+1]=phase&255
+ c.regs[b+3]=(phase>>8)&255
+ c.regs[b+5]=phase>>16
+ let at=((phase>>16)+c.regs[b+6])&255
+ let wave=(c.regs[at/2]>>(4*(at&1)))&15
+ c.timers[i]=wave*(c.regs[b+7]&15)
+ let sum:u64=0
+ for k in 8-count..8 {sum+=c.timers[k]}
+ c.level=(sum*30/count).to_i64()
+ c.level
+}
+priv fn loudness(v:u64)->u64 {
+ let steps:Vec<u64> = [0,33,47,66,94,133,188,265,375,530,750,1060,1500,2121,3000,4243]
+ steps[v&15]
+}
+priv fn sunsoftLevel(mut c:Chip)->i64 {
+ // Everything inside runs on multiples of sixteen cycles.
+ c.wait=(c.wait+1)&15
+ if c.wait!=0 {return c.level}
+ for i in 0..3 {
+  let period=c.regs[i*2]|((c.regs[i*2+1]&15)<<8)
+  c.timers[i]+=1
+  if c.timers[i]>=period {c.timers[i]=0;c.steps[i]^=1}
+ }
+ c.timers[3]+=1
+ if c.timers[3]>=2*(c.regs[6]&31) {
+  c.timers[3]=0
+  c.noise=(c.noise>>1)|(((c.noise^(c.noise>>3))&1)<<16)
+ }
+ c.timers[4]+=1
+ if c.timers[4]>=2*(c.regs[11]|(c.regs[12]<<8)) {
+  c.timers[4]=0
+  c.steps[4]=if c.steps[4]>=47 {16} else {c.steps[4]+1}
+ }
+ // Shapes: hold, alternate, attack and continue, in bits 0 to 3.
+ let shape=c.regs[13]
+ let lap=c.steps[4]/16
+ let up=(shape&4)!=0
+ let env=c.steps[4]&15
+ if lap>0 {
+  if (shape&8)==0 {env=0;up=true}
+  else if (shape&1)!=0 {env=15;up=((shape&4)!=0)!=((shape&2)!=0)}
+  else if (shape&2)!=0 && lap==1 {up= !up}
+ }
+ if !up {env=15-env}
+ let sum:u64=0
+ for i in 0..3 {
+  let mix=c.regs[7]>>i
+  let tone=(mix&1)!=0 || c.steps[i]==1
+  let hiss=(mix&8)!=0 || (c.noise&1)==1
+  if tone && hiss {sum+=loudness(if (c.regs[8+i]&16)!=0 {env} else {c.regs[8+i]&15})}
+ }
+ c.level=sum.to_i64()
+ c.level
+}
+pub fn chipLevel(mut c:Chip,kind:u64)->i64 {
+ if kind==5 {fiveLevel(mut c)} else if kind==19 {namcoLevel(mut c)} else if kind==69 {sunsoftLevel(mut c)} else {sixLevel(mut c)}
+}

@@ -8,7 +8,7 @@ pub struct Ppu {
  ctrl:u64=0, mask:u64=0, latch:u64=0, vblank:bool=false, zero:bool=false, over:bool=false, skip:bool=false,
  v:u64=0, t:u64=0, fine:u64=0, second:bool=false, buffer:u64=0, slot:u64=0,
  oam:Vec<u8> = [], colors:Vec<u8> = [], names:Vec<u8> = [],
- line:u64=0, at:u64=0, odd:bool=false, short:bool=false, clock:u64=0,
+ line:u64=0, at:u64=0, last:u64=261, fifth:u64=0, odd:bool=false, short:bool=false, clock:u64=0,
  queue:u64=0, name:u64=0, attr:u64=0, lo:u64=0,
  objects:Vec<u8> = [], found:Vec<u64> = [], count:u64=0, crowded:u64=0, dirty:bool=false,
  screen:Vec<u16> = []
@@ -43,9 +43,11 @@ pub fn nesColors()->Vec<u32> {
  all
 }
 priv fn nameAt(n:Nes,a:u64)->u64 {n.pak.nt[(a>>10)&3]+(a&1023)}
-priv fn tileByte(n:Nes,a:u64)->u64 {
- let at=n.pak.chr[(a>>10)&7]+(a&1023)
- if n.pak.soft {n.pak.tiles[at].to_u64()} else {n.fixed.rom[at].to_u64()}
+priv fn tileFor(n:Nes,at:u64)->u64 {if at>=MARK {n.pak.tiles[at-MARK].to_u64()} else {n.fixed.rom[at].to_u64()}}
+priv fn tileByte(n:Nes,a:u64)->u64 {tileFor(n,n.pak.chr[(a>>10)&7]+(a&1023))}
+priv fn nameByte(n:Nes,a:u64)->u64 {
+ let at=nameAt(n,a)
+ if n.pak.drawn && at>=MARK {tileFor(n,at-MARK)} else {n.ppu.names[at].to_u64()}
 }
 priv fn fetchTile(mut n:Nes,a:u64)->u64 {
  if n.pak.watch {ppuBus(mut n,a)}
@@ -54,8 +56,9 @@ priv fn fetchTile(mut n:Nes,a:u64)->u64 {
  v
 }
 priv fn colorSlot(a:u64)->u64 {if (a&19)==16 {a&15} else {a&31}}
-priv fn ppuGet(n:Nes,a:u64)->u64 {if a<0x2000 {tileByte(n,a)} else {n.ppu.names[nameAt(n,a)].to_u64()}}
-priv fn rendering(p:Ppu)->bool {(p.mask&24)!=0 && (p.line<240 || p.line==261)}
+// With tall sprites the CPU reaches whichever MMC5 bank set was written last.
+priv fn ppuGet(n:Nes,a:u64)->u64 {if a<0x2000 && n.pak.mixed && n.pak.high && (n.ppu.ctrl&32)!=0 {tileFor(n,n.pak.back[(a>>10)&7]+(a&1023))} else if a<0x2000 {tileByte(n,a)} else {nameByte(n,a)}}
+priv fn rendering(p:Ppu)->bool {(p.mask&24)!=0 && (p.line<240 || p.line==p.last)}
 
 pub fn ppuRead(mut n:Nes,r:u64)->u64 {
  if r==2 {
@@ -111,8 +114,8 @@ pub fn ppuWrite(mut n:Nes,r:u64,v:u64) {
  } else if r==7 {
   let a=n.ppu.v&0x3fff
   if a>=0x3f00 {n.ppu.colors[colorSlot(a)]=(v&63).to_u8()}
-  else if a>=0x2000 {let i=nameAt(n,a);n.ppu.names[i]=v.to_u8()}
-  else if n.pak.soft {let i=n.pak.chr[(a>>10)&7]+(a&1023);n.pak.tiles[i]=v.to_u8()}
+  else if a>=0x2000 {let i=nameAt(n,a);if i<MARK && (i<3072 || n.pak.kind!=5) {n.ppu.names[i]=v.to_u8()}}
+  else {let i=n.pak.chr[(a>>10)&7]+(a&1023);if i>=MARK {n.pak.tiles[i-MARK]=v.to_u8()}}
   advanceAddress(mut n)
  }
 }
@@ -132,11 +135,12 @@ priv fn dot(mut n:Nes) {
  if at>340 {
   at=0
   n.ppu.line+=1
-  if n.ppu.line==262 {n.ppu.line=0;n.ppu.odd= !n.ppu.odd}
+  if n.ppu.line>n.ppu.last {n.ppu.line=0;n.ppu.odd= !n.ppu.odd}
  }
  n.ppu.at=at
  let line=n.ppu.line
- if line>=240 && line!=261 {
+ let last=n.ppu.last
+ if line>=240 && line!=last {
   if line==241 && at==1 {
    if !n.ppu.skip {n.ppu.vblank=true}
    n.ppu.skip=false
@@ -145,10 +149,10 @@ priv fn dot(mut n:Nes) {
   return
  }
  let on=(n.ppu.mask&24)!=0
- if line==261 {
+ if line==last {
   if at==1 {n.ppu.vblank=false;n.ppu.zero=false;n.ppu.over=false}
   // Odd frames are one dot shorter while the picture is on.
-  if at==338 {n.ppu.short=on && n.ppu.odd}
+  if at==338 {n.ppu.short=on && n.ppu.odd && last==261}
   if at==340 && n.ppu.short {n.ppu.at=0;n.ppu.line=0;n.ppu.odd=false;n.ppu.short=false;return}
   if on {
    if at>=280 && at<=304 {n.ppu.v=(n.ppu.v&0x041f)|(n.ppu.t&0x7be0)}
@@ -174,7 +178,10 @@ priv fn plot(mut n:Nes,line:u64,x:u64,on:bool) {
  } else if (n.ppu.v&0x3f00)==0x3f00 {c=colorSlot(n.ppu.v)}
  let shade=n.ppu.colors[c].to_u64()
  if (mask&1)!=0 {shade&=48}
- n.ppu.screen[line*256+x]=(shade|((mask>>5)<<6)).to_u16()
+ let tint=mask>>5
+ // European consoles swap the red and green emphasis bits.
+ if n.ppu.last!=261 {tint=(tint&4)|((tint&1)<<1)|((tint>>1)&1)}
+ n.ppu.screen[line*256+x]=(shade|(tint<<6)).to_u16()
 }
 priv fn fetches(mut n:Nes,line:u64,at:u64) {
  let phase=at&7
@@ -183,18 +190,19 @@ priv fn fetches(mut n:Nes,line:u64,at:u64) {
   if phase==1 {
    let v=n.ppu.v
    if n.pak.watch {ppuBus(mut n,0x2000)}
-   n.ppu.name=n.ppu.names[nameAt(n,v)].to_u64()
+   n.ppu.name=nameByte(n,v)
   } else if phase==3 {
    let v=n.ppu.v
    let a=0x3c0|(v&0xc00)|((v>>4)&0x38)|((v>>2)&7)
-   n.ppu.attr=(n.ppu.names[nameAt(n,a)].to_u64()>>(((v>>4)&4)|(v&2)))&3
+   n.ppu.attr=(nameByte(n,a)>>(((v>>4)&4)|(v&2)))&3
+   if n.pak.mixed {fiveTile(mut n,line,at)}
   } else if phase==5 {
    let a=((n.ppu.ctrl&16)<<8)|(n.ppu.name<<4)|(n.ppu.v>>12)
-   n.ppu.lo=fetchTile(mut n,a)
+   n.ppu.lo=if n.pak.mixed {fiveByte(n,a)} else {fetchTile(mut n,a)}
   } else if phase==7 {
    let a=((n.ppu.ctrl&16)<<8)|(n.ppu.name<<4)|(n.ppu.v>>12)|8
    // Kept until the queue has room on the next dot.
-   n.ppu.lo|=fetchTile(mut n,a)<<8
+   n.ppu.lo|=(if n.pak.mixed {fiveByte(n,a)} else {fetchTile(mut n,a)})<<8
   } else if phase==0 {
    let lo=n.ppu.lo&255
    let hi=n.ppu.lo>>8
@@ -204,6 +212,7 @@ priv fn fetches(mut n:Nes,line:u64,at:u64) {
    stepColumn(mut n.ppu)
    if at==256 {stepRow(mut n.ppu)}
   }
+  if at==4 && n.pak.mixed {fiveLine(mut n,line)}
   if at==65 {findObjects(mut n,line)}
   if at==n.ppu.crowded {n.ppu.over=true}
   return

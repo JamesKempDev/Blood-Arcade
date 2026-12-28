@@ -1,0 +1,109 @@
+namespace orbit
+
+// MMC5, the largest NES board. It adds RAM that can hold a third name table,
+// colours and tile banks for every background tile, a second playfield beside
+// the first, a line counter and a multiplier. Its registers $5100 to $5130 sit
+// in regs by offset, and $5200 to $5206 follow from 56.
+priv fn fiveCode(mut c:Pak,slot:u64,v:u64,count:u64) {
+ let first=v&127&(255-(count-1))
+ for i in 0..count {
+  c.prg[slot+i]=if v>=128 {c.code+(first+i)*8192%c.codeSize} else {MARK+(first+i)*8192%c.ram.len()}
+ }
+}
+priv fn fiveBanks(mut c:Pak) {
+ let r=c.regs.clone()
+ let mode=r[0]&3
+ // The last window is always ROM.
+ if mode==0 {fiveCode(mut c,0,r[0x17]|128,4)}
+ else {
+  if mode==3 {fiveCode(mut c,0,r[0x14],1);fiveCode(mut c,1,r[0x15],1)} else {fiveCode(mut c,0,r[0x15],2)}
+  if mode==1 {fiveCode(mut c,2,r[0x17]|128,2)} else {fiveCode(mut c,2,r[0x16],1);fiveCode(mut c,3,r[0x17]|128,1)}
+ }
+ c.bank=r[0x13]&15
+ let size:u64=8>>(r[1]&3)
+ for i in 0..8 {
+  let last=i|(size-1)
+  c.chr[i]=tileFrom(c,r[0x20+last]*size+(i&(size-1)))
+  // Backgrounds use four registers, repeated for both halves.
+  let from=if size==8 {i} else {i&3}
+  let own=if size==8 {3} else {last&3}
+  c.back[i]=tileFrom(c,r[0x28+own]*size+(from&(size-1)))
+ }
+}
+priv fn storeRich(mut c:Pak,at:u64,v:u64) {
+ if c.regs[2]!=2 || c.regs[3]!=1 {return}
+ if c.ram[at]!=v.to_u8() {c.ram[at]=v.to_u8();c.changed=true}
+}
+// The extra RAM and the fill screen live behind the console's two name tables.
+priv fn fillNames(mut n:Nes) {
+ let tile=n.pak.regs[6].to_u8()
+ let color=((n.pak.regs[7]&3)*85).to_u8()
+ for i in 0..960 {n.ppu.names[3072+i]=tile}
+ for i in 960..1024 {n.ppu.names[3072+i]=color}
+}
+priv fn fiveWrite(mut n:Nes,a:u64,v:u64) {
+ if a>=0x5c00 {
+  let mode=n.pak.regs[4]&3
+  if mode==3 {return}
+  n.ppu.names[2048+(a&1023)]=(if mode<2 && !rendering(n.ppu) {0} else {v}).to_u8()
+ } else if a>=0x5200 && a<=0x5206 {
+  n.pak.regs[56+(a&7)]=v
+  if a==0x5204 {n.pak.irqOn=v>=128;n.pak.irq=n.pak.irqOn && n.pak.pending}
+ } else if a>=0x5100 && a<=0x5130 {
+  let i=a-0x5100
+  // Tile banks take their top two bits from the last register.
+  n.pak.regs[i]=if i>=0x20 && i<0x30 {v|((n.pak.regs[0x30]&3)<<8)} else {v}
+  // Remember which set of tile banks was written last.
+  if i>=0x20 && i<0x2c {n.pak.high=i>=0x28}
+  if i==6 || i==7 {fillNames(mut n)}
+  if i!=0x30 {arrange(mut n.pak)}
+ } else if a<=0x5015 && a>=0x5000 {fiveSound(mut n,a,v)}
+}
+priv fn fiveRead(mut n:Nes,a:u64,open:u64)->u64 {
+ if a>=0x5c00 {return if (n.pak.regs[4]&3)>=2 {n.ppu.names[2048+(a&1023)].to_u64()} else {open}}
+ if a==0x5204 {
+  let v=flag(n.pak.pending,128)|flag(rendering(n.ppu) && n.ppu.line<240,64)
+  n.pak.pending=false
+  n.pak.irq=false
+  return v
+ }
+ if a==0x5205 {return (n.pak.regs[61]*n.pak.regs[62])&255}
+ if a==0x5206 {return (n.pak.regs[61]*n.pak.regs[62])>>8}
+ if a==0x5015 {return flag(n.chip.tones[0].left>0,1)|flag(n.chip.tones[1].left>0,2)}
+ open
+}
+priv fn fiveLine(mut n:Nes,line:u64) {
+ if line<240 && line>0 && line==n.pak.regs[59] {
+  n.pak.pending=true
+  if n.pak.irqOn {n.pak.irq=true}
+ }
+}
+// Replaces the tile and colours just fetched when the extra RAM says so.
+priv fn fiveTile(mut n:Nes,line:u64,at:u64) {
+ let r=n.pak.regs[56]
+ let mode=n.pak.regs[4]&3
+ let v=n.ppu.v
+ n.pak.split=false
+ if r>=128 && mode<2 {
+  let column=if at>=321 {(at-321)/8} else {(at-1)/8+2}
+  let edge=r&31
+  if column<32 && ((r&64)!=0)==(column>=edge) {
+   let y=(n.pak.regs[57]+if at>=321 {if line>=240 {0} else {line+1}} else {line})%240
+   n.pak.split=true
+   n.pak.rich=y&7
+   n.ppu.name=n.ppu.names[2048+y/8*32+column].to_u64()
+   n.ppu.attr=(n.ppu.names[2048+0x3c0+y/32*8+column/4].to_u64()>>(((y/16&1)*4)+((column/2&1)*2)))&3
+   return
+  }
+ }
+ if mode==1 {
+  n.pak.rich=n.ppu.names[2048+(v&1023)].to_u64()
+  n.ppu.attr=n.pak.rich>>6
+ }
+}
+priv fn fiveByte(n:Nes,a:u64)->u64 {
+ let at=if n.pak.split {tileFrom(n.pak,n.pak.regs[58]*4+((n.ppu.name>>6)&3))+((n.ppu.name&63)<<4|n.pak.rich|(a&8))}
+ else if (n.pak.regs[4]&3)==1 {tileFrom(n.pak,((n.pak.rich&63)|((n.pak.regs[0x30]&3)<<6))*4+((a>>10)&3))+(a&1023)}
+ else if (n.ppu.ctrl&32)!=0 {n.pak.back[(a>>10)&7]+(a&1023)} else {n.pak.chr[(a>>10)&7]+(a&1023)}
+ tileFor(n,at)
+}

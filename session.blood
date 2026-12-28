@@ -16,8 +16,23 @@ pub fn television(s:Session)->bool {s.tv}
 
 // Input adapter. Name each button and the bits it sets. The first row is
 // the top of the remapping screen. Turbo rows repeat an ordinary button.
-pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES"]}
-pub fn controlsFor(_system:str)->Vec<Control> {
+pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES",secondPlayer()]}
+pub fn secondPlayer()->str {"NES Player 2"}
+pub fn controlsFor(system:str)->Vec<Control> {
+ if system==secondPlayer() {
+  return [
+   Control{name:"Up",mask:4,key:73,pad:1},
+   Control{name:"Down",mask:8,key:75,pad:2},
+   Control{name:"Left",mask:2,key:74,pad:4},
+   Control{name:"Right",mask:1,key:76,pad:8},
+   Control{name:"A",mask:16,key:79,pad:PAD_A},
+   Control{name:"B",mask:32,key:85,pad:PAD_B},
+   Control{name:"Select",mask:64,key:89,pad:PAD_BACK},
+   Control{name:"Start",mask:128,key:80,pad:PAD_START},
+   Control{name:"Turbo A",mask:16,turbo:true,key:0,pad:PAD_RT},
+   Control{name:"Turbo B",mask:32,turbo:true,key:0,pad:PAD_LT}
+  ]
+ }
  [
   Control{name:"Up",mask:4,key:38,pad:1},
   Control{name:"Down",mask:8,key:40,pad:2},
@@ -90,6 +105,23 @@ pub fn boot(mut session:Session,rom:Vec<u8>)->bool {
  session.fault=false
  true
 }
+// European machines have more picture lines, so fewer and longer frames.
+pub fn tune(mut s:Session,w:Wanted) {
+ if !s.tv {return}
+ setRegion(mut s.nes,w.pal)
+ s.nes.gun=w.gun
+ s.rate=if w.pal {3325214} else {3579546}
+ s.period=if w.pal {66495} else {59561}
+}
+pub fn hasGun(s:Session)->bool {s.tv && s.nes.gun}
+pub fn secondPad(mut s:Session,buttons:u64) {s.nes.pad2=buttons}
+// A spot in game pixels. Anything off the picture counts as a miss.
+pub fn aimGun(mut s:Session,x:u64,y:u64,fire:bool) {
+ s.nes.aimX=x
+ s.nes.aimY=y
+ if fire {s.nes.trigger=6}
+}
+pub fn firing(s:Session)->bool {s.nes.trigger>0}
 pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {
  for i in 0..count {
   if session.fault {break}

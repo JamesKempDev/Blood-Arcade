@@ -6,7 +6,8 @@ namespace orbit
 pub struct Tone {
  on:bool=false, left:u64=0, hold:bool=false, timer:u64=0, period:u64=0, step:u64=0, duty:u64=0,
  flat:bool=false, level:u64=0, restart:bool=false, decay:u64=0, divider:u64=0,
- sweep:u64=0, wait:u64=0, again:bool=false, count:u64=0, fill:u64=0, bits:u64=1
+ sweep:u64=0, wait:u64=0, again:bool=false, count:u64=0, fill:u64=0, bits:u64=1,
+ stay:bool=false, fresh:u64=0, was:u64=0
 }
 @derive(std.Json)
 pub struct Sampler {
@@ -16,7 +17,7 @@ pub struct Sampler {
 }
 @derive(std.Json)
 pub struct Apu {
- voices:Vec<Tone> = [], dmc:Sampler=Sampler{}, clock:u64=0, five:bool=false, mute:bool=false, irq:bool=false,
+ voices:Vec<Tone> = [], dmc:Sampler=Sampler{}, clock:u64=0, five:bool=false, mute:bool=false, late:bool=false, irq:bool=false,
  delay:u64=0, sum:i64=0, taken:i64=0, phase:u64=0, drift:i64=0
 }
 pub fn startApu(mut a:Apu) {a.voices=Vec.filled<Tone>(4,Tone{})}
@@ -32,11 +33,19 @@ priv fn lengthOf(i:u64)->u64 {
  table[i]
 }
 priv fn dutyBits(duty:u64)->u64 {if duty==0 {64} else if duty==1 {96} else if duty==2 {120} else {159}}
-priv fn noisePeriod(i:u64)->u64 {
+priv fn noisePeriod(i:u64,pal:bool)->u64 {
+ if pal {
+  let slower:Vec<u64> = [4,8,14,30,60,88,118,148,188,236,354,472,708,944,1890,3778]
+  return slower[i]
+ }
  let periods:Vec<u64> = [4,8,16,32,64,96,128,160,202,254,380,508,762,1016,2034,4068]
  periods[i]
 }
-priv fn sampleRateOf(i:u64)->u64 {
+priv fn sampleRateOf(i:u64,pal:bool)->u64 {
+ if pal {
+  let slower:Vec<u64> = [398,354,316,298,276,236,210,198,176,148,132,118,98,78,66,50]
+  return slower[i]
+ }
  let rates:Vec<u64> = [428,380,340,320,286,254,226,214,190,160,142,128,106,84,72,54]
  rates[i]
 }
@@ -66,7 +75,7 @@ pub fn apuWrite(mut n:Nes,a:u64,v:u64) {
   if r==0 {
    n.apu.dmc.irqOn=(v&128)!=0
    n.apu.dmc.loops=(v&64)!=0
-   n.apu.dmc.rate=sampleRateOf(v&15)
+   n.apu.dmc.rate=sampleRateOf(v&15,n.ppu.last!=261)
    if !n.apu.dmc.irqOn {n.apu.dmc.irq=false}
   } else if r==1 {n.apu.dmc.level=v&127}
   else if r==2 {n.apu.dmc.start=0xc000+v*64}
@@ -77,16 +86,17 @@ pub fn apuWrite(mut n:Nes,a:u64,v:u64) {
  let t=n.apu.voices[i].clone()
  if r==0 {
   t.duty=v>>6
-  t.hold=if i==2 {v>=128} else {(v&32)!=0}
+  t.stay=if i==2 {v>=128} else {(v&32)!=0}
+  n.apu.late=true
   t.flat=(v&16)!=0
   t.level=v&15
   t.fill=v&127
  } else if r==1 {
   if i<2 {t.sweep=v;t.again=true}
  } else if r==2 {
-  if i==3 {t.duty=v>>7;t.period=noisePeriod(v&15)} else {t.period=(t.period&0x700)|v}
+  if i==3 {t.duty=v>>7;t.period=noisePeriod(v&15,n.ppu.last!=261)} else {t.period=(t.period&0x700)|v}
  } else {
-  if t.on {t.left=lengthOf(v>>3)}
+  if t.on {t.fresh=lengthOf(v>>3);t.was=t.left;n.apu.late=true}
   t.restart=true
   if i<2 {t.step=0}
   if i<3 {t.period=(t.period&255)|((v&7)<<8)}
@@ -108,15 +118,18 @@ pub fn sampleByte(mut d:Sampler,v:u64) {
  if d.left>0 {d.left-=1}
  if d.left==0 {if d.loops {beginSample(mut d)} else if d.irqOn {d.irq=true}}
 }
+pub fn envelope(mut t:Tone) {
+ if t.restart {t.restart=false;t.decay=15;t.divider=t.level}
+ else if t.divider>0 {t.divider-=1}
+ else {t.divider=t.level;if t.decay>0 {t.decay-=1} else if t.hold {t.decay=15}}
+}
 priv fn quarter(mut a:Apu) {
  for i in 0..4 {
   let t=a.voices[i].clone()
   if i==2 {
    if t.restart {t.count=t.fill} else if t.count>0 {t.count-=1}
    if !t.hold {t.restart=false}
-  } else if t.restart {t.restart=false;t.decay=15;t.divider=t.level}
-  else if t.divider>0 {t.divider-=1}
-  else {t.divider=t.level;if t.decay>0 {t.decay-=1} else if t.hold {t.decay=15}}
+  } else {envelope(mut t)}
   a.voices[i]=move t
  }
 }
@@ -136,7 +149,7 @@ priv fn half(mut a:Apu) {
   a.voices[i]=move t
  }
 }
-priv fn sequence(mut a:Apu) {
+priv fn sequence(mut a:Apu,pal:bool) {
  if a.delay>0 {
   a.delay-=1
   if a.delay==0 {
@@ -148,6 +161,13 @@ priv fn sequence(mut a:Apu) {
  a.clock+=1
  let c=a.clock
  if c<7457 {return}
+ if pal {
+  if c==8313 || c==24939 {quarter(mut a)}
+  else if c==16627 || c==if a.five {41565} else {33253} {quarter(mut a);half(mut a)}
+  if a.five {if c>=41566 {a.clock=0};return}
+  if c>=33252 {if !a.mute {a.irq=true};if c>=33254 {a.clock=0}}
+  return
+ }
  if c==7457 || c==22371 {quarter(mut a)}
  else if c==14913 {quarter(mut a);half(mut a)}
  else if a.five {
@@ -161,7 +181,19 @@ priv fn sequence(mut a:Apu) {
 }
 priv fn volumeOf(t:Tone)->u64 {if t.flat {t.level} else {t.decay}}
 pub fn apuTick(mut n:Nes) {
- sequence(mut n.apu)
+ let pal=n.ppu.last!=261
+ sequence(mut n.apu,pal)
+ // A length written as the counter ticks does not take hold until after it.
+ if n.apu.late {
+  n.apu.late=false
+  for i in 0..4 {
+   if n.apu.voices[i].fresh>0 {
+    if n.apu.voices[i].left==n.apu.voices[i].was {n.apu.voices[i].left=n.apu.voices[i].fresh}
+    n.apu.voices[i].fresh=0
+   }
+   n.apu.voices[i].hold=n.apu.voices[i].stay
+  }
+ }
  let square:u64=0
  for i in 0..2 {
   let t=n.apu.voices[i].clone()
@@ -192,17 +224,20 @@ pub fn apuTick(mut n:Nes) {
  if n.apu.dmc.want {n.steal=true}
  low+=n.apu.dmc.level
  n.apu.sum+=n.fixed.pulse[square]+n.fixed.low[low]
+ let kind=n.pak.kind
+ if chipKind(kind) {n.apu.sum+=chipLevel(mut n.chip,kind)}
  n.apu.taken+=1
  n.apu.phase+=32768
- if n.apu.phase>=1789773 {
-  n.apu.phase-=1789773
+ let clock:u64=if pal {1662607} else {1789773}
+ if n.apu.phase>=clock {
+  n.apu.phase-=clock
   let raw=n.apu.sum/n.apu.taken
   n.apu.sum=0
   n.apu.taken=0
   // Centres the waveform, much like the console's output capacitor.
   let v=raw-n.apu.drift/64
   n.apu.drift+=v
-  let out=v.to_i16()
+  let out=(if v>32000 {32000} else if v<0-32000 {0-32000} else {v}).to_i16()
   n.fixed.pcm.push(out)
   n.fixed.pcm.push(out)
  }
