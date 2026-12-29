@@ -3,7 +3,7 @@ namespace orbit
 // Sample the game, never the host's scaled or filtered image.
 priv fn programAddress(s:Session)->u64 {
  match s.kind {
-  .Handheld=>s.core.pc, .Nes=>s.nes.cpu.pc, .Sega=>s.sega.cpu.pc,
+  .N64=>s.ultra.pc, .Handheld=>s.core.pc, .Nes=>s.nes.cpu.pc, .Sega=>s.sega.cpu.pc,
   .Mega=>s.mega.cpu.pc, .Neo=>s.mega.cpu.pc, .Pce=>s.pce.cpu.pc,
   .Psx=>s.psx.cpu.pc, .Sat=>s.sat.master.pc, .Snes=>(s.snes.cpu.k<<16)|s.snes.cpu.pc,
   .Gba=>if s.gba.r.len()>15 {s.gba.r[15]} else {0}
@@ -50,7 +50,7 @@ priv fn observe(mut v:Monitor,s:Session) {
  if v.pcs.len()<16 {v.pcs.push(pc)} else {v.pcs[v.cursor]=pc;v.cursor=(v.cursor+1)%16}
 }
 priv fn health(v:Vitals,s:Session)->str {
- if s.fault {"CPU fault"} else if refusedDisc(s) {"Disc startup failed"}
+ if s.fault && s.kind==.N64 && (s.ultra.drawWork>32000000 || s.ultra.transfers>33554432 || s.ultra.taskCount>256) {"Device work limit"} else if s.fault {"CPU fault"} else if refusedDisc(s) {"Disc startup failed"}
  else if v.still*s.period>=5*s.rate && v.looping*s.period>=3*s.rate {"Possible loop / static picture"}
  else if v.still*s.period>=8*s.rate {"Static picture / check input"}
  else {"Monitoring"}
@@ -92,6 +92,7 @@ priv fn traceInput(s:Session,one:u64,two:u64)->TraceFrame {
  if s.kind==.Handheld {f.clock=s.core.cart.last}
  if s.kind==.Gba {f.clock=s.gba.rtc.now}
  if s.kind==.Sat {f.clock=s.sat.b.smpc.clock}
+ if s.kind==.N64 {f.left=s.ultra.stick;f.right=s.ultra.stick2}
  if s.kind==.Psx {f.left=sticks(s,0);f.right=sticks(s,1)}
  if s.kind==.Nes {f.x=s.nes.aimX;f.y=s.nes.aimY;f.trigger=s.nes.trigger}
  if s.kind==.Mega {f.x=s.mega.gun.x;f.y=s.mega.gun.y;f.trigger=s.mega.gun.trigger}
@@ -111,6 +112,7 @@ priv fn replayStart(mut l:Lab) {
 }
 priv fn replayFrame(mut s:Session,f:TraceFrame)->bool {
  syncClock(mut s,f.clock)
+ if s.kind==.N64 {s.ultra.stick=f.left;s.ultra.stick2=f.right}
  if s.kind==.Psx {
   for i in 0..2 {
    let packed=if i==0 {f.left} else {f.right}
@@ -150,7 +152,10 @@ priv fn readRating(key:str)->u64 needs {std.sys.Fs} {
 }
 priv fn reportText(l:Lab,s:Session)->str {
  let v=l.monitor.data.clone()
- "Blood Arcade 0.20.0\nSystem: ${s.system}\nRating: ${ratingName(l.rating)}\nStatus: ${health(v,s)}\nFrame: ${s.frames}\nMain PC (decimal): ${programAddress(s)}\nImage: ${s.width} x ${s.height}\nFPS: ${v.fps/10}.${v.fps%10}\nSpeed: ${v.speed}%\nCPU (one logical core = 100%): ${v.cpu}%\nAudio: ${soundRate(s)} Hz, peak ${v.peak}%, queued ${v.queued} blocks, device failed ${v.failed}\nStatic frames: ${v.still}\nRepeated PC samples: ${v.looping}\nTrace frames: ${l.frames.len()}\nReplay: ${l.result}\n"
+ let history=""
+ for i in 0..l.monitor.pcs.len() {let pc=l.monitor.pcs[(i+l.monitor.cursor)%l.monitor.pcs.len()];history.push(" $pc")}
+ let extra=if s.kind==.N64 {"N64 CPU opcode class: ${s.ultra.opcode>>26} | Cause: ${s.ultra.cp[13]} | EPC: ${s.ultra.cp[14]}\nSP PC: ${s.ultra.rsp.pc} | SP status: ${s.ultra.io[4]} | Unknown SP opcode class: ${s.ultra.rsp.invalid>>26}\nGraphics tasks: ${s.ultra.graphics} | Audio tasks: ${s.ultra.audioTasks}\nRDP commands: ${s.ultra.dp.commands} | Last unsupported: ${s.ultra.dp.unknown}\nVI origin: ${s.ultra.io[129]} | Interrupts: ${s.ultra.irq} / ${s.ultra.mask}\n"} else {""}
+ "Blood Arcade 0.21.0\nSystem: ${s.system}\nRating: ${ratingName(l.rating)}\nStatus: ${health(v,s)}\nFrame: ${s.frames}\nMain PC (decimal): ${programAddress(s)}\nImage: ${s.width} x ${s.height}\nFPS: ${v.fps/10}.${v.fps%10}\nSpeed: ${v.speed}%\nCPU (one logical core = 100%): ${v.cpu}%\nAudio: ${soundRate(s)} Hz, peak ${v.peak}%, queued ${v.queued} blocks, device failed ${v.failed}\nRecent PC samples:$history\nStatic frames: ${v.still}\nRepeated PC samples: ${v.looping}\nTrace frames: ${l.frames.len()}\nReplay: ${l.result}\n$extra"
 }
 priv fn writeReport(mut l:Lab,s:Session) needs {std.sys.Fs} {
  let path="Diagnostics.local.txt"
@@ -231,9 +236,10 @@ priv fn labView(mut l:Lab,mut s:Session,p:Pen,k:u64,e:u32,key:str) needs {Win,st
 }
 test "diagnostic replay agrees on every system without mutating the original" {
  let names=systemNames()
- for i in 0..15 {
+ for i in 0..SYSTEMS {
   let s=Session{}
-  if i==7 {assert bootDisc(mut s,[],Disc{})}
+  if i==15 {assert bootAs(mut s,ultraDemo(),names[i])}
+  else if i==7 {assert bootDisc(mut s,[],Disc{})}
   else if i==9 {assert bootStation(mut s,[],Disc{})}
   else if i==13 {assert bootTurbo(mut s,[],harbourDisc())}
   else if i==14 {assert bootRings(mut s,[],Disc{})}

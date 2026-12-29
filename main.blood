@@ -140,7 +140,7 @@ priv fn duration(a:App,i:i32)->str {
 priv fn artIndex(a:App,i:i32)->u64 {
  let j=i.to_u64()
  if j<3 {return j}
- if j<DEMOS {return if j==3 {5} else if j==7 {2} else if j==8 {3} else if j==9 {4} else if j==10 {0} else if j==11 {1} else if j==12 {4} else if j==13 {5} else if j==14 {2} else if j==15 {3} else {j-1}}
+ if j<DEMOS {return if j==3 {5} else if j==7 {2} else if j==8 {3} else if j==9 {4} else if j==10 {0} else if j==11 {1} else if j==12 {4} else if j==13 {5} else if j==14 {2} else if j==15 {3} else if j==16 {1} else {j-1}}
  if lower(a.names[j]).contains("tetris") {return if a.systems[j]=="Game Boy Color" {4} else {3}}
  let mutSeed:u64=0
  for n in 0..a.names[j].len() {mutSeed+=a.names[j].byte(n).to_u64()}
@@ -290,17 +290,17 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  }
  label(d,62,24,20,0xffffff,"Blood Arcade")
  if (edge&8192)!=0 && a.tab!=TAB_DRIVE && !a.details {setTab(mut a,0);a.view=0}
- let tabs:Vec<str> = ["Library","Favorites","Recently played","Game Boy","Game Boy Color","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD","PC Engine","PlayStation","Super Nintendo","GB Advance","Neo Geo","PC Engine CD","Saturn","Google Drive","Settings"]
- let icons:Vec<u16> = [0xe80a,0xeb51,0xe823,0xe8ea,0xe8ea,0xe7fc,0xe7fc,0xe8ea,0xe7fc,0xe7fc,0xe958,0xe7fc,0xe958,0xe7fc,0xe8ea,0xe7fc,0xe958,0xe958,0xe753,0xe713]
- let ys:Vec<i32> = [104,146,188,253,271,289,307,325,343,361,379,397,415,433,451,469,487,505,547,h-77]
+ let tabs:Vec<str> = ["Library","Favorites","Recently played","Game Boy","Game Boy Color","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD","PC Engine","PlayStation","Super Nintendo","GB Advance","Neo Geo","PC Engine CD","Saturn","Nintendo 64","Google Drive","Settings"]
+ let icons:Vec<u16> = [0xe80a,0xeb51,0xe823,0xe8ea,0xe8ea,0xe7fc,0xe7fc,0xe8ea,0xe7fc,0xe7fc,0xe958,0xe7fc,0xe958,0xe7fc,0xe8ea,0xe7fc,0xe958,0xe958,0xe7fc,0xe753,0xe713]
+ let ys:Vec<i32> = [104,146,188,253,271,289,307,325,343,361,379,397,415,433,451,469,487,505,523,562,h-77]
  label(d,26,78,12,0x9092a6,"COLLECTION")
  label(d,26,237,12,0x9092a6,"SYSTEMS")
- label(d,26,533,12,0x9092a6,"SOURCES")
+ label(d,26,548,12,0x9092a6,"SOURCES")
  if !a.typing && !a.details {
-  if key==9 || (edge&PAD_RB)!=0 {setTab(mut a,(a.tab+1)%20)}
-  if (edge&PAD_LB)!=0 {setTab(mut a,(a.tab+19)%20)}
+  if key==9 || (edge&PAD_RB)!=0 {setTab(mut a,(a.tab+1)%21)}
+  if (edge&PAD_LB)!=0 {setTab(mut a,(a.tab+20)%21)}
  }
- for j in 0..20 {
+ for j in 0..21 {
   let y=ys[j]
   let tall:i32=if j>=3 && j<3+SYSTEMS {18} else {40}
   let over=hit(p,13,y,179,tall)
@@ -326,7 +326,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  label(d,x,22,29,0xf8f8fe,if a.details {"Game details"} else if a.tab==0 && a.view!=0 {clip(viewName(a),20)} else {tabs[a.tab.to_u64()].clone()})
  if a.tab==TAB_SETTINGS {
   let names:Vec<str> = ["Monochrome palette","Controls","Audio volume","Games folder","Library refresh","Google Drive","Built-in demos"]
-  let sub:Vec<str> = ["Game Boy only. Other systems use their own colours.","Remap keys, controller buttons and turbo for each system.","Press M during play to cycle volume.","Add .gb, .gbc, .gba, .neo, .nes, .sms, .gg, .md, .32x, .pce, .sfc, .smc, .cue, .chd, .iso, .zip and .7z files.","Scan the Games folder for new cartridges.","Browse your own library with read-only access.","Show or hide the sixteen built-in demo games."]
+  let sub:Vec<str> = ["Game Boy only. Other systems use their own colours.","Remap keys, controller buttons and turbo for each system.","Press M during play to cycle volume.","Add .gb, .gbc, .gba, .z64, .v64, .n64, .neo, .nes, .sms, .gg, .md, .32x, .pce, .sfc, .smc, .cue, .chd, .iso, .zip and .7z files.","Scan the Games folder for new cartridges.","Browse your own library with read-only access.","Show or hide the seventeen built-in demo games."]
   let actions:Vec<str> = [theme(a.pal),"Customize   F6","${a.volume}%","Open folder","Refresh","Manage",if demosHidden(a) {"Hidden"} else {"Shown"}]
   if key==40 || (edge&2)!=0 {a.focus=(a.focus+1)%7}
   if key==38 || (edge&1)!=0 {a.focus=(a.focus+6)%7}
@@ -347,7 +347,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
     if j==6 {toggleDemos(mut a)}
    }
   }
-  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.20.0      Windows x64")
+  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.21.0      Windows x64")
   return -1
  }
  if a.details {
@@ -551,12 +551,12 @@ priv fn remember(mut a:App,mut s:Session) needs {std.sys.Fs} fails {std.sys.IoEr
  std.sys.Fs.write("$shot.preview",std.bytes.of_str(std.json.encode(s.picture().to_vec())))?
  dropShot(mut a,shot)
 }
-const TAB_DRIVE:i32=18
-const TAB_SETTINGS:i32=19
-const DEMOS:u64=16
+const TAB_DRIVE:i32=19
+const TAB_SETTINGS:i32=20
+const DEMOS:u64=17
 pub fn valid(s:str)->bool {
  let name=lower(s)
- for ext in [".gb",".gbc",".nes",".sms",".gg",".md",".gen",".smd",".68k",".32x",".pce",".sfc",".smc",".gba",".neo",".bin",".zip",".7z"] {if name.ends_with(ext) {return true}}
+ for ext in [".gb",".gbc",".nes",".sms",".gg",".md",".gen",".smd",".68k",".32x",".pce",".sfc",".smc",".gba",".z64",".v64",".n64",".neo",".bin",".zip",".7z"] {if name.ends_with(ext) {return true}}
  false
 }
 // Text notes and disc images share two of these endings.
@@ -579,10 +579,10 @@ priv fn cartridgeAt(path:str)->Loaded needs {std.sys.Fs} {
  openGame(fileOf(path),std.sys.Fs.read(path) ?? [])
 }
 priv fn scan(mut a:App,now:u64) needs {std.sys.Fs} fails {std.sys.IoError} {
- let names:Vec<str>=["Lunar Drift.gb","Jade Valley.gbc","Solar Tide.gb","Nova Drop.nes","Coral Dive.sms","Ember Run.gg","Aurora Reef.md","Solar Drift.32x","Disc Player.cue","Neon Orchard.pce","Crystal Run.cue","Lantern Run.sfc","Comet Cove.gba","Sky Relay.neo","Paper Harbour.cue","Dusk Rings.cue"]
- let systems:Vec<str> = ["Game Boy","Game Boy Color","Game Boy","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD","PC Engine","PlayStation","Super Nintendo","Game Boy Advance","Neo Geo","PC Engine CD","Saturn"]
- let keys:Vec<str> = [slot(demo(0)),slot(colorDemo()),slot(demo(2)),slot(nesDemo()),slot(segaDemo(false)),slot(segaDemo(true)),slot(megaDemo()),slot(marsDemo()),slot(std.bytes.of_str("Blood Arcade disc player")),slot(pceDemo()),slot(psDemo()),slot(snesDemo()),slot(gbaDemo()),slot(neoDemo()),slot(harbourGame()),slot(std.bytes.of_str("Blood Arcade Dusk Rings"))]
- let meta:Vec<str> = ["32 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo","24 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo","16 KB    /    Demo","Plays music CDs    /    Built in","32 KB    /    Demo","6 KB    /    Demo","128 KB    /    Demo","128 KB    /    Demo","Neo Geo    /    Demo","Disc    /    Demo","Disc    /    Demo"]
+ let names:Vec<str>=["Lunar Drift.gb","Jade Valley.gbc","Solar Tide.gb","Nova Drop.nes","Coral Dive.sms","Ember Run.gg","Aurora Reef.md","Solar Drift.32x","Disc Player.cue","Neon Orchard.pce","Crystal Run.cue","Lantern Run.sfc","Comet Cove.gba","Sky Relay.neo","Paper Harbour.cue","Dusk Rings.cue","Ion Run.z64"]
+ let systems:Vec<str> = ["Game Boy","Game Boy Color","Game Boy","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD","PC Engine","PlayStation","Super Nintendo","Game Boy Advance","Neo Geo","PC Engine CD","Saturn","Nintendo 64"]
+ let keys:Vec<str> = [slot(demo(0)),slot(colorDemo()),slot(demo(2)),slot(nesDemo()),slot(segaDemo(false)),slot(segaDemo(true)),slot(megaDemo()),slot(marsDemo()),slot(std.bytes.of_str("Blood Arcade disc player")),slot(pceDemo()),slot(psDemo()),slot(snesDemo()),slot(gbaDemo()),slot(neoDemo()),slot(harbourGame()),slot(std.bytes.of_str("Blood Arcade Dusk Rings")),slot(ultraDemo())]
+ let meta:Vec<str> = ["32 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo","24 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo","32 KB    /    Demo","16 KB    /    Demo","Plays music CDs    /    Built in","32 KB    /    Demo","6 KB    /    Demo","128 KB    /    Demo","128 KB    /    Demo","Neo Geo    /    Demo","Disc    /    Demo","Disc    /    Demo","512 KB    /    Demo"]
  let discs=findDiscs()
  let spare:u64=0x2000000
  let ids=Vec.new<str>()
@@ -835,7 +835,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.20.0  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.0  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -963,6 +963,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
   let hears=focus && Win.pad(0,mut pad)==0
   let buttons=if hears {padButtons(pad,prev)} else {0}
   let hands=buttons
+  if machine.kind==.N64 {machine.ultra.stick=0;machine.ultra.stick2=0}
   if hears {
    let side:u64=if a.swapPads {1} else {0}
    setSticks(mut machine,side,pad)
@@ -1049,7 +1050,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
      let filename=a.cloud.items[n].clone()
      let id=a.cloud.ids[n].clone()
      if bulky(filename,a.cloud.sizes[n]) {getDisc(mut a,n)?;continue}
-     if a.cloud.sizes[n]>(if filename.lower().ends_with(".neo") {0x8000000} else {0x2100000}) {toast(mut a,"Too large for a cartridge. For a disc, choose its .cue file.");continue}
+     if a.cloud.sizes[n]>(if filename.lower().ends_with(".neo") || ultraExt(filename.lower()) || filename.lower().ends_with(".zip") || isSeven(filename) {0x8000000} else {0x2100000}) {toast(mut a,"Too large for a cartridge. For a disc, choose its .cue file.");continue}
      let bytes=downloadGame(mut a.cloud,id)
      if isSeven(filename) && sevenCrowded(bytes) {getDisc(mut a,n)?;continue}
      let game=openGame(filename,bytes)
@@ -1079,7 +1080,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
       if rom.is_empty() {toast(mut a,"Connect Google Drive and try again.");continue}
      } else {
       let game=cartridge(name)
-      rom=if chosen==1 {colorDemo()} else if chosen==3 {nesDemo()} else if chosen==4 || chosen==5 {segaDemo(chosen==5)} else if chosen==6 {megaDemo()} else if chosen==7 {marsDemo()} else if chosen==9 {pceDemo()} else if chosen==11 {snesDemo()} else if chosen==12 {gbaDemo()} else if chosen==13 {neoDemo()} else if chosen<3 {demo(chosen)} else {move game.data}
+      rom=if chosen==1 {colorDemo()} else if chosen==3 {nesDemo()} else if chosen==4 || chosen==5 {segaDemo(chosen==5)} else if chosen==6 {megaDemo()} else if chosen==7 {marsDemo()} else if chosen==9 {pceDemo()} else if chosen==11 {snesDemo()} else if chosen==12 {gbaDemo()} else if chosen==16 {ultraDemo()} else if chosen==13 {neoDemo()} else if chosen<3 {demo(chosen)} else {move game.data}
      }
     }
     let next=Session{}
@@ -1471,6 +1472,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32) needs {Wi
   let station=m.system=="PlayStation"
   let controls:Vec<str>=["Rewind","Move",if m.system=="Neo Geo" {"A / B / C / D"} else if mega || m.system=="Saturn" {"A / B / C"} else if sega {"1 / 2"} else if station {"Cross / Circle"} else if turboFamily(m.system) {"I / II"} else {"A / B"},if m.system=="Game Gear" || m.system=="Saturn" {"Start"} else if sega {"Pause / Reset"} else if mega {"Start / Mode"} else if turboFamily(m.system) {"Run / Select"} else {"Start / Select"},"Pause / Library"]
   let keys:Vec<str>=[if busyPad(m.system) {"R / Back + LB"} else {"Hold R / LB"},moveLabel(a.profiles[mine]),if m.system=="Neo Geo" {"${pairLabel(a.profiles[mine],16,32)} / ${pairLabel(a.profiles[mine],256,512)}"} else if mega || m.system=="Saturn" {threeLabel(a.profiles[mine])} else if sega {pairLabel(a.profiles[mine],32,16)} else {pairLabel(a.profiles[mine],16,32)},pairLabel(a.profiles[mine],128,64),if a.padded && busyPad(m.system) {"Back + Start"} else if a.padded {"R3 / R3 then B"} else {"Space / Esc"}]
+  if m.system=="Nintendo 64" {controls[3]="Start / Z trigger"}
   if m.system=="Neo Geo" {
    controls.push("Pause / Library")
    let pauseText=keys[4].clone()
@@ -1493,7 +1495,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32) needs {Wi
    a.active= -1
    return
   }
-  label(d,759,583,14,0xccc5de,if a.saveError {"Battery save failed"} else if !a.status.is_empty() {a.status.clone()} else if a.active==8 {"F7 puts a disc in."} else if a.active==13 {"Move left or right. Press A to fire."} else if a.active==15 {"Fly through the rings. Hold A to go faster."} else if a.active<DEMOS.to_i32() {"Move Left and Right to catch things."} else if hasBattery(m) {"Battery save   /   Automatic"} else {"One quick save per cartridge"})
+  label(d,759,583,14,0xccc5de,if a.saveError {"Battery save failed"} else if !a.status.is_empty() {a.status.clone()} else if a.active==8 {"F7 puts a disc in."} else if a.active==13 {"Move left or right. Press A to fire."} else if a.active==16 {"Steer with arrows. X boosts."} else if a.active==15 {"Fly through the rings. Hold A to go faster."} else if a.active<DEMOS.to_i32() {"Move Left and Right to catch things."} else if hasBattery(m) {"Battery save   /   Automatic"} else {"One quick save per cartridge"})
  }
  if !a.paused && !a.rewinding && !m.fault {
   let mine=profileFor(a.profiles,m.system)
@@ -1519,7 +1521,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32) needs {Wi
   }
  }
  box(d,41,89,640,576,0,0x08090e)
- label(d,752,650,16,0xff7287,if refusedDisc(m) {if m.kind==.Pce {m.pce.cd.bios.trouble.clone()} else if m.kind==.Sat {m.sat.b.bios.trouble.clone()} else {m.psx.kern.trouble.clone()}} else if m.fault {"Stopped: invalid instruction"} else if a.rewinding {"Rewinding"} else if a.paused {if a.padded {"Paused     /     A  Choose     B  Back"} else {"Paused"}} else if health(a.lab.monitor.data,m)!="Monitoring" {"Possible stall    /    F8"} else if a.fast {"Fast forward   /   Muted"} else {"Playing     /     ${m.width} x ${m.height}"})
+ label(d,752,650,16,0xff7287,if refusedDisc(m) {if m.kind==.Pce {m.pce.cd.bios.trouble.clone()} else if m.kind==.Sat {m.sat.b.bios.trouble.clone()} else {m.psx.kern.trouble.clone()}} else if m.fault {if m.kind==.N64 {"N64 stopped    /    F12 report"} else {"Stopped: invalid instruction"}} else if a.rewinding {"Rewinding"} else if a.paused {if a.padded {"Paused     /     A  Choose     B  Back"} else {"Paused"}} else if health(a.lab.monitor.data,m)!="Monitoring" {"Possible stall    /    F8"} else if a.fast {"Fast forward   /   Muted"} else {"Playing     /     ${m.width} x ${m.height}"})
 }
 // A disc that cannot start says why.
 priv fn refusedDisc(m:Session)->bool {(m.system=="PlayStation" && !m.psx.kern.trouble.is_empty()) || (m.system=="PC Engine CD" && !m.pce.cd.bios.trouble.is_empty()) || (m.system=="Saturn" && !m.sat.b.bios.trouble.is_empty())}

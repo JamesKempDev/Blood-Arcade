@@ -100,7 +100,7 @@ priv fn gameName(z:Vec<u8>,from:u64,to:u64)->str {
  if gameEnding(name) {name} else {""}
 }
 priv fn gameEnding(name:str)->bool {
- for ext in [".gb",".gbc",".nes",".sms",".gg",".md",".gen",".smd",".68k",".32x",".bin",".pce",".sfc",".smc",".gba",".neo"] {if name.ends_with(ext) {return true}}
+ for ext in [".gb",".gbc",".nes",".sms",".gg",".md",".gen",".smd",".68k",".32x",".bin",".pce",".sfc",".smc",".gba",".neo",".z64",".n64",".v64"] {if name.ends_with(ext) {return true}}
  false
 }
 priv fn unpack(z:Vec<u8>)->Vec<u8> {
@@ -133,7 +133,7 @@ pub fn unpackGame(z:Vec<u8>)->Loaded {
    let start=head+30+le(z,head+26)+le(z,head+28)
    let size=longLE(z,at+24)
    let stop=start+longLE(z,at+20)
-   if stop>at || size<(if name.ends_with(".neo") {4096} else if name.ends_with(".gba") {192} else if name.ends_with(".gb") || name.ends_with(".gbc") || name.ends_with(".nes") {16384} else {8192}) || size>(if name.ends_with(".neo") {134217728} else if name.ends_with(".gba") {33554432} else {8388608}) || stop-start>134217728 {return Loaded{}}
+   if stop>at || size<(if ultraExt(name) {4100} else if name.ends_with(".neo") {4096} else if name.ends_with(".gba") {192} else if name.ends_with(".gb") || name.ends_with(".gbc") || name.ends_with(".nes") {16384} else {8192}) || size>(if ultraExt(name) {67108864} else if name.ends_with(".neo") {134217728} else if name.ends_with(".gba") {33554432} else {8388608}) || stop-start>134217728 {return Loaded{}}
    let method=le(z,at+10)
    if method==0 {result=z.slice(start,stop)}
    else if method==8 {result=inflate(z.slice(start,stop),size)}

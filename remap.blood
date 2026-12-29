@@ -282,7 +282,7 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
   let hover=hit(q,left,84,each-5,38)
   box(d,left,84,each-5,38,14,if on {0xeb3654} else if hover {0x393945} else {0x252631})
   let title=a.profiles[j].system.clone()
-  label(d,left+5,96,11,0xffffff,if title=="Game Boy Advance" {"GBA"} else if title=="Game Boy Color" {"GB Color"} else if title=="Super Nintendo" {"SNES"} else if title=="Master System" {"Master Sys"} else {title.clone()})
+  label(d,left+5,96,11,0xffffff,if title=="Nintendo 64" {"N64"} else if title=="Game Boy Advance" {"GBA"} else if title=="Game Boy Color" {"GB Color"} else if title=="Super Nintendo" {"SNES"} else if title=="Master System" {"Master Sys"} else {title.clone()})
   if hover && q.click {showSystem(mut a,j)}
  }
  label(d,x+16,133,14,0xaaaac1,"Tab or LB / RB switches system")

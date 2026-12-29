@@ -51,6 +51,7 @@ priv fn wantsThree(a:App)->bool {
  if pad==0 {a.wanted.three} else {pad==2}
 }
 pub fn wantedBy(s:Session,rom:Vec<u8>,name:str)->Wanted {
+ if s.system=="Nintendo 64" {return Wanted{pal:s.ultra.pal}}
  if s.system=="NES" {return Wanted{gun:gunRom(rom,name),pal:europeanRom(rom,name)}}
  let home=nameRegion(name)
  if megaFamily(s.system) {
@@ -68,7 +69,12 @@ priv fn wantsSix(a:App)->bool {
  let pad=padFor(a.pads,a.nes.key).pad
  if pad==0 {a.wanted.six} else {pad==1}
 }
-priv fn applySetup(a:App,mut m:Session) {tune(mut m,Wanted{gun:wantsGun(a.nes,a.wanted),pal:wantsPal(a.nes,a.wanted),home:a.wanted.home,three:if m.system=="Neo Geo" {padFor(a.pads,a.nes.key).pad==1} else {wantsThree(a)},fm:padFor(a.pads,a.nes.key).fm!=2,kind:a.wanted.kind,six:wantsSix(a),tap:padFor(a.pads,a.nes.key).tap!=2})}
+priv fn applySetup(a:App,mut m:Session) {
+ if m.kind==.N64 {
+  let choice=padFor(a.pads,a.nes.key)
+  m.ultra.store.pak=choice.pad==1;m.ultra.store.large=choice.fm==1
+ }
+ tune(mut m,Wanted{gun:wantsGun(a.nes,a.wanted),pal:wantsPal(a.nes,a.wanted),home:a.wanted.home,three:if m.system=="Neo Geo" {padFor(a.pads,a.nes.key).pad==1} else {wantsThree(a)},fm:padFor(a.pads,a.nes.key).fm!=2,kind:a.wanted.kind,six:wantsSix(a),tap:padFor(a.pads,a.nes.key).tap!=2})}
 priv fn aiming(a:App,m:Session)->bool {a.active>=0 && !a.paused && !a.rewinding && hasGun(m)}
 // Where the game picture sits in the window.
 priv fn gameArea(view:Viewport,large:bool,width:i32,height:i32)->Viewport {
@@ -126,6 +132,18 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
   }
   y+=58
  }
+ if m.kind==.N64 {
+  if settingsButton(p,y,"Controller Pak",if more.pad==1 {"On"} else {"Off"}) {
+   more.pad=if more.pad==1 {0} else {1}
+   keepPad(mut a.pads,more);changed=true
+  }
+  y+=58
+  if settingsButton(p,y,"EEPROM",if more.fm==1 {"16 Kbit"} else {"4 Kbit"}) {
+   more.fm=if more.fm==1 {0} else {1}
+   keepPad(mut a.pads,more);changed=true
+  }
+  y+=58
+ }
  if neo {
   if settingsButton(p,y,"Machine",if more.pad==1 {"MVS arcade"} else {"AES home"}) {
    more.pad=if more.pad==1 {0} else {1}
@@ -146,6 +164,7 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
  else if mega {["Auto asks the cartridge. If a game","misreads the controller or looks wrong,","try the other choices."]}
  else if master {["Many games have better music for the FM","chip. The light gun uses the mouse.",""]}
  else if card {["The multitap lets two people play. Turn","it off if one player's buttons go wrong.",""]}
+ else if m.kind==.N64 {["Each game has its own blank Paks.","Restart after changing save devices.","F8 opens diagnostics."]}
  else if neo {["Restart to apply the machine choice.","In MVS mode press Select to insert","a coin, then Start to play."]}
  else if super {["Auto asks the cartridge. If a game runs","at the wrong speed, try the other","standard."]}
  else {["Auto goes by the file name. If a game","looks wrong or runs too fast, try the","other standard."]}

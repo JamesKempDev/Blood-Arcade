@@ -326,8 +326,8 @@ test "Saturn discs are found in the library and start in every region" {
   std.sys.Fs.write("BIOS/rings.bin",rom)?
   let a=App{names:[],quickStart:true}
   scan(mut a,5)?
-  assert a.names.len()==DEMOS+2 && a.systems[DEMOS-1]=="Saturn"
-  for i in DEMOS-1..DEMOS+2 {
+  assert a.names.len()==DEMOS+2 && a.systems[DEMOS-2]=="Saturn"
+  for i in [DEMOS-2,DEMOS,DEMOS+1] {
    assert a.systems[i]=="Saturn"
    let s=Session{}
    assert startDisc(mut a,mut s,i) && s.sat.b.bios.brief
