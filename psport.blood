@@ -15,7 +15,10 @@ pub struct PsPort {
 }
 // buttons has a 1 for every button held, in the order of the console.
 @derive(Copy,std.Json)
-pub struct PsPad {buttons:u64=0, lx:u64=128, ly:u64=128, rx:u64=128, ry:u64=128, there:bool=false, analog:bool=false, locked:bool=false, setup:bool=false, small:u64=0, large:u64=0}
+pub struct PsPad {buttons:u64=0, lx:u64=128, ly:u64=128, rx:u64=128, ry:u64=128, there:bool=false, analog:bool=false, locked:bool=false, setup:bool=false, small:u8=0, large:u8=0,
+ // What the two motor bytes of a request stand for: 0 the small motor, 1 the
+ // large one. Nothing turns until the game has chosen.
+ motors:u16=0xffff}
 @derive(std.Json)
 pub struct PsCard {data:Vec<u8> = [], fresh:bool=true, changed:bool=false}
 pub fn freshPort()->PsPort {PsPort{pads:[PsPad{there:true},PsPad{there:true}],cards:[PsCard{data:blankCard()},PsCard{data:blankCard()}]}}
@@ -121,7 +124,7 @@ priv fn padByte(mut o:PsPort,slot:u64,v:u64,mut back:u64)->bool {
    else if v==0x46 {list=[0xf3,0x5a,0,0,1,2,0,10]}
    else if v==0x47 {list=[0xf3,0x5a,0,0,2,0,1,0]}
    else if v==0x4c {list=[0xf3,0x5a,0,0,0,4,0,0]}
-   else if v==0x4d {list=[0xf3,0x5a,0,1,255,255,255,255]}
+   else if v==0x4d {list=[0xf3,0x5a,pad.motors.to_u64()&255,(pad.motors>>8).to_u64(),255,255,255,255]}
    else if v!=0x42 && v!=0x43 {list=[0xf3,0x5a,0,0,0,0,0,0]}
   } else if v!=0x42 && v!=0x43 {o.who=3;return false}
   o.reply=move list
@@ -134,10 +137,14 @@ priv fn padByte(mut o:PsPort,slot:u64,v:u64,mut back:u64)->bool {
   if o.command==0x44 && s==2 {o.pads[slot].analog=v==1}
   if o.command==0x44 && s==3 {o.pads[slot].locked=v==3}
   if o.command==0x46 && s==2 && v==1 {o.reply[4]=1;o.reply[5]=1;o.reply[6]=1;o.reply[7]=20}
+  if o.command==0x4d && s==2 {o.pads[slot].motors=(o.pads[slot].motors&0xff00)|v.to_u16();o.pads[slot].small=0;o.pads[slot].large=0}
+  if o.command==0x4d && s==3 {o.pads[slot].motors=(o.pads[slot].motors&255)|(v<<8).to_u16()}
   if o.command==0x4c && s==2 && v==1 {o.reply[5]=7}
  }
- if o.command==0x42 && s==2 {o.pads[slot].small=v&1}
- if o.command==0x42 && s==3 {o.pads[slot].large=v}
+ if o.command==0x42 && (s==2 || s==3) {
+  let use=(o.pads[slot].motors.to_u64()>>((s-2)*8))&255
+  if use==0 {o.pads[slot].small=(v&1).to_u8()} else if use==1 {o.pads[slot].large=v.to_u8()}
+ }
  s+1<o.reply.len()
 }
 priv fn cardByte(mut o:PsPort,slot:u64,v:u64,mut back:u64)->bool {

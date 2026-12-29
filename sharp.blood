@@ -1,0 +1,202 @@
+namespace orbit
+
+// Draws the notes of sheet.blood with the graphics card, two, four or eight
+// times as fine as the console did. Everything here is a fixed feature of the
+// card: a texture to draw into, textures, colours and ways of mixing.
+priv extern service Card {
+ @indirect fn frames(f:u64,n:i32,@ptr mut out:[u32])
+ @indirect fn attach(f:u64,kind:u32,n:u32)
+ @indirect fn target(f:u64,kind:u32,part:u32,shape:u32,n:u32,level:i32)
+ @indirect fn state(f:u64,kind:u32)->u32
+ @indirect fn equation(f:u64,how:u32)
+ @indirect fn constant(f:u64,r:f32,g:f32,b:f32,a:f32)
+}
+// calls holds the addresses in the order above. sheet is the large copy of the
+// console's memory, copy a second one for moving parts of it, load a small
+// texture for pixels on their way in.
+priv struct Sharp {
+ tried:bool=false, able:bool=false, calls:Vec<u64> = [], scale:i32=0, frame:u32=0,
+ sheet:u32=0, copy:u32=0, load:u32=0, skins:Vec<u32> = []
+}
+const FRAME:u32=0x8d40
+const ENV:u32=0x2300
+priv fn plainTexture(smooth:bool,edge:i32) needs {Gl} {
+ let how:i32=if smooth {0x2601} else {0x2600}
+ Gl.setting(TEX,0x2800,how)
+ Gl.setting(TEX,0x2801,how)
+ Gl.setting(TEX,0x2802,edge)
+ Gl.setting(TEX,0x2803,edge)
+}
+// Makes the large textures. Returns false if the card cannot.
+priv fn openSharp(mut g:Glass,scale:i32)->bool needs {Gl,Card} {
+ if !g.sharp.tried {
+  g.sharp.tried=true
+  g.sharp.calls=[Gl.find(c"glGenFramebuffers"),Gl.find(c"glBindFramebuffer"),Gl.find(c"glFramebufferTexture2D"),Gl.find(c"glCheckFramebufferStatus"),Gl.find(c"glBlendEquation"),Gl.find(c"glBlendColor")]
+  g.sharp.able=true
+  for f in g.sharp.calls {if f<8 || f==ALL || f==0xffffffffffffffff {g.sharp.able=false}}
+ }
+ if !g.sharp.able || 1024*scale>g.largest {return false}
+ if g.sharp.scale==scale {return true}
+ let _=Gl.error()
+ if g.sharp.frame==0 {
+  let one=Vec.filled<u32>(1,0)
+  Card.frames(g.sharp.calls[0],1,mut one)
+  g.sharp.frame=one[0]
+  let load=Vec.filled<u32>(1,0)
+  Gl.textures(1,mut load)
+  g.sharp.load=load[0]
+  Gl.bind(TEX,g.sharp.load)
+  plainTexture(false,0x812f)
+  Gl.room(TEX,0,0x8058,1024,512,0,0x1908,0x1401,0)
+ } else {Gl.erase(2,[g.sharp.sheet,g.sharp.copy])}
+ let two=Vec.filled<u32>(2,0)
+ Gl.textures(2,mut two)
+ g.sharp.sheet=two[0]
+ g.sharp.copy=two[1]
+ for i in 0..2 {
+  Gl.bind(TEX,two[i])
+  plainTexture(i==0,0x812f)
+  Gl.room(TEX,0,0x8058,1024*scale,512*scale,0,0x1908,0x1401,0)
+ }
+ Card.attach(g.sharp.calls[1],FRAME,g.sharp.frame)
+ Card.target(g.sharp.calls[2],FRAME,0x8ce0,TEX,g.sharp.sheet,0)
+ let state=Card.state(g.sharp.calls[3],FRAME)
+ Card.attach(g.sharp.calls[1],FRAME,0)
+ if state!=0x8cd5 || Gl.error()!=0 {g.sharp.able=false;return false}
+ g.sharp.scale=scale
+ true
+}
+// A rectangle of the sheet, in the console's pixels, with part of a texture.
+priv fn patch(o:SheetOp,u0:f64,v0:f64,u1:f64,v1:f64) needs {Gl} {
+ let x0=o.x.to_f64()/512.0-1.0
+ let x1=(o.x+o.w).to_f64()/512.0-1.0
+ let y0=o.y.to_f64()/256.0-1.0
+ let y1=(o.y+o.h).to_f64()/256.0-1.0
+ Gl.begin(7)
+ Gl.spot(u0,v0)
+ Gl.point(x0,y0)
+ Gl.spot(u1,v0)
+ Gl.point(x1,y0)
+ Gl.spot(u1,v1)
+ Gl.point(x1,y1)
+ Gl.spot(u0,v1)
+ Gl.point(x0,y1)
+ Gl.end()
+}
+priv fn cutTo(o:SheetOp,k:i32) needs {Gl} {Gl.cut(o.x.to_i32()*k,o.y.to_i32()*k,o.w.to_i32()*k,o.h.to_i32()*k)}
+// Texture times colour times two, as 128 stands for one on the console.
+priv fn toneUp(on:bool) needs {Gl} {
+ Gl.mixing(ENV,0x2200,if on {0x8570} else {0x2100})
+ Gl.mixing(ENV,0x8571,0x2100)
+ Gl.mixing(ENV,0x8573,2)
+ Gl.mixing(ENV,0x8572,0x1e01)
+ Gl.mixing(ENV,0x8588,0x1702)
+}
+const PASS_ALL:f32=0.25
+const PASS_SOLID:f32=0.75
+priv fn shapes(g:Glass,o:SheetOp,k:i32) needs {Gl,Card} {
+ cutTo(o,k)
+ let tex=o.skin<NO_SKIN
+ if tex {Gl.on(TEX);Gl.bind(TEX,g.sharp.skins[o.skin])} else {Gl.off(TEX)}
+ let first=o.from.to_i32()
+ let n=o.count.to_i32()
+ let equation=g.sharp.calls[4]
+ Gl.sieve(0x204,PASS_ALL)
+ if o.mix<2 {
+  if o.mix==1 {Gl.on(0xbe2);Gl.blend(0x302,0x303)}
+  else if o.guard {Gl.on(0xbe2);Gl.blend(0x305,0x304)}
+  else {Gl.off(0xbe2)}
+  Gl.draw(4,first,n)
+ } else {
+  if tex {
+   // The solid parts of the texture first, then the light ones.
+   if o.guard {Gl.on(0xbe2);Gl.blend(0x305,0x304)} else {Gl.off(0xbe2)}
+   Gl.sieve(0x204,PASS_SOLID)
+   Gl.draw(4,first,n)
+   Gl.sieve(0x201,PASS_SOLID)
+  }
+  Gl.on(0xbe2)
+  if o.mix==3 {Card.equation(equation,0x800b)}
+  if o.mix==4 {Gl.blend(0x8003,1)} else {Gl.blend(1,1)}
+  Gl.draw(4,first,n)
+  if o.mix==3 {Card.equation(equation,0x8006)}
+  Gl.sieve(0x204,PASS_ALL)
+ }
+ if o.set {
+  // Marks the pixels that later shapes may have to leave alone.
+  Gl.write(0,0,0,1)
+  Gl.on(0xbe2)
+  Gl.blend(1,1)
+  Gl.draw(4,first,n)
+  Gl.draw(4,first,n)
+  Gl.write(1,1,1,0)
+ }
+}
+// Brings the large copy up to date.
+priv fn drawSheet(mut g:Glass,s:Sheet) needs {Gl,Card} {
+ if s.ops.len()==0 {return}
+ let k=g.sharp.scale
+ Card.attach(g.sharp.calls[1],FRAME,g.sharp.frame)
+ Gl.view(0,0,1024*k,512*k)
+ Gl.on(0xc11)
+ Gl.on(0xbc0)
+ Card.constant(g.sharp.calls[5],0.25,0.25,0.25,0.25)
+ let some=s.pts.len()>0
+ if some {
+  Gl.array(0x8074)
+  Gl.array(0x8076)
+  Gl.array(0x8078)
+  Gl.spots(2,0x1406,40,s.pts)
+  Gl.colors(4,0x1406,40,s.pts[2..s.pts.len()])
+  Gl.places(4,0x1406,40,s.pts[6..s.pts.len()])
+ }
+ Gl.write(1,1,1,0)
+ toneUp(true)
+ let drawing=true
+ for o in s.ops {
+  if o.kind==0 {
+   if !drawing {toneUp(true);Gl.on(0xbc0);Gl.write(1,1,1,0);drawing=true}
+   shapes(g,o,k)
+   continue
+  }
+  if o.kind==4 {
+   while g.sharp.skins.len()<=o.skin {
+    let one=Vec.filled<u32>(1,0)
+    Gl.textures(1,mut one)
+    Gl.bind(TEX,one[0])
+    plainTexture(false,0x2901)
+    Gl.room(TEX,0,0x8058,256,256,0,0x1908,0x1401,0)
+    g.sharp.skins.push(one[0])
+   }
+   Gl.bind(TEX,g.sharp.skins[o.skin])
+   Gl.renew(TEX,0,o.x.to_i32(),o.y.to_i32(),64,64,0x1908,0x1401,s.pixels[o.from..o.from+4096])
+   continue
+  }
+  if drawing {toneUp(false);Gl.off(0xbc0);Gl.off(0xbe2);Gl.write(1,1,1,1);Gl.on(TEX);Gl.tint(1.0,1.0,1.0,1.0);drawing=false}
+  cutTo(o,k)
+  if o.kind==1 {
+   Gl.clearTo((o.ink&255).to_f32()/255.0,((o.ink>>8)&255).to_f32()/255.0,((o.ink>>16)&255).to_f32()/255.0,0.0)
+   Gl.clear(0x4000)
+  } else if o.kind==2 {
+   let sx=(o.from&1023).to_i32()
+   let sy=(o.from>>10).to_i32()
+   Gl.bind(TEX,g.sharp.copy)
+   Gl.regrab(TEX,0,sx*k,sy*k,sx*k,sy*k,o.w.to_i32()*k,o.h.to_i32()*k)
+   patch(o,sx.to_f64()/1024.0,sy.to_f64()/512.0,(sx.to_u64()+o.w).to_f64()/1024.0,(sy.to_u64()+o.h).to_f64()/512.0)
+  } else {
+   Gl.bind(TEX,g.sharp.load)
+   Gl.renew(TEX,0,0,0,o.w.to_i32(),o.h.to_i32(),0x1908,0x1401,s.pixels[o.from..o.from+o.w*o.h])
+   patch(o,0.0,0.0,o.w.to_f64()/1024.0,o.h.to_f64()/512.0)
+  }
+ }
+ if some {Gl.noArray(0x8074);Gl.noArray(0x8076);Gl.noArray(0x8078)}
+ toneUp(false)
+ Gl.off(0xc11)
+ Gl.off(0xbc0)
+ Gl.off(0xbe2)
+ Gl.on(TEX)
+ Gl.write(1,1,1,1)
+ Gl.clearTo(0.0,0.0,0.0,1.0)
+ Card.attach(g.sharp.calls[1],FRAME,0)
+ Gl.view(0,0,g.area.w,g.area.h)
+}

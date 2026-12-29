@@ -34,13 +34,26 @@ priv extern service Gl {
  fn end() = "glEnd"
  fn spot(x:f64,y:f64) = "glTexCoord2d"
  fn point(x:f64,y:f64) = "glVertex2d"
+ fn find(name:std.ffi.CStr)->u64 = "wglGetProcAddress"
+ fn room(kind:u32,level:i32,inside:i32,w:i32,h:i32,edge:i32,layout:u32,part:u32,none:u64) = "glTexImage2D"
+ fn sieve(how:u32,level:f32) = "glAlphaFunc"
+ fn mixing(kind:u32,name:u32,v:i32) = "glTexEnvi"
+ fn cut(x:i32,y:i32,w:i32,h:i32) = "glScissor"
+ fn write(r:u8,g:u8,b:u8,a:u8) = "glColorMask"
+ fn array(kind:u32) = "glEnableClientState"
+ fn noArray(kind:u32) = "glDisableClientState"
+ fn places(n:i32,kind:u32,step:i32,@ptr at:[f32]) = "glVertexPointer"
+ fn colors(n:i32,kind:u32,step:i32,@ptr at:[f32]) = "glColorPointer"
+ fn spots(n:i32,kind:u32,step:i32,@ptr at:[f32]) = "glTexCoordPointer"
+ fn draw(kind:u32,first:i32,n:i32) = "glDrawArrays"
+ fn erase(n:i32,@ptr names:[u32]) = "glDeleteTextures"
  fn tint(r:f64,g:f64,b:f64,a:f64) = "glColor4d"
 }
 // Textures: the source frame, the enlarged frame, grid, TV lines, mask, notes.
 priv struct Glass {
  window:u64=0,dc:u64=0,context:u64=0,ready:bool=false,failed:bool=false,shown:bool=false,card:str="",
  area:Viewport=Viewport{x:0,y:0,w:0,h:0},names:Vec<u32> = [],largest:i32=0,
- sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
+ sharp:Sharp=Sharp{},sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
 }
 const TEX:u32=0xde1
 // Programs that only imitate a card are slower than the old way.
@@ -119,22 +132,24 @@ priv fn upload(mut g:Glass,i:u64,w:i32,h:i32,pixels:[u32]) needs {Gl} {
 // A rectangle in window pixels, from the top left. u and v are how often the
 // texture repeats, and up says that it was taken from the screen.
 priv fn quad(g:Glass,r:Viewport,u:f64,v:f64,up:bool) needs {Gl} {
+ slab(g,r,0.0,if up {v} else {0.0},u,if up {0.0} else {v})
+}
+// The same with any part of a texture.
+priv fn slab(g:Glass,r:Viewport,u0:f64,top:f64,u1:f64,low:f64) needs {Gl} {
  let w=g.area.w.to_f64()/2.0
  let h=g.area.h.to_f64()/2.0
  let x0=r.x.to_f64()/w-1.0
  let x1=(r.x+r.w).to_f64()/w-1.0
  let y0=1.0-r.y.to_f64()/h
  let y1=1.0-(r.y+r.h).to_f64()/h
- let top=if up {v} else {0.0}
- let low=if up {0.0} else {v}
  Gl.begin(7)
- Gl.spot(0.0,top)
+ Gl.spot(u0,top)
  Gl.point(x0,y0)
- Gl.spot(u,top)
+ Gl.spot(u1,top)
  Gl.point(x1,y0)
- Gl.spot(u,low)
+ Gl.spot(u1,low)
  Gl.point(x1,y1)
- Gl.spot(0.0,low)
+ Gl.spot(u0,low)
  Gl.point(x0,y1)
  Gl.end()
 }
@@ -184,8 +199,14 @@ priv fn patterns(mut g:Glass,k:i32,r:Viewport,h:i32,fx:Effects) needs {Gl} {
  }
  g.pattern=move key
 }
+// The picture itself, plain or from the larger copy.
+priv fn body(g:Glass,r:Viewport,sharp:SheetView) needs {Gl} {
+ if !sharp.there {Gl.bind(TEX,g.names[0]);quad(g,r,1.0,1.0,false);return}
+ Gl.bind(TEX,g.sharp.sheet)
+ slab(g,r,sharp.x.to_f64()/1024.0,sharp.y.to_f64()/512.0,(sharp.x+sharp.w).to_f64()/1024.0,(sharp.y+sharp.h).to_f64()/512.0)
+}
 // Draws one frame inside the area. r is the picture's place within it.
-priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,fx:Effects) needs {Win,Gl} {
+priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,fx:Effects,sharp:SheetView) needs {Win,Gl} {
  if area.x!=g.area.x || area.y!=g.area.y || area.w!=g.area.w || area.h!=g.area.h {
   g.area=area
   let _=Win.resize(g.window,0,area.x,area.y,area.w,area.h,0x10)
@@ -196,27 +217,27 @@ priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,
  Gl.clear(0x4000)
  upload(mut g,0,w,h,pixels)
  let k=wholeTimes(r,w,h)
- let part=Viewport{x:0,y:area.h-h*k,w:w*k,h:h*k}
+ let whole=Viewport{x:0,y:area.h-h*k,w:w*k,h:h*k}
  let gridded=k>2 && fx.grid>0
  let tube=fx.tube>0 && r.h>=h*2
  if gridded || tube {patterns(mut g,k,r,h,fx)}
- if part.w==r.w && part.h==r.h {part=r}
- quad(g,part,1.0,1.0,false)
+ if whole.w==r.w && whole.h==r.h || sharp.there && !gridded {whole=r}
+ body(g,whole,sharp)
  if gridded {
   Gl.on(0xbe2)
   Gl.blend(0x306,0)
   Gl.bind(TEX,g.names[2])
-  quad(g,part,w.to_f64(),h.to_f64(),false)
+  quad(g,whole,w.to_f64(),h.to_f64(),false)
   Gl.off(0xbe2)
  }
- if part.w!=r.w || part.h!=r.h {
+ if whole.w!=r.w || whole.h!=r.h {
   // Even pixels first, then a last smooth step to the exact size.
   Gl.bind(TEX,g.names[1])
-  if g.sizes[2]!=part.w || g.sizes[3]!=part.h {
-   Gl.grab(TEX,0,0x8058,0,0,part.w,part.h,0)
-   g.sizes[2]=part.w
-   g.sizes[3]=part.h
-  } else {Gl.regrab(TEX,0,0,0,0,0,part.w,part.h)}
+  if g.sizes[2]!=whole.w || g.sizes[3]!=whole.h {
+   Gl.grab(TEX,0,0x8058,0,0,whole.w,whole.h,0)
+   g.sizes[2]=whole.w
+   g.sizes[3]=whole.h
+  } else {Gl.regrab(TEX,0,0,0,0,0,whole.w,whole.h)}
   Gl.clear(0x4000)
   quad(g,r,1.0,1.0,true)
  }
@@ -227,12 +248,11 @@ priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,
   quad(g,r,1.0,1.0,false)
   // A soft glow brings back the light the lines took away.
   Gl.blend(1,1)
-  Gl.bind(TEX,g.names[0])
-  Gl.setting(TEX,0x2800,0x2601)
+  if !sharp.there {Gl.bind(TEX,g.names[0]);Gl.setting(TEX,0x2800,0x2601)}
   let glow=if fx.tube>1 {0.24} else {0.12}
   Gl.tint(glow,glow,glow,1.0)
-  quad(g,r,1.0,1.0,false)
-  Gl.setting(TEX,0x2800,0x2600)
+  body(g,r,sharp)
+  if !sharp.there {Gl.setting(TEX,0x2800,0x2600)}
   Gl.tint(1.0,1.0,1.0,1.0)
   Gl.blend(0x306,0)
   Gl.bind(TEX,g.names[4])

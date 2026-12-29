@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine and PlayStation. The current release is **0.13.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine and PlayStation. The current release is **0.14.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix and 0.13.2 a memory card fix. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration and 0.14.1 PlayStation drawing times. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156 and 0.13.2 157, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161 and 0.14.1 162, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -40,6 +40,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | catalog.blood | Names, hidden games, collections, sort order, storage, card cropping |
 | library.blood | Library filtering and sorting, naming and collection dialogs, cached last frames |
 | glass.blood | Drawing through the graphics card, TV look |
+| sheet.blood, sharp.blood, sheettest.blood | Notes of PlayStation drawing, drawing them larger on the graphics card, tests |
 | graphics.blood | Shared presentation surface, LCD grid, palette mapping, colour correction, temporal blending and tests |
 | timeline.blood, slots.blood, save.blood | Generic rewind ring, numbered slot model, ROM identity, quick saves and snapshot validation |
 | gameboy.blood, clock.blood | CPU, memory bus, interrupts, divider, timer and sprite DMA |
@@ -261,7 +262,7 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce and a Psx. Its ki
 - On this system the controller shortcuts need Back held down, because games use every button. reservedPad takes the system for that reason.
 - Checked on Linux: 1,100 3D maths results and the processor vectors matched real-console data, and five of the ps1-tests pictures matched exactly. Lines differed in 64 pixels. Timer 0 sync modes, the texture-disable bit and running code in I/O space still differ. Fifteen PSn00bSDK examples looked right. None of these are bundled.
 - 3D scenes took 3 to 7 ms a picture on the build machine. Drawing is done by the processor at the original resolution.
-- No commercial game and no original BIOS was tested. Vibration is not written (pads keep the motor values in small and large). A test disc can be made in Blood with stationImage in psxtest.blood.
+- No commercial game and no original BIOS was tested. A test disc can be made in Blood with stationImage in psxtest.blood.
 
 ### 0.12.1 Drive page fix
 
@@ -287,6 +288,27 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce and a Psx. Its ki
 - callGame keeps interrupts off while a handler runs. kern.nest counts the exceptions entered since, so that a system call in a handler is not taken for leaving it.
 - Continued from the user's save, the game passed the check and asked for sector 166652. It has still not been run with its disc here.
 
+- The user confirmed that 0.13.2 plays the game, from a local .cue and from a .7z on Google Drive.
+
+### 0.14.0 sharper PlayStation 3D and vibration
+
+- psgpu.blood still draws everything at the original size, and games, saves and textures only use that. With gpu.sheet.on it also notes each command in sheet.blood. drawSheet in sharp.blood replays the notes once per picture into a texture of 1024x512 times the scale, which stands for the whole video memory. drawGlass shows part of it (sheetView).
+- Still no shader programs. The newer fixed functions (drawing into a texture, subtracting) are called by address, which needs "@indirect" in package.blood and std.Unsafe in main.
+- Textures are unpacked in squares of 64 by 64 when first used and again when stamps say that the memory below changed. Palettes are told apart by a sum of their colours. Alpha 0, 128 and 255 stand for see-through, half see-through and solid texels.
+- Any change to video memory needs its sheet call and sheetTouch. After loading, rewinding or a full list, sheetWhole sends all of the memory, so the picture has the original size until it is drawn again.
+- Steady shapes takes the parts of a pixel that gte.blood drops (fineX, fineY) and the distance. They are found again by the memory word a point was stored in, or by the pixel it fell on. Flat upright rectangles keep to whole pixels.
+- The sheet belongs to the player: psPoint and installPsx leave it out of snapshots.
+- Guard bits (maskTest) are only followed for solid shapes. Drawing that uses the screen as a texture reads the original size.
+- Vibration follows the motor bytes only after a game has set them up with command 4D (motors). shake packs both for XInputSetState. It was not felt on a real controller here.
+- Checked under Wine with Mesa's llvmpipe: at 1x, 20 public programs were compared with the original drawing. In 13 no pixel was more than 12 of 255 away, the rest differed along edges and in small textures. Not run on a real card or with a commercial game.
+
+### 0.14.1 PlayStation drawing times
+
+- Tekken 3 (USA) showed about 4 new pictures a second at full emulation speed. Its drawing list was counted as 780,000 cycles, more than the 564,000 of a picture, so the game drew each picture again and again. Three faults in g.cost: the fixed cost per shape was in cycles of the graphics chip and not of the processor (7/11), parts outside the drawing area counted, and so did both fields in the interlaced mode.
+- shownHalf halves the time when both fields are shown and bit 10 of the draw mode is off, as the console then leaves out the lines on screen. We still draw every line.
+- Continued from the user's quick save without the disc, the game drew a new picture in every frame over 900 frames, at about 350,000 cycles each.
+- If a game crawls while the meter says 100%, compare g.busy with the clock at the end of each picture.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -297,6 +319,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine and above all PlayStation games on the user's PC and fix what turns up. For the PlayStation, drawing on the graphics card at a higher resolution was discussed. The Super Nintendo was suggested as another system.
+Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine and above all PlayStation games on the user's PC and fix what turns up. The Super Nintendo was suggested as another system.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

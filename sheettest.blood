@@ -1,0 +1,95 @@
+namespace orbit
+
+priv fn sheetSend(mut g:PsGpu,list:Vec<u64>) {for v in list {gpuWord(mut g,v)}}
+test "drawing for the graphics card follows the console's own drawing" {
+ let g=freshPsGpu()
+ g.vram[5*1024+3]=0x801f
+ sheetStart(mut g,false)
+ // Everything that was there comes first, with the mark of a pixel as alpha.
+ assert g.sheet.ops.len()==1 && g.sheet.ops[0].kind==3 && g.sheet.pixels.len()==524288 && g.sheet.pixels[5*1024+3]==0xff0000ff
+ sheetDone(mut g)
+ sheetSend(mut g,[0xe3000000,0xe4000000|319|(239<<10),0xe5000000])
+ // Two shapes in one way of drawing make one note, a light one another.
+ sheetSend(mut g,[0x20ff0000,0,100,100<<16,0x280000ff,0,50,50<<16,(50<<16)|50])
+ assert g.sheet.ops.len()==1 && g.sheet.ops[0].count==9 && g.sheet.pts.len()==90
+ assert g.sheet.pts[4]==1.0f32 && g.sheet.pts[6]==-1.0f32 && g.sheet.pts[9]==1.0f32
+ sheetSend(mut g,[0x220000ff,0,100,100<<16])
+ assert g.sheet.ops.len()==2 && g.sheet.ops[1].mix==1 && g.sheet.pts[95]==0.5f32
+ // A fill, a copy and pixels that run over the right edge.
+ sheetDone(mut g)
+ sheetSend(mut g,[0x0200ff00,0,(16<<16)|32,0x80000000,0,(300<<16)|64,(16<<16)|32])
+ assert g.sheet.ops.len()==2 && g.sheet.ops[0].kind==1 && g.sheet.ops[0].ink==0xff00 && g.sheet.ops[1].kind==2 && g.sheet.ops[1].y==300
+ sheetSend(mut g,[0xa0000000,1022,(1<<16)|4,0x7fff7fff,0x001f001f])
+ assert g.sheet.ops.len()==4 && g.sheet.ops[2].x==1022 && g.sheet.ops[2].w==2 && g.sheet.ops[3].x==0 && g.sheet.pixels==[0xffffffu32,0xffffff,0xff,0xff]
+}
+test "textures are unpacked in squares and again only after a change" {
+ let g=freshPsGpu()
+ // A palette at 0,500 and a page of 16 colours at 640,0.
+ g.vram[500*1024+1]=0x7fff
+ g.vram[500*1024+2]=0x801f
+ for i in 0..4096 {g.vram[(i>>6)*1024+640+(i&63)]=0x2121}
+ sheetStart(mut g,false)
+ sheetDone(mut g)
+ sheetSend(mut g,[0xe3000000,0xe4000000|319|(239<<10),0xe5000000,0xe100000a])
+ let clut:u64=500<<22
+ sheetSend(mut g,[0x64808080,0,clut,(16<<16)|16])
+ assert g.sheet.ops.len()==2 && g.sheet.ops[0].kind==4 && g.sheet.ops[1].kind==0 && g.sheet.ops[1].skin==0
+ assert g.sheet.pixels.len()==4096 && g.sheet.pixels[0]==0xffffffff && g.sheet.pixels[1]==0x800000ff
+ // The same square again needs nothing, its neighbour does.
+ sheetSend(mut g,[0x64808080,0,clut,(16<<16)|16])
+ assert g.sheet.pixels.len()==4096 && g.sheet.ops.len()==2 && g.sheet.ops[1].count==12
+ sheetSend(mut g,[0x64808080,0,clut|64,(16<<16)|16])
+ assert g.sheet.pixels.len()==8192
+ // New pixels in the page bring both back when they are used.
+ sheetSend(mut g,[0xa0000000,640,(1<<16)|2,0x11111111])
+ let n=g.sheet.pixels.len()
+ sheetSend(mut g,[0x64808080,0,clut,(16<<16)|16])
+ assert g.sheet.pixels.len()==n+4096 && g.sheet.pixels[n+1]==0xffffffff
+}
+test "steady shapes use the exact places and snapshots leave the notes out" {
+ let p=freshPsx()
+ installKernel(mut p)
+ p.name="Saves/a"
+ sheetStart(mut p.gpu,true)
+ // One point at 40.5, 20.25 and a distance of 512.
+ p.gte.h=256
+ p.gte.sx[2]=40
+ p.gte.sy[2]=20
+ p.gte.sz[3]=512
+ p.gte.fineX=0x8000
+ p.gte.fineY=0x4000
+ sheetPlaced(mut p,1)
+ let v=gteRead(p.gte,14)
+ let want:u64=0x8000|(0x4000<<16)|(512<<32)|(1<<48)
+ assert v==(20<<16)|40 && nearHint(p.gpu.sheet,v)==want && nearHint(p.gpu.sheet,v+1)==0
+ // By memory it is still known when the other way has forgotten.
+ sheetStored(mut p,0x80012340,14,v)
+ p.gpu.sheet.moment+=9
+ assert nearHint(p.gpu.sheet,v)==0 && sheetHint(p,0x12340/4,v)==want && sheetHint(p,0x12340/4,v+1)==0
+ sheetDone(mut p.gpu)
+ sheetSend(mut p.gpu,[0xe3000000,0xe4000000|319|(239<<10),0xe5000000])
+ p.gpu.sheet.hint=want
+ sheetSend(mut p.gpu,[0x20ffffff,v,v+0x00100000,v+0x00100010])
+ let w=p.gpu.sheet.pts[9]
+ assert w==0.125f32 && p.gpu.sheet.pts[6]==((40.5f64/512.0-1.0)*0.125).to_f32()
+ let point=psPoint(mut p)
+ assert !point.gpu.sheet.on && point.gpu.sheet.word.len()==0 && p.gpu.sheet.on
+ p.gpu.vram[7]=9
+ installPsx(mut p,move point)
+ assert p.gpu.sheet.on && p.gpu.sheet.ops.len()==1 && p.gpu.sheet.pixels.len()==524288
+}
+test "controllers shake only once a game has chosen the motors" {
+ let o=freshPort()
+ o.pads[0].there=true
+ let ask=[0x42u64,0,1,200,0]
+ for v in ask {let back:u64=0;let _=padByte(mut o,0,v,mut back)}
+ assert o.pads[0].small==0 && o.pads[0].large==0 && shake(o.pads[0])==0
+ o.pads[0].analog=true
+ o.pads[0].setup=true
+ o.step=0
+ for v in [0x4du64,0,0,1,255,255,255,255] {let back:u64=0;let _=padByte(mut o,0,v,mut back)}
+ o.pads[0].setup=false
+ o.step=0
+ for v in ask {let back:u64=0;let _=padByte(mut o,0,v,mut back)}
+ assert o.pads[0].small==1 && o.pads[0].large==200 && shake(o.pads[0])==0xffff0000|(200*257)
+}

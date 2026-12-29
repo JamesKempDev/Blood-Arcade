@@ -204,6 +204,7 @@ pub fn runMips(mut p:Psx,op:u64) {
    if (a&3)!=0 {badAddress(mut p,a,5);return}
    waitGte(mut p)
    let v=gteRead(p.gte,rt)
+   if p.gpu.sheet.steady && rt>=12 && rt<16 {sheetStored(mut p,a,rt,v)}
    psWrite(mut p,a,2,v)
   },
   63 => {if (op&0xffff0000)==0xfc000000 && p.kern.ours {kernel(mut p,op&65535)} else {trapMips(mut p,10)}},
@@ -315,6 +316,7 @@ priv fn geometry(mut p:Psx,op:u64,rs:u64,rt:u64,t:u64) {
  if rs>=16 {
   let n=gteRun(mut p.gte,op)
   p.cpu.gteReady=p.ticks+n-1
+  if p.gpu.sheet.steady {let f=op&63;if f==1 {sheetPlaced(mut p,1)} else if f==0x30 {sheetPlaced(mut p,3)}}
  } else if rs==0 {let v=gteRead(p.gte,d);mipsLoad(mut p.cpu,0,rt,t,v)}
  else if rs==2 {let v=gteControl(p.gte,d);mipsLoad(mut p.cpu,0,rt,t,v)}
  else if rs==4 {gteWrite(mut p.gte,d,t)}

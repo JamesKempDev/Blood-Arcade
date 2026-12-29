@@ -1,0 +1,435 @@
+namespace orbit
+
+// A second, larger copy of the PlayStation's drawing for the graphics card.
+// The drawing in psgpu.blood stays as it is and games only ever see that one.
+// While this is on, every drawing command is also noted here, in order, with
+// shapes in the coordinates of the card. sharp.blood hands the notes to the
+// card once per picture.
+@derive(std.Json)
+pub struct Sheet {
+ on:bool=false, steady:bool=false,
+ ops:Vec<SheetOp> = [], pts:Vec<f32> = [], pixels:Vec<u32> = [],
+ // When each piece of video memory, 32 by 32 values, last changed.
+ stamps:Vec<u64> = [], clock:u64=1,
+ skins:Vec<Skin> = [], skinAt:u64=NO_SKIN, sum:u64=0,
+ // Exact places of points: by the memory word they were stored in, and by the
+ // whole pixel they fell on. moment is a small counter of pictures.
+ word:Vec<u64> = [], far:Vec<u16> = [], near:Vec<u64> = [], moment:u64=1,
+ hint:u64=0, hints:Vec<u64> = []
+}
+// kind 0 shapes, 1 fill, 2 copy, 3 pixels into memory, 4 pixels of a texture.
+@derive(Copy,std.Json)
+pub struct SheetOp {
+ kind:u8=0, mix:u8=0, skin:u64=NO_SKIN, x:u64=0, y:u64=0, w:u64=0, h:u64=0, from:u64=0, count:u64=0, set:bool=false, guard:bool=false, ink:u32=0
+}
+// A texture as the card holds it. Only the parts in use are unpacked, in
+// sixteen squares of 64 by 64.
+@derive(Copy,std.Json)
+pub struct Skin {page:u64=0, window:u64=0, sum:u64=0, used:u64=0, have:u64=0, at:u64=0}
+pub const NO_SKIN:u64=65535
+pub const SKINS:u64=512
+const SHEET_PIXELS:u64=6000000
+const SHEET_POINTS:u64=6000000
+const SPOT:u64=10
+
+pub fn sheetStart(mut g:PsGpu,steady:bool) {
+ g.sheet=Sheet{on:true,steady:steady}
+ g.sheet.stamps=Vec.filled<u64>(512,1)
+ if steady {
+  g.sheet.word=Vec.filled<u64>(524288,0)
+  g.sheet.far=Vec.filled<u16>(524288,0)
+  g.sheet.near=Vec.filled<u64>(1048576,0)
+ }
+ sheetWhole(mut g)
+}
+// Starts over from what the console's own memory holds now.
+pub fn sheetWhole(mut g:PsGpu) {
+ if !g.sheet.on {return}
+ g.sheet.ops.clear()
+ g.sheet.pts.clear()
+ g.sheet.pixels.clear()
+ g.sheet.skins.clear()
+ g.sheet.skinAt=NO_SKIN
+ sheetPixels(mut g,0,0,1024,512)
+}
+// The notes were handed over.
+pub fn sheetDone(mut g:PsGpu) {
+ g.sheet.ops.clear()
+ g.sheet.pts.clear()
+ g.sheet.pixels.clear()
+}
+priv fn sheetFull(mut g:PsGpu)->bool {
+ if g.sheet.pts.len()<SHEET_POINTS && g.sheet.pixels.len()<SHEET_PIXELS {return false}
+ sheetWhole(mut g)
+ true
+}
+pub fn sheetColor(v:u64)->u32 {
+ let r=v&31
+ let g=(v>>5)&31
+ let b=(v>>10)&31
+ (((r<<3)|(r>>2))|(((g<<3)|(g>>2))<<8)|(((b<<3)|(b>>2))<<16)).to_u32()
+}
+pub fn sheetTouch(mut g:PsGpu,x:u64,y:u64,w:u64,h:u64) {
+ if !g.sheet.on || w==0 || h==0 {return}
+ g.sheet.clock+=1
+ let now=g.sheet.clock
+ let a=x>>5
+ let b=(x+w-1)>>5
+ for j in (y>>5)..((y+h-1)>>5)+1 {for i in a..b+1 {g.sheet.stamps[(j&15)*32+(i&31)]=now}}
+}
+// Calls for each piece of an area that may run over the edge of the memory.
+priv fn sheetParts(x:u64,y:u64,w:u64,h:u64)->Vec<SheetOp> {
+ let out=Vec.with_capacity<SheetOp>(4)
+ let w1=if x+w>1024 {1024-x} else {w}
+ let h1=if y+h>512 {512-y} else {h}
+ out.push(SheetOp{x:x,y:y,w:w1,h:h1})
+ if w1<w {out.push(SheetOp{x:0,y:y,w:w-w1,h:h1})}
+ if h1<h {out.push(SheetOp{x:x,y:0,w:w1,h:h-h1})}
+ if w1<w && h1<h {out.push(SheetOp{x:0,y:0,w:w-w1,h:h-h1})}
+ out
+}
+pub fn sheetPixels(mut g:PsGpu,x:u64,y:u64,w:u64,h:u64) {
+ if !g.sheet.on || w==0 || h==0 {return}
+ sheetTouch(mut g,x,y,w,h)
+ for part in sheetParts(x&1023,y&511,w,h) {
+  let o=part
+  o.kind=3
+  o.from=g.sheet.pixels.len()
+  for j in 0..o.h {
+   let row=(o.y+j)*1024+o.x
+   for i in 0..o.w {
+    let v=g.vram[row+i].to_u64()
+    g.sheet.pixels.push(sheetColor(v)|if v>=0x8000 {0xff000000} else {0})
+   }
+  }
+  g.sheet.ops.push(o)
+ }
+}
+pub fn sheetFill(mut g:PsGpu,x:u64,y:u64,w:u64,h:u64,ink:u64) {
+ if !g.sheet.on || w==0 || h==0 {return}
+ sheetTouch(mut g,x,y,w,h)
+ for part in sheetParts(x,y,w,h) {
+  let o=part
+  o.kind=1
+  o.ink=sheetColor(ink)
+  g.sheet.ops.push(o)
+ }
+}
+pub fn sheetCopy(mut g:PsGpu,sx:u64,sy:u64,x:u64,y:u64,w:u64,h:u64) {
+ if !g.sheet.on {return}
+ // Rare cases take the finished pixels instead.
+ if g.maskTest || g.maskSet || sx+w>1024 || sy+h>512 || x+w>1024 || y+h>512 {sheetPixels(mut g,x,y,w,h);return}
+ sheetTouch(mut g,x,y,w,h)
+ g.sheet.ops.push(SheetOp{kind:2,x:x,y:y,w:w,h:h,from:sy*1024+sx})
+}
+
+// Textures.
+@overflow(wrap)
+priv fn tableSum(t:Vec<u16>,n:u64)->u64 {
+ let id:u64=14695981039346656037
+ for i in 0..n {id=(id^t[i].to_u64())*1099511628211}
+ id^(id>>29)
+}
+// Called when the palette was read afresh.
+pub fn sheetTable(mut g:PsGpu,n:u64) {if g.sheet.on {g.sheet.sum=tableSum(g.table,n)}}
+priv fn findSkin(mut g:PsGpu,page:u64,window:u64,sum:u64)->u64 {
+ let last=g.sheet.skinAt
+ if last<g.sheet.skins.len() {let s=g.sheet.skins[last];if s.page==page && s.window==window && s.sum==sum {return last}}
+ let oldest:u64=0
+ for i in 0..g.sheet.skins.len() {
+  let s=g.sheet.skins[i]
+  if s.page==page && s.window==window && s.sum==sum {return i}
+  if s.used<g.sheet.skins[oldest].used {oldest=i}
+ }
+ let fresh=Skin{page:page,window:window,sum:sum}
+ if g.sheet.skins.len()<SKINS {g.sheet.skins.push(fresh);return g.sheet.skins.len()-1}
+ g.sheet.skins[oldest]=fresh
+ oldest
+}
+// Makes sure that the card has the part of the texture page from u1,v1 to
+// u2,v2 as it is in memory now, and returns its number.
+priv fn sheetSkin(mut g:PsGpu,u1:i64,v1:i64,u2:i64,v2:i64)->u64 {
+ let depth=(g.page>>7)&3
+ let k=findSkin(mut g,g.page&0x19f,g.window,if depth<2 {g.sheet.sum} else {0})
+ g.sheet.skinAt=k
+ g.sheet.clock+=1
+ g.sheet.skins[k].used=g.sheet.clock
+ let a=u1>>6
+ let b=u2>>6
+ let c=v1>>6
+ let e=v2>>6
+ if b-a>3 {a=0;b=3}
+ if e-c>3 {c=0;e=3}
+ // Which squares are needed, and whether memory below them changed.
+ let news:u64=0
+ let j=c
+ while j<=e {
+  let i=a
+  while i<=b {
+   let n=(j&3).to_u64()*4+(i&3).to_u64()
+   if ((g.sheet.skins[k].have>>n)&1)==0 || changedSince(g,n,depth,g.sheet.skins[k].at) {news|=1<<n}
+   i+=1
+  }
+  j+=1
+ }
+ if news==0 {return k}
+ // Squares keep one common time, so older ones are dropped when it moves on.
+ for n in 0..16 {
+  if ((news>>n)&1)!=0 || ((g.sheet.skins[k].have>>n)&1)==0 {continue}
+  if changedSince(g,n,depth,g.sheet.skins[k].at) {g.sheet.skins[k].have&=65535^(1<<n)}
+ }
+ for n in 0..16 {if ((news>>n)&1)!=0 {unpackSkin(mut g,k,n,depth)}}
+ g.sheet.skins[k].have|=news
+ g.sheet.skins[k].at=g.sheet.clock
+ k
+}
+priv fn changedSince(g:PsGpu,n:u64,depth:u64,at:u64)->bool {
+ let x=(g.page&15)*64
+ let y=((g.page>>4)&1)*256
+ let u=(n&3)*64
+ let v=(n>>2)*64
+ let wide:u64=64
+ let tall:u64=64
+ // A texture window can move a square elsewhere, so the whole page counts.
+ if g.window!=0 {u=0;v=0;wide=256;tall=256}
+ let shift:u64=if depth==0 {2} else if depth==1 {1} else {0}
+ let x1=(x+(u>>shift))>>5
+ let x2=(x+((u+wide-1)>>shift))>>5
+ for j in ((y+v)>>5)..((y+v+tall-1)>>5)+1 {for i in x1..x2+1 {if g.sheet.stamps[(j&15)*32+(i&31)]>at {return true}}}
+ false
+}
+// See-through, half see-through and solid texels get 0, 128 and 255.
+priv fn skinColor(v:u64)->u32 {if v==0 {0} else {sheetColor(v)|if v>=0x8000 {0x80000000} else {0xff000000}}}
+priv fn unpackSkin(mut g:PsGpu,k:u64,n:u64,depth:u64) {
+ let x=(g.page&15)*64
+ let y=((g.page>>4)&1)*256
+ let from=g.sheet.pixels.len()
+ let ink=Vec.with_capacity<u32>(256)
+ if depth<2 {for i in 0..if depth==0 {16u64} else {256} {ink.push(skinColor(g.table[i].to_u64()))}}
+ for j in 0..64 {
+  let v=(((n>>2)*64+j)&g.vAnd)|g.vOr
+  let row=(y+v)*1024
+  for i in 0..64 {
+   let u=(((n&3)*64+i)&g.uAnd)|g.uOr
+   let c=if depth==0 {ink[(g.vram[row+((x+(u>>2))&1023)].to_u64()>>((u&3)*4))&15]}
+    else if depth==1 {ink[(g.vram[row+((x+(u>>1))&1023)].to_u64()>>((u&1)*8))&255]}
+    else {skinColor(g.vram[row+((x+u)&1023)].to_u64())}
+   g.sheet.pixels.push(c)
+  }
+ }
+ g.sheet.ops.push(SheetOp{kind:4,x:(n&3)*64,y:(n>>2)*64,w:64,h:64,from:from,skin:k})
+}
+
+// Shapes.
+@derive(Copy)
+priv struct SheetSpot {x:f64=0.0, y:f64=0.0, z:u64=0}
+// A hint holds the two fractions and the distance of a point: 16 bits each,
+// and one more bit to say that there is one.
+priv fn spotOf(c:Corner,h:u64)->SheetSpot {
+ SheetSpot{x:c.x.to_f64()+(h&65535).to_f64()/65536.0,y:c.y.to_f64()+((h>>16)&65535).to_f64()/65536.0,z:(h>>32)&65535}
+}
+priv fn putSpot(mut g:PsGpu,s:SheetSpot,u:f64,v:f64,r:f64,gr:f64,b:f64,a:f64,w:f64) {
+ for n in [u/256.0,v/256.0,r,gr,b,a,(s.x/512.0-1.0)*w,(s.y/256.0-1.0)*w,0.0,w] {g.sheet.pts.push(n.to_f32())}
+}
+// Continues the last note if nothing about the way of drawing changed.
+priv fn sheetNote(mut g:PsGpu,skin:u64,mix:u64,spots:u64) {
+ let o=SheetOp{x:g.left.to_u64(),y:g.top.to_u64(),w:(g.right-g.left+1).to_u64(),h:(g.bottom-g.top+1).to_u64(),from:g.sheet.pts.len()/SPOT-spots,count:spots,skin:skin,mix:mix.to_u8(),set:g.maskSet,guard:g.maskTest}
+ let n=g.sheet.ops.len()
+ if n>0 {
+  let p=g.sheet.ops[n-1]
+  if p.kind==0 && p.skin==skin && p.mix==o.mix && p.x==o.x && p.y==o.y && p.w==o.w && p.h==o.h && p.set==o.set && p.guard==o.guard {
+   g.sheet.ops[n-1].count+=spots
+   return
+  }
+ }
+ g.sheet.ops.push(o)
+}
+priv fn least(a:i64,b:i64)->i64 {if a<b {a} else {b}}
+priv fn most(a:i64,b:i64)->i64 {if a>b {a} else {b}}
+priv fn sampleShift(v:f64)->f64 {let n=if v>1.0 {1.0} else if v<0.0-1.0 {0.0-1.0} else {v};0.5-n/2.0}
+// ink says how to colour: with a texture, as it is, half see-through, and how.
+pub fn sheetPolygon(mut g:PsGpu,list:Vec<Corner>,hints:Vec<u64>,ink:Ink) {
+ let tex=ink.tex
+ let raw=ink.raw
+ let clear=ink.clear
+ let mix=ink.mix
+ if !g.sheet.on || g.right<g.left || g.bottom<g.top || sheetFull(mut g) {return}
+ let n=list.len()
+ let x1=list[0].x
+ let x2=x1
+ let y1=list[0].y
+ let y2=y1
+ let u1=list[0].u
+ let u2=u1
+ let v1=list[0].v
+ let v2=v1
+ for c in list {
+  x1=least(x1,c.x)
+  x2=most(x2,c.x)
+  y1=least(y1,c.y)
+  y2=most(y2,c.y)
+  u1=least(u1,c.u)
+  u2=most(u2,c.u)
+  v1=least(v1,c.v)
+  v2=most(v2,c.v)
+ }
+ if x2<g.left || x1>g.right+1 || y2<g.top || y1>g.bottom+1 {return}
+ // Flat pieces such as writing keep to whole pixels.
+ let exact=g.sheet.steady && !(n==4 && list[0].y==list[1].y && list[2].y==list[3].y && list[0].x==list[2].x && list[1].x==list[3].x)
+ let deep=exact
+ for h in hints {
+  if (h>>48)==0 {exact=false;deep=false}
+  if ((h>>32)&65535)==0 {deep=false}
+ }
+ let spots=Vec.with_capacity<SheetSpot>(4)
+ for i in 0..n {spots.push(spotOf(list[i],if exact {hints[i]} else {0}))}
+ let skin=if tex {sheetSkin(mut g,u1,v1,u2,v2)} else {NO_SKIN}
+ let tone=if tex && raw {128.0/255.0} else {1.0/255.0}
+ let alpha=if clear && mix==0 {0.5} else {1.0}
+ let drawn:u64=0
+ for t in 0..n-2 {
+  let a=t
+  let b=t+1
+  let c=t+2
+  if most(most(list[a].x,list[b].x),list[c].x)-least(least(list[a].x,list[b].x),list[c].x)>=1024 {continue}
+  if most(most(list[a].y,list[b].y),list[c].y)-least(least(list[a].y,list[b].y),list[c].y)>=512 {continue}
+  let area=(spots[b].x-spots[a].x)*(spots[c].y-spots[b].y)-(spots[c].x-spots[b].x)*(spots[b].y-spots[a].y)
+  if area==0.0 {continue}
+  // The console looks up a texture at the corner of a pixel and rounds. The
+  // card looks at the middle, so the place moves by the difference.
+  let du=0.0
+  let dv=0.0
+  if tex {
+   let ua=list[a].u.to_f64()
+   let ub=list[b].u.to_f64()
+   let uc=list[c].u.to_f64()
+   let va=list[a].v.to_f64()
+   let vb=list[b].v.to_f64()
+   let vc=list[c].v.to_f64()
+   let ax=spots[b].x-spots[a].x
+   let ay=spots[b].y-spots[a].y
+   let bx=spots[c].x-spots[b].x
+   let by=spots[c].y-spots[b].y
+   du=sampleShift(((ub-ua)*by-(uc-ub)*ay+(uc-ub)*ax-(ub-ua)*bx)/area)
+   dv=sampleShift(((vb-va)*by-(vc-vb)*ay+(vc-vb)*ax-(vb-va)*bx)/area)
+  }
+  for i in [a,b,c] {
+   let p=list[i]
+   let w=if deep {spots[i].z.to_f64()/4096.0} else {1.0}
+   let s=spots[i]
+   if tex && raw {putSpot(mut g,s,p.u.to_f64()+du,p.v.to_f64()+dv,tone,tone,tone,alpha,w)}
+   else {putSpot(mut g,s,p.u.to_f64()+du,p.v.to_f64()+dv,p.r.to_f64()*tone,p.g.to_f64()*tone,p.b.to_f64()*tone,alpha,w)}
+  }
+  drawn+=3
+ }
+ if drawn>0 {sheetNote(mut g,skin,if clear {mix+1} else {0},drawn)}
+ let left=most(x1,g.left)
+ let top=most(y1,g.top)
+ let right=least(x2,g.right)
+ let low=least(y2,g.bottom)
+ if left<=right && top<=low {sheetTouch(mut g,left.to_u64(),top.to_u64(),(right-left+1).to_u64(),(low-top+1).to_u64())}
+}
+// A box with sides along the screen. du and dv are 1 or -1.
+pub fn sheetBox(mut g:PsGpu,p:Corner,wide:i64,tall:i64,ink:Ink) {
+ let tex=ink.tex
+ let raw=ink.raw
+ let clear=ink.clear
+ let mix=ink.mix
+ if !g.sheet.on || g.right<g.left || g.bottom<g.top || wide<=0 || tall<=0 || sheetFull(mut g) {return}
+ if p.x>g.right || p.x+wide<=g.left || p.y>g.bottom || p.y+tall<=g.top {return}
+ let u1=if g.flipX {p.u+1-wide} else {p.u}
+ let v1=if g.flipY {p.v+1-tall} else {p.v}
+ let skin=if tex {sheetSkin(mut g,u1,v1,u1+wide-1,v1+tall-1)} else {NO_SKIN}
+ let tone=1.0/255.0
+ let r=if tex && raw {128.0*tone} else {p.r.to_f64()*tone}
+ let gr=if tex && raw {128.0*tone} else {p.g.to_f64()*tone}
+ let b=if tex && raw {128.0*tone} else {p.b.to_f64()*tone}
+ let alpha=if clear && mix==0 {0.5} else {1.0}
+ let ua=(if g.flipX {(p.u|1)+1} else {p.u}).to_f64()
+ let ub=if g.flipX {ua-wide.to_f64()} else {ua+wide.to_f64()}
+ let va=(if g.flipY {p.v+1} else {p.v}).to_f64()
+ let vb=if g.flipY {va-tall.to_f64()} else {va+tall.to_f64()}
+ for i in [0u64,1,2,1,2,3] {
+  let s=SheetSpot{x:(if (i&1)==0 {p.x} else {p.x+wide}).to_f64(),y:(if i<2 {p.y} else {p.y+tall}).to_f64()}
+  putSpot(mut g,s,if (i&1)==0 {ua} else {ub},if i<2 {va} else {vb},r,gr,b,alpha,1.0)
+ }
+ sheetNote(mut g,skin,if clear {mix+1} else {0},6)
+ let left=most(p.x,g.left)
+ let top=most(p.y,g.top)
+ sheetTouch(mut g,left.to_u64(),top.to_u64(),(least(p.x+wide-1,g.right)-left+1).to_u64(),(least(p.y+tall-1,g.bottom)-top+1).to_u64())
+}
+// A line, one pixel of the console wide.
+pub fn sheetLine(mut g:PsGpu,a:Corner,b:Corner,clear:bool,mix:u64) {
+ if !g.sheet.on || g.right<g.left || g.bottom<g.top || sheetFull(mut g) {return}
+ let x1=least(a.x,b.x)
+ let x2=most(a.x,b.x)
+ let y1=least(a.y,b.y)
+ let y2=most(a.y,b.y)
+ if x2<g.left || x1>g.right || y2<g.top || y1>g.bottom {return}
+ let along=(x2-x1)>(y2-y1)
+ let alpha=if clear && mix==0 {0.5} else {1.0}
+ // Each end reaches over its whole pixel.
+ let p=a
+ let q=b
+ if (if along {p.x>q.x} else {p.y>q.y}) {let t=p;p=q;q=t}
+ for i in [0u64,1,2,1,2,3] {
+  let c=if i<2 {p} else {q}
+  let side=(i&1)==1
+  let s=SheetSpot{x:c.x.to_f64(),y:c.y.to_f64()}
+  if along {if i>1 {s.x+=1.0};if side {s.y+=1.0}} else {if i>1 {s.y+=1.0};if side {s.x+=1.0}}
+  putSpot(mut g,s,0.0,0.0,c.r.to_f64()/255.0,c.g.to_f64()/255.0,c.b.to_f64()/255.0,alpha,1.0)
+ }
+ sheetNote(mut g,NO_SKIN,if clear {mix+1} else {0},6)
+ let left=most(x1,g.left)
+ let top=most(y1,g.top)
+ sheetTouch(mut g,left.to_u64(),top.to_u64(),(least(x2,g.right)-left+1).to_u64(),(least(y2,g.bottom)-top+1).to_u64())
+}
+
+// Exact places. The 3D unit works them out finer than it can say, and the
+// console drops the rest, which makes shapes tremble as they move.
+pub fn exactHint(g:Gte,i:u64)->u64 {
+ let k=(2-i)*16
+ let z=g.sz[i+1].to_u64()
+ // Points behind or very near the viewer have no use for their distance.
+ let use=if z*2>g.h {z&65535} else {0}
+ ((g.fineX>>k)&65535)|(((g.fineY>>k)&65535)<<16)|(use<<32)|(1<<48)
+}
+priv fn nearAt(v:u64)->u64 {((v>>16)&1023)*1024+(v&1023)}
+// After the 3D unit placed points: remembers them by the pixel.
+pub fn sheetPlaced(mut p:Psx,count:u64) {
+ for i in 3-count..3 {
+  if p.gte.sx[i].abs()>=1023 || p.gte.sy[i].abs()>=1023 {continue}
+  let v=gteRead(p.gte,12+i)
+  p.gpu.sheet.near[nearAt(v)]=exactHint(p.gte,i)+(p.gpu.sheet.moment<<49)
+ }
+}
+// A point went from the 3D unit to memory.
+pub fn sheetStored(mut p:Psx,a:u64,reg:u64,v:u64) {
+ if (a&0x1fffffff)>=0x800000 {return}
+ let i=if reg==15 {2} else {reg-12}
+ let h=exactHint(p.gte,i)
+ let k=(a&0x1ffffc)>>2
+ p.gpu.sheet.word[k]=(v<<32)|(h&ALL)
+ p.gpu.sheet.far[k]=((h>>32)&65535).to_u16()
+}
+// What is known about a word that is about to go to the drawing unit.
+pub fn sheetHint(p:Psx,k:u64,v:u64)->u64 {
+ let w=p.gpu.sheet.word[k]
+ if (w>>32)==v && w!=0 {return (w&ALL)|(p.gpu.sheet.far[k].to_u64()<<32)|(1<<48)}
+ nearHint(p.gpu.sheet,v)
+}
+pub fn nearHint(s:Sheet,v:u64)->u64 {
+ let n=s.near[nearAt(v)]
+ let age=(s.moment-(n>>49))&0x7fff
+ if n!=0 && age<3 {n&0x1ffffffffffff} else {0}
+}
+
+// What the television shows, as a place on the larger copy.
+@derive(Copy)
+pub struct SheetView {there:bool=false, x:u64=0, y:u64=0, w:u64=0, h:u64=0}
+pub fn sheetView(p:Psx)->SheetView {
+ let g=p.gpu
+ if !g.sheet.on || g.dark || (g.mode&16)!=0 || psStarting(p) {return SheetView{}}
+ let v=SheetView{there:true,x:g.start&1023,y:(g.start>>10)&511,w:psWide(g),h:if (g.mode&0x24)==0x24 {psShown(g)} else {psTall(g)}}
+ if v.x+v.w>1024 || v.y+v.h>512 {SheetView{}} else {v}
+}

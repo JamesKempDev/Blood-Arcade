@@ -31,6 +31,9 @@ priv fn discSettings(text:Vec<str>,mut a:App) needs {std.sys.Fs} {
  for line in text {
   if line=="QuickStart=true" {a.quickStart=true}
   if line=="GraphicsCard=false" {a.card=false}
+  for i in [0i32,2,4,8] {if line=="Sharp3d=$i" {a.sharp=i}}
+  if line=="Steady3d=false" {a.steady=false}
+  if line=="Vibration=false" {a.rumble=false}
   for i in 1..3 {if line=="TvLook=$i" {a.fx.tube=i.to_u32()}}
   if line.starts_with("FastDiscs=") {a.fastDiscs=line[10..line.len()].clone()}
   if line.starts_with("DiscBios=") {
@@ -218,9 +221,13 @@ priv fn discPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
   a.status=if chosen==(if station {a.psBios.clone()} else {a.discBios.clone()}) {"Put an original BIOS file in the BIOS folder"} else {"Used the next time you start a disc"}
  }
  if settingsButton(p,440,"Change disc","Choose") {a.swapOpen=true;a.swapPage=0;return}
+ if station {
+  if btn(p,754,498,292,if a.rumble {"Vibration     On"} else {"Vibration     Off"},false) {a.rumble= !a.rumble}
+ } else {
  let tone:u32=if fast {0xffac78} else {0xb5b6d0}
  label(d,760,500,15,tone,if fast {"Faster loading is on. If this game"} else {"Quick start skips the opening show."})
  label(d,760,523,15,tone,if fast {"breaks, turn it off again."} else {"Faster loading can break some games."})
+ }
  if btn(p,754,554,292,"Back to playback     F7",true) {a.settings=false;a.setup=false}
 }
 // Copies a dropped disc into its own folder, with the files its sheet names.

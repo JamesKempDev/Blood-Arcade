@@ -6,7 +6,9 @@ namespace orbit
 pub fn psPoint(mut p:Psx)->Psx {
  let fixed=std.mem.replace(mut p.fixed,PsParts{})
  let disc=std.mem.replace(mut p.disc,Disc{})
+ let sheet=std.mem.replace(mut p.gpu.sheet,Sheet{})
  let point=p.clone()
+ p.gpu.sheet=move sheet
  p.fixed=move fixed
  p.disc=move disc
  point
@@ -36,6 +38,7 @@ pub fn installPsx(mut now:Psx,move p:Psx) {
  let fixed=std.mem.replace(mut now.fixed,PsParts{})
  let disc=std.mem.replace(mut now.disc,Disc{})
  // The player owns these choices, not the snapshot.
+ let sheet=std.mem.replace(mut now.gpu.sheet,Sheet{})
  let quick=now.quick
  let brief=now.brief
  let european=now.european
@@ -44,6 +47,8 @@ pub fn installPsx(mut now:Psx,move p:Psx) {
  now=move p
  now.fixed=move fixed
  now.disc=move disc
+ now.gpu.sheet=move sheet
+ sheetWhole(mut now.gpu)
  now.quick=quick
  now.brief=brief
  now.european=european
