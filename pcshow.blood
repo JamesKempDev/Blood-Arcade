@@ -238,15 +238,14 @@ priv fn drawPcPlayer(mut e:Pce) {
 // Large letters. The shell brings them from the computer's own fonts, 8836 of
 // 16 dots and then as many of 12. Without them there is a plain set of ours.
 const GLYPHS:u64=8836
-priv fn letterCall(mut e:Pce) {
- let hi=b1(e,AX+1)
- let lo=b1(e,AX)
+// Nothing if there is no such letter, otherwise 16 rows of two bytes.
+priv fn largeLetter(e:Pce,code:u64,small:bool)->Vec<u8> {
+ let hi=code>>8
+ let lo=code&255
  let row=if hi>=0x81 && hi<0xa0 {hi-0x81} else if hi>=0xe0 && hi<0xf0 {hi-0xc1} else {999}
- if row==999 || lo<0x40 || lo==0x7f || lo>0xfc {say8(mut e,1);return}
+ if row==999 || lo<0x40 || lo==0x7f || lo>0xfc {return []}
  let col=lo-0x40-(if lo>0x7f {1} else {0})
  let at=row*188+col
- let small=b1(e,DX+1)==1
- let to=b2(e,BX)
  let v=Vec.filled<u8>(32,0)
  if e.fixed.font.len()==GLYPHS*64 && at<GLYPHS {
   let from=(at+if small {GLYPHS} else {0})*32
@@ -270,9 +269,12 @@ priv fn letterCall(mut e:Pce) {
    v[y*2+1]=(bits&255).to_u8()
   }
  }
+ v
+}
+priv fn letterCall(mut e:Pce) {
+ let v=largeLetter(e,b2(e,AX),b1(e,DX+1)==1)
+ if v.is_empty() {say8(mut e,1);return}
+ let to=b2(e,BX)
  for i in 0..32 {pcPoke(mut e,to+i,v[i])}
  say8(mut e,0)
 }
-// The drawing routines for graphics on the background are not written. None
-// of the discs tried so far called them.
-priv fn drawCall(mut e:Pce) {e.cd.bios.unknown=0x200+b1(e,DX+1)}

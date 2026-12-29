@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo and PC Engine CD. The current version is **0.18.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo and PC Engine CD. The current version is **0.18.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. The 0.16.0 GBA work and 0.16.1 keypad fix are on `feature/gba-0.16.0` based on 0.15.5. The 0.17.0 Neo Geo branch is `feature/neo-geo-0.17.0`, based on 0.16.1. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -25,7 +25,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161, 0.14.1 162, 0.15.0 170, 0.15.1 174, 0.15.2 177, 0.15.3 177, 0.15.4 178 and 0.15.5 178, with the same exception. All 187 tests for 0.16.0 and 188 for 0.16.1 and 196 for 0.17.0 passed on Windows. Of the 210 in 0.18.0, 209 passed on Linux, and 211 of the 212 in 0.18.1, with the same exception. They have not run on Windows. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161, 0.14.1 162, 0.15.0 170, 0.15.1 174, 0.15.2 177, 0.15.3 177, 0.15.4 178 and 0.15.5 178, with the same exception. All 187 tests for 0.16.0 and 188 for 0.16.1 and 196 for 0.17.0 passed on Windows. Of the 210 in 0.18.0, 209 passed on Linux, 211 of the 212 in 0.18.1 and 212 of the 213 in 0.18.2, with the same exception. They have not run on Windows. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -82,6 +82,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | pcd.blood, pccard.blood | PC Engine CD drive, music, samples, Arcade Card, starting discs |
 | pcbios.blood, pctune.blood | Our own System Card: calls, starting games, music part |
 | pcshow.blood, kanji.blood | Its show, CD player and letters, large letters from Windows fonts |
+| pcdraw.blood | The drawing calls of our System Card |
 | pcddemo.blood, pcdtest.blood | The Paper Harbour disc and tests |
 | pce.blood, huc.blood | PC Engine memory, ports, pads, boards, and its processor |
 | vdc.blood, wsg.blood | PC Engine picture, event timing, frame loop, and sound |
@@ -436,6 +437,13 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - Columns of sprites have two halves of 256 lines. The second is shrunk towards its end (ngShrunk in neovideo.blood), and columns of 33 tiles repeat. Drawing them from the top alone doubled a strip of the road. Shrinking inside a half is still even, not the console's own pattern.
 - Run headless: practice and most of stage 1 at home, up to the countdown of the practice race in arcade mode, and the starts of the other three lent games again.
 - If a game drops back to its start, note the vectors below 16 in trap68. Its own error handler often hides a crash.
+
+### 0.18.2 drawing calls of the System Card
+
+- pcdraw.blood holds call 0x49 with its sixteen parts, written from the published Hu7 BIOS manual. The start address is kept at 2616, the font at 2618 and the paint stack at 20E4, so snapshots hold them. The paint stack itself is not used.
+- The manual does not say these things, so they are our choice: squares go row by row, 32 to a row. Part 0x0a fills the joined area of the colour it starts on. Part 0x0b stops at colours whose bit is set in BX. Part 0x0c puts squares at the same place on the background. In the size byte of 0x0f the low digit is the width and 0 counts as 1. If a game shows its picture in scrambled squares, look at drawWord and part 0x0c first.
+- Fonts of the game's own (type 4, or 3 in part 0x0f) are not drawn and leave 0x20e in cd.bios.unknown.
+- Drawing is done at once, then the call waits for a guessed time (owed), so interrupts carry on.
 
 ## Local data and releases
 

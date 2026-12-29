@@ -13,7 +13,7 @@ pub struct Pcb {
  call:u64=0, s:u64=0, kind:u64=0, addr:u64=0, bytes:u64=0, seen:u64=0, since:u64=0, stage:u64=0,
  // Samples that repeat, or that keep coming from the disc.
  again:bool=false, loopAt:u64=0, loopLen:u64=0, stream:bool=false, next:i64=0, left:u64=0,
- held:u64=0, wait:u64=0, key:u64=0, track:u64=0, bars:Vec<u64> = [], music:Tune=Tune{}
+ held:u64=0, wait:u64=0, owed:u64=0, key:u64=0, track:u64=0, bars:Vec<u64> = [], music:Tune=Tune{}
 }
 const PC_IRQ1:u64=0x100
 const AX:u64=0xf8

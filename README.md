@@ -1,4 +1,4 @@
-# Blood Arcade 0.18.1 for Windows x64
+# Blood Arcade 0.18.2 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -109,7 +109,7 @@ Each game has a save memory of its own, the 2 KB of the original add-on. **Chang
 
 Some games ask the System Card for large Japanese letters. These are drawn with the MS Gothic font that comes with Windows. Without that font there are only Latin letters, and boxes for the rest.
 
-This is a first release. It was checked with eleven discs of public test programs and our own demo, and with no commercial game yet. The drawing routines of the System Card (GRP_BIOS) are missing, and its built-in instruments are our own, so music that uses them sounds a little different. SuperGrafx programs do not run.
+This is a first release. It was checked with eleven discs of public test programs and our own demo, and with no commercial game yet. The System Card's drawing routines (GRP_BIOS) are written from its published manual and have not met a real game yet. Letters a game brings itself cannot be drawn through them. The built-in instruments are our own, so music that uses them sounds a little different. SuperGrafx programs do not run.
 
 ## PlayStation discs
 
@@ -298,6 +298,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - mega.blood holds the Mega Drive memory map, controllers and frame loop. m68k.blood, mdp.blood and fm.blood hold its main processor, picture and FM sound. The Z80 and tone generator are shared with the Master System. megastate.blood handles snapshots and battery files. megademo.blood is the Aurora Reef cartridge, and megatest.blood holds tests.
 - svp.blood is the extra processor of Virtua Racing. mars.blood holds the 32X memory, picture and sound, and sh2.blood its processors. drift.blood is the Solar Drift cartridge.
 - serial.blood is the save memory chip of some Mega Drive games. opll.blood is the small FM chip of the Master System sound unit and the VRC7 board. guns.blood holds the Sega light guns.
+- pcdraw.blood holds the drawing calls of the PC Engine CD System Card.
 - pce.blood holds the PC Engine memory, ports, cartridge boards and controllers. huc.blood, vdc.blood and wsg.blood hold its processor, picture and sound. pcestate.blood handles snapshots and save files. pcedemo.blood is the Neon Orchard cartridge, and pcetest.blood holds tests.
 - psx.blood holds the PlayStation memory, interrupts, timers, transfers and frame loop. mips.blood is its processor, gte.blood the 3D maths, psgpu.blood the graphics, psspu.blood the sound, psmdec.blood the films, pscd.blood the disc drive and psport.blood the controllers and memory cards. kernel.blood and kernfile.blood are the built-in start-up program, and psshow.blood its opening show. psstate.blood handles snapshots, memory card files and starting discs. psdemo.blood is Crystal Run, and psxtest.blood holds tests.
 - arm7.blood runs ARM and Thumb instructions. gba.blood contains the bus, frame loop and save devices. gbabios.blood is the firmware, gbavideo.blood draws the screen, gbaaudio.blood mixes sound and gbartc.blood handles cartridge time. gbastate.blood handles persistence, gbademo.blood builds Comet Cove and gbatest.blood exercises the player.

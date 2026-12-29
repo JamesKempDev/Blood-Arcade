@@ -272,3 +272,61 @@ test "random programs never stop our System Card" {
  cardStorm(1)
  cardStorm(2)
 }
+// One call into the drawing part, made by a program in the machine's memory.
+priv fn drawAsk(mut s:Session,n:u64,a:u64,b:u64,c:u64,d:u64)->u64 {
+ let code:Vec<u8> = [0x20,0xdb,0xe0,0x85,0x90,0xe6,0x91,0x80,0xfe]
+ for i in 0..code.len() {s.pce.ram[0x700+i]=code[i]}
+ bPut2(mut s.pce,AX,a);bPut2(mut s.pce,BX,b);bPut2(mut s.pce,CX,c);bPut2(mut s.pce,DX,n*256+d)
+ s.pce.ram[0x91]=0
+ s.pce.cpu.pc=0x2700
+ for _ in 0..200 {if s.pce.ram[0x91]==0 {advance(mut s,0,0,1)}}
+ assert s.pce.ram[0x91]==1
+ s.pce.ram[0x90].to_u64()
+}
+test "the drawing part of our System Card draws dots, shapes, fills and letters" {
+ let s=quickCard()
+ for _ in 0..70 {advance(mut s,0,0,1)}
+ s.pce.mpr[1]=0xf8
+ let _=drawAsk(mut s,0,0x3000,0x3000,0,0)
+ let _=drawAsk(mut s,4,0,0,0,0)
+ assert s.pce.vdc.ram[0x3000]==0 && s.pce.vdc.ram[0x6fff]==0
+ // A dot in each of the four planes, and its address.
+ let _=drawAsk(mut s,5,0x0a0b,0,0,13)
+ assert drawAsk(mut s,6,0x0a0b,0,0,0)==13 && drawAsk(mut s,6,0x0b0b,0,0,0)==0
+ assert s.pce.vdc.ram[0x3000+512+16+3]==0x20 && s.pce.vdc.ram[0x3000+512+16+11]==0x2020
+ let _=drawAsk(mut s,3,0x0a0b,0,0,0)
+ assert b2(s.pce,AX)==0x3213 && b1(s.pce,BX+1)==2
+ let _=drawAsk(mut s,2,0,0,0,0)
+ assert b2(s.pce,AX)==0x3000 && b2(s.pce,BX)==0x3000
+ // Lines meet both ends in every direction.
+ let _=drawAsk(mut s,7,0xc8c8,0x64fa,0,3)
+ assert cardDot(s.pce,200,200)==3 && cardDot(s.pce,100,250)==3 && cardDot(s.pce,150,225)==3
+ // A box with a gap for nothing: the fill stays inside, the outside is untouched.
+ let _=drawAsk(mut s,8,0x5028,0x1464,0,5)
+ assert cardDot(s.pce,20,40)==5 && cardDot(s.pce,80,100)==5 && cardDot(s.pce,50,70)==0
+ let _=drawAsk(mut s,10,0x3246,0,0,7)
+ assert cardDot(s.pce,21,41)==7 && cardDot(s.pce,79,99)==7 && cardDot(s.pce,81,99)==0 && cardDot(s.pce,20,41)==5
+ // Up to a border of colour 5, over everything else.
+ let _=drawAsk(mut s,7,0x1e32,0x4632,0,2)
+ let _=drawAsk(mut s,11,0x3246,1<<5,0,9)
+ assert cardDot(s.pce,40,50)==9 && cardDot(s.pce,21,41)==9 && cardDot(s.pce,20,41)==5 && cardDot(s.pce,19,41)==0
+ let _=drawAsk(mut s,9,0xffff,0xf0fa,0,4)
+ assert cardDot(s.pce,240,250)==4 && cardDot(s.pce,255,255)==4 && cardDot(s.pce,239,252)==0
+ // Squares 2 to 4 of row 5 in the third set of colours.
+ let _=drawAsk(mut s,12,0x0205,0,0x0301,2)
+ let cols:u64=if ((s.pce.vdc.regs[9]>>4)&3)==0 {32} else if ((s.pce.vdc.regs[9]>>4)&3)==1 {64} else {128}
+ assert s.pce.vdc.ram[5*cols+4]==0x2000+0x300+5*32+4
+ // Letters: with and without the paper behind them, and twice as large.
+ let _=drawAsk(mut s,13,2,0,0,0)
+ let _=drawAsk(mut s,14,0x8010,0x49,1,6)
+ let ink:u64=0
+ let paper:u64=0
+ for y in 16..24 {for x in 128..136 {let c=cardDot(s.pce,x,y);if c==6 {ink+=1} else if c==1 {paper+=1}}}
+ assert ink>4 && ink+paper==64
+ let _=drawAsk(mut s,15,0xa010,0x49,0x2260,6)
+ let big:u64=0
+ for y in 16..32 {for x in 160..176 {if cardDot(s.pce,x,y)==6 {big+=1}}}
+ assert big==4*ink && cardDot(s.pce,176,16)==0
+ let _=drawAsk(mut s,15,0xf8f8,0x8260,0x2200,6)
+ assert s.pce.cd.bios.unknown==0
+}
