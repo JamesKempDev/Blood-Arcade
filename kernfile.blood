@@ -169,13 +169,13 @@ priv fn cardMake(mut c:PsCard,name:str,blocks:u64)->u64 {
 }
 // The state of a card, told through two events at once as games wait for one or
 // the other.
-pub fn cardSays(mut p:Psx,port:u64)->bool {
+pub fn cardSays(mut p:Psx,port:u64) {
  let card=(port>>4)&1
  let there=p.port.cards[card].data.len()>0
  p.kern.done=0
  let spec:u64=if there {4} else {0x100}
- if !deliver(mut p,0xf0000011,spec) {return false}
- deliver(mut p,0xf4000001,spec)
+ p.kern.cardSpec=spec
+ p.kern.cardFrom=p.ticks+100000
 }
 priv fn cardSector(mut p:Psx,port:u64,sector:u64,at:u64,write:bool) {
  let card=(port>>4)&1
@@ -186,7 +186,7 @@ priv fn cardSector(mut p:Psx,port:u64,sector:u64,at:u64,write:bool) {
  }
  if write {p.port.cards[card].changed=true;p.port.cards[card].fresh=false}
  p.ticks+=20000
- if !cardSays(mut p,port) {return}
+ cardSays(mut p,port)
  giveBack(mut p,1)
 }
 priv fn failFile(mut p:Psx,why:u64) {p.kern.err=why;giveBack(mut p,ALL)}
@@ -271,7 +271,7 @@ priv fn fileService(mut p:Psx,f:u64) {
  p.kern.open[fd].place=place+n
  p.ticks+=n*200
  let later=p.kern.open[fd].later
- if !cardSays(mut p,card*16) {return}
+ cardSays(mut p,card*16)
  giveBack(mut p,if later {0} else {n})
 }
 // Services 40 to 46 at B0: folders, searches and card housekeeping.

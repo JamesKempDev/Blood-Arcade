@@ -15,7 +15,10 @@ pub struct Kernel {
  // The sector that is needed next, and what has been read so far.
  want:i64=0, stage:u64=0, done:u64=0, waits:u64=0,
  // Starting a disc: the step, folders still to read, and the program's name.
- phase:u64=0, folders:Vec<IsoFile> = [], program:str="", trouble:str="", slack:u64=0, shown:u64=0
+ phase:u64=0, folders:Vec<IsoFile> = [], program:str="", trouble:str="", slack:u64=0, shown:u64=0,
+ // Exceptions entered since the game was last called, and what a memory card has
+ // to say from the given time on.
+ nest:u64=0, cardSpec:u64=0, cardFrom:u64=0
 }
 @derive(std.Json)
 pub struct IsoFile {path:str="", at:u64=0, size:u64=0, folder:bool=false}
@@ -143,6 +146,12 @@ priv fn callGame(mut p:Psx,to:u64,a:u64,b:u64)->bool {
  p.cpu.r[5]=b
  p.cpu.r[31]=CALL_BACK
  let back=p.kern.back
+ let nest=p.kern.nest
+ // An interrupt in the middle would lose its place among the exceptions.
+ let on=p.cpu.sr&1
+ p.cpu.sr=p.cpu.sr&0xfffffffe
+ alarm(mut p)
+ p.kern.nest=0
  p.kern.back=false
  p.kern.left=false
  p.kern.depth+=1
@@ -155,12 +164,18 @@ priv fn callGame(mut p:Psx,to:u64,a:u64,b:u64)->bool {
  p.kern.depth-=1
  let home=p.kern.back
  p.kern.back=back
- if home {p.cpu.r[31]=ra} else {p.kern.left=true}
+ p.kern.nest=nest
+ if home {
+  p.cpu.r[31]=ra
+  p.cpu.sr=p.cpu.sr|on
+  alarm(mut p)
+ } else if nest>0 {p.kern.nest=nest-1;p.kern.left=false} else {p.kern.left=true}
  home
 }
 
 // Exceptions and interrupts.
 priv fn exception(mut p:Psx) {
+ p.kern.nest+=1
  let t=thread(p)
  for i in 1..32 {let v=p.cpu.r[i];kPut(mut p,t+8+i*4,v)}
  let epc=p.cpu.epc
@@ -217,6 +232,13 @@ priv fn exception(mut p:Psx) {
    }
    at=next
   }
+  // Memory cards answer with the picture interrupt, never in the call itself.
+  if level==1 && p.kern.cardSpec!=0 && p.ticks>=p.kern.cardFrom && (p.stat&p.mask&1)!=0 {
+   let spec=p.kern.cardSpec
+   p.kern.cardSpec=0
+   if !deliver(mut p,0xf0000011,spec) {return}
+   if !deliver(mut p,0xf4000001,spec) {return}
+  }
   if level==1 {if !clocks(mut p) {return}}
   if level==2 && p.kern.padOn && (p.stat&p.mask&1)!=0 {
    pollPads(mut p)
@@ -261,7 +283,7 @@ priv fn leaveException(mut p:Psx) {
  let to=kGet(p,t+0x88)
  p.ticks+=60
  goMips(mut p,to)
- p.kern.left=true
+ if p.kern.nest>0 {p.kern.nest-=1} else {p.kern.left=true}
  wake(mut p.cpu)
 }
 priv fn restoreJump(mut p:Psx,b:u64,v:u64) {
@@ -523,8 +545,8 @@ priv fn serviceA(mut p:Psx,f:u64) {
   0xa4 => {let v=fileOnDisc(p,kText(p,a));let at=if v<p.kern.list.len() {p.kern.list[v].at} else {ALL};giveBack(mut p,at)},
   0xa5 => {if !fetchBytes(mut p,b,c,a*2048) {return};giveBack(mut p,a)},
   0xa6 => {giveBack(mut p,2)},
-  0xab => {if !cardSays(mut p,a) {return};giveBack(mut p,1)},
-  0xac => {if !cardSays(mut p,a) {return};giveBack(mut p,1)},
+  0xab => {cardSays(mut p,a);giveBack(mut p,1)},
+  0xac => {cardSays(mut p,a);giveBack(mut p,1)},
   0xad => {giveBack(mut p,0)},
   0xaf => {giveBack(mut p,1)},
   0xb4 => {giveBack(mut p,if a==0 {0x19951204} else if a==1 {3} else if a==5 {2048} else {0})},
@@ -896,7 +918,7 @@ priv fn serviceB(mut p:Psx,f:u64) {
   0x3f => {let s=if a==0 {"<NULL>"} else {kText(p,a)};tellLog(mut p,s);giveBack(mut p,1)},
   0x4a => {p.kern.clearPad=p.kern.clearPad;giveBack(mut p,1)},
   0x4b => {p.kern.clear[3]=false;p.mask|=1;alarm(mut p);giveBack(mut p,1)},
-  0x4d => {if !cardSays(mut p,a) {return};giveBack(mut p,1)},
+  0x4d => {cardSays(mut p,a);giveBack(mut p,1)},
   0x4e => {cardSector(mut p,a,b,c,true)},
   0x4f => {cardSector(mut p,a,b,c,false)},
   0x51 => {giveBack(mut p,ALL)},
