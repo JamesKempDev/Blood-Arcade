@@ -214,6 +214,40 @@ test "Mega-CD messages reach their places once and games start with interrupts o
  routine(mut g,49)
  assert g.cd.regs[17]==0x55 && g.cd.regs[21]==0 && g.ram[0xfdde]==2 && g.ram[0xfde1]==0
 }
+test "Mega-CD games find open controller ports and a paused drive" {
+ let s=Session{}
+ assert bootDisc(mut s,[],Disc{})
+ let g=s.mega.clone()
+ readyMain(mut g)
+ // A game that never sets the direction of the port still tells C from Start.
+ for (pad,low,high) in [(16u64,0x33u64,0x5fu64),(128,0x13,0x7f),(256,0x23,0x7f)] {
+  g.pad=pad
+  g.ticks+=20000
+  megaWrite8(mut g,0xa10003,0)
+  assert (megaRead8(mut g,0xa10003)&0x73)==low
+  megaWrite8(mut g,0xa10003,64)
+  assert (megaRead8(mut g,0xa10003)&0x7f)==high
+ }
+ // Sent to a place without reading, the drive says that it paused there.
+ g.disc=Disc{tracks:[Track{data:true,size:2048}],last:200}
+ g.cd.bios.busy=0
+ for i in 0..4 {g.cd.prg[0x7000+i]=0}
+ g.cd.prg[0x7003]=50
+ swapCpu(mut g)
+ g.cpu.r[8]=0x7000
+ g.cpu.r[0]=0x18
+ driveCall(mut g)
+ tellState(mut g)
+ assert subRead(mut g,0x5e80)==0x808 || subRead(mut g,0x5e80)==8
+ g.cd.state=g.cd.after
+ tellState(mut g)
+ assert g.cd.state==4 && subRead(mut g,0x5e80)==0x505
+ // After a read that has brought everything only the drive is paused.
+ g.cd.bios.left=0
+ tellState(mut g)
+ assert subRead(mut g,0x5e80)==0x500
+ swapCpu(mut g)
+}
 test "Mega-CD processors hand memory over and the second one marks a byte in one step" {
  // The first asks for the sound memory without starting that processor, then
  // waits to be given the shared memory and gives it back. The second one marks

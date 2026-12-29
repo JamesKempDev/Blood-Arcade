@@ -106,7 +106,11 @@ pub fn letters()->Vec<u8> {
 }
 priv fn pair64(a:u64,b:u64)->Vec<u64> {[a,b]}
 // Main memory as the start-up program leaves it for a game.
+// Controllers answer in two halves, chosen by a line that the console drives.
+// Some games leave it to the start-up program to say so.
+pub fn openPorts(mut g:Mega) {for i in 0..3 {g.lines[i].data=64;g.lines[i].drive=64;g.lines[i].high=true}}
 pub fn readyMain(mut g:Mega) {
+ openPorts(mut g)
  for i in 0xfd00..0x10000 {g.ram[i]=0}
  let list=Vec.new<Vec<u64>>()
  list.push(pair64(0,0x200))
@@ -247,7 +251,8 @@ pub fn playTrack(mut g:Mega,n:u64,mode:u64) {let to=listStart(g.disc,n);music(mu
 priv fn read(mut g:Mega,from:u64,count:i64) {
  stopReading(mut g.cd)
  g.cd.bios.mode=0
- g.cd.bios.left=count
+ // Seeking alone counts as a read that was stopped, not as a finished one.
+ g.cd.bios.left=if count==0 {0-1} else {count}
  g.cd.bios.reading=count!=0
  seekDrive(mut g,from.to_i64(),if count==0 {4} else {1})
 }
@@ -344,10 +349,14 @@ priv fn tellState(mut g:Mega) {
  let s=g.cd.state
  let word=if g.cd.open {0x4000} else if g.disc.tracks.len()==0 {0x1000} else if g.ticks<g.cd.bios.busy {0x2000}
  else if s==1 && g.cd.bios.mode!=0 {0x100} else if s==2 && g.cd.bios.mode!=0 {0x200} else if s==3 {0x300} else if s==4 && g.cd.bios.mode!=0 {0x500}
- else if s==1 || s==2 {if g.cd.bios.reading {0x800} else {0}} else {0}
+ else if g.cd.bios.mode==0 && s==2 {if g.cd.bios.reading {0x808} else {8}}
+ else if g.cd.bios.mode==0 && s==1 {if g.cd.bios.reading {0x801} else {0}}
+ // Data: the low half says paused, or 0 once everything asked for has come.
+ else if g.cd.bios.mode==0 && s==4 {if g.cd.bios.left==0 {0x500} else {0x505}} else {0}
  let at:u64=0x5e80
  let put=Vec.filled<u64>(32,0)
  put[0]=word>>8
+ put[1]=word&255
  put[3]=1
  let t=g.disc.trackAt(g.cd.place)
  let count=g.disc.tracks.len()

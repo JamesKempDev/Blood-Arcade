@@ -78,6 +78,12 @@ pub fn installMega(mut now:Mega,move g:Mega) {
  now.vdp.lines=lines
  if now.vdp.line>=lines {now.vdp.line=lines-1}
  now.disc=move disc
+ // Before 0.19.3 our start-up program left the controllers' ports closed.
+ // It also took a drive sent to a place for one that had finished reading.
+ if now.cd.there && now.cd.own && now.lines.len()==3 && now.lines[0].drive==0 {
+  openPorts(mut now)
+  if !now.cd.bios.reading && now.cd.bios.left==0 {now.cd.bios.left=0-1}
+ }
  now.cd.bios.quick=quick
  now.cd.fast=fast
  now.cd.ratio=ratio
