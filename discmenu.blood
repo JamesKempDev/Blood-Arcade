@@ -26,6 +26,8 @@ priv fn nextBios(mut a:App) needs {std.sys.Fs} {
 priv fn discSettings(text:Vec<str>,mut a:App) needs {std.sys.Fs} {
  for line in text {
   if line=="QuickStart=true" {a.quickStart=true}
+  if line=="GraphicsCard=false" {a.card=false}
+  for i in 1..3 {if line=="TvLook=$i" {a.fx.tube=i.to_u32()}}
   if line.starts_with("FastDiscs=") {a.fastDiscs=line[10..line.len()].clone()}
   if line.starts_with("DiscBios=") {
    let name=line[9..line.len()].clone()

@@ -1,4 +1,4 @@
-# Blood Arcade 0.10.0 for Windows x64
+# Blood Arcade 0.11.0 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -117,9 +117,16 @@ Click **Graphics** or press **F4** during play. Changes preview immediately, eve
 - **Game Gear** has the same colour correction choices as Game Boy Color.
 - **NES**, **Master System**, **Mega Drive**, **32X**, **Mega-CD** and **PC Engine** use their own television colours, so they have no palette or LCD correction.
 - **LCD grid** and **Ghosting** each have Off, Light, Medium and Strong settings. The grid needs at least 3x enlargement in both directions. Ghosting blends successive displayed frames and stops accumulating while paused.
+- **TV look** on the consoles adds the lines, colour stripes and soft glow of a television, soft or strong. It needs the graphics card and a picture at least twice the original size.
 - **Reset graphics** clears the shared grid and ghosting settings and resets the active system's palette or colour correction.
 
 Effects default to off and apply only during presentation. Save slots, automatic resume previews and rewind checkpoints retain the unfiltered frame.
+
+### Graphics card
+
+From 0.11.0 the graphics card enlarges and draws the picture of every system, and adds the LCD grid and TV look. Uneven sizes look sharper, because every pixel is first enlarged a whole number of times. The Display panel (F2) names the card in use and has a switch to turn it off. The app falls back to drawing with Windows if it finds no suitable card. The consoles themselves still run on the processor.
+
+On a laptop with two graphics cards Windows chooses which one is used. The app asks for the NVIDIA card. If the Display panel names the other one, pick Blood Arcade.exe under Settings, System, Display, Graphics in Windows and choose High performance.
 
 ## Rewind and save slots
 
@@ -200,6 +207,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - catalog.blood stores names, hidden games, collections and sort order. library.blood filters and sorts games and draws the library dialogs.
 - controls.blood holds the input model: button lists, profiles, shortcuts, stick and trigger handling and turbo. remap.blood draws the Controls screen and on-screen letters. A session names its own buttons in controlsFor.
 - menu.blood lists the player's controls for controller focus.
+- glass.blood draws the picture through the graphics card and holds the TV look.
 - graphics.blood applies palette mapping, colour correction, temporal blending and LCD grid shading to a separate presentation buffer.
 - display.blood handles frame layout, player preferences and the performance meter. Each session supplies its source dimensions and native frame rate as rate divided by period.
 - timeline.blood owns a bounded generic rewind buffer. slots.blood defines the generic save container, preview model and slot controls. Future cores provide checkpoint capture, validation, restoration and a frame with its own dimensions.

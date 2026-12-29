@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD and PC Engine. The current release is **0.10.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD and PC Engine. The current release is **0.11.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, and 0.11.0 graphics card support. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126 and 0.10.0 144, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144 and 0.11.0 145, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -39,6 +39,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | menu.blood | Controller focus for the paused player: item rectangles and movement |
 | catalog.blood | Names, hidden games, collections, sort order, storage, card cropping |
 | library.blood | Library filtering and sorting, naming and collection dialogs, cached last frames |
+| glass.blood | Drawing through the graphics card, TV look |
 | graphics.blood | Shared presentation surface, LCD grid, palette mapping, colour correction, temporal blending and tests |
 | timeline.blood, slots.blood, save.blood | Generic rewind ring, numbered slot model, ROM identity, quick saves and snapshot validation |
 | gameboy.blood, clock.blood | CPU, memory bus, interrupts, divider, timer and sprite DMA |
@@ -229,6 +230,17 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega and a Pce. Its kind (Cor
 - e.fixed.flat turns memory into 2 MB of plain RAM, for processor tests only. The SingleStepTests huc6280 vectors matched in 51,199 of 51,200 cases with cycle counts. The one left is a block transfer over its own code or stack. Block transfers over 4000 cycles were skipped.
 - .pce files have no header, so only the name tells them apart. DEMOS is 10, the new system is last in systemNames because Drive shortcuts are stored by position.
 - pcedemo.blood stores one assembled program. Its scenery is calculated when the cartridge is built.
+
+### 0.11.0 graphics card
+
+- glass.blood uses the fixed features of OpenGL 1.1 through opengl32.dll. There are no shader programs. Ask the user before adding any, as they are not Blood.
+- The picture is a child window over the game area, switched off (WS_DISABLED) so clicks reach the player. The parent has WS_CLIPCHILDREN. It is hidden for the library, dialogs and save slots, and painted is cleared when it hides.
+- Nothing drawn on the parent shows above the child, so the meter and rewind bar go through noteGlass, which draws them with GDI into a bitmap first. Any new overlay needs the same.
+- filterFrame still does palettes, colour correction and ghosting at the original size. The card does scaling, grid and TV look. With the card off or missing, the old GDI path does everything except the TV look.
+- openGlass tries once per run. It refuses software renderers from Microsoft. Mesa's llvmpipe is accepted, so the path can be tested under Wine.
+- Loading nvapi64.dll first wakes the NVIDIA card on laptops with two cards. This was not confirmed on the user's PC.
+- SwapBuffers may wait for the screen. The pacing loop then drops at most a fraction of a percent, which the sound stretching absorbs.
+- GraphicsCard and TvLook are named lines in orbit.ini.
 
 ## Local data and releases
 
