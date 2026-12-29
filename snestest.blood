@@ -254,3 +254,71 @@ test "the drawing chip of a cartridge runs its program and stops" {
  assert s.save[1024+32+2]==0x18 && s.save[1024+32+3]==0 && s.save[1024+32+18]==0x18
  assert s.cpu.irq && (snRead(mut s,0x3031)&128)!=0 && !s.cpu.irq && snRead(mut s,0x700040)==12
 }
+test "the sound computer waits while a game takes its time" {
+ let rom=superImage(0x80000,0x7fc0,0x20,2)
+ for (i,b) in [(0u64,0x78u64),(1,0x80),(2,0xfe)] {rom[i]=b.to_u8()}
+ let s=Snes{}
+ assert loadSnes(mut s,rom)
+ for _ in 0..200 {snIdle(mut s)}
+ assert snRead(mut s,0x2140)==0xaa && snRead(mut s,0x2141)==0xbb
+ // Three bytes to 0x0200 with a long pause after each, then a second block.
+ for (a,v) in [(0x2141u64,1u64),(0x2142,0),(0x2143,2),(0x2140,0xcc)] {snWrite(mut s,a,v)}
+ snFrame(mut s)
+ assert snRead(mut s,0x2140)==0xcc
+ for i in 0..3 {
+  snWrite(mut s,0x2141,0x50+i)
+  snWrite(mut s,0x2140,i)
+  snFrame(mut s)
+  assert snRead(mut s,0x2140)==i
+ }
+ for (a,v) in [(0x2141u64,1u64),(0x2142,0),(0x2143,3),(0x2140,5)] {snWrite(mut s,a,v)}
+ snFrame(mut s)
+ assert snRead(mut s,0x2140)==5 && s.apu.ram[0x200]==0x50 && s.apu.ram[0x202]==0x52 && s.apu.to==0x300
+}
+// Random numbers in every port and random bytes as a program. Nothing a game
+// does may stop the player.
+priv fn anyNumber(mut r:u64)->u64 {r=(r*1103515245+12345)&0x7fffffff;r>>8}
+priv fn snStorm(seed:u64,mode:u64,kind:u8) {
+ let r=seed*7919+3
+ for round in 0..2 {
+  let rom=superImage(0x80000,0x7fc0,if kind==0x35 {0x23} else {0x20},kind)
+  rom[0x7fd8]=1
+  for i in 0..0x7fb0 {rom[i]=(anyNumber(mut r)&255).to_u8()}
+  for i in 0x8000..0x80000 {rom[i]=(anyNumber(mut r)&255).to_u8()}
+  if mode==0 {rom[0]=0xea;rom[1]=0x80;rom[2]=0xfd}
+  let m=Session{}
+  assert bootAs(mut m,rom,"Super Nintendo")
+  setDuration(mut m,20)
+  tune(mut m,wantedBy(m,rom,"Super Mario World (USA).zip"))
+  if kind==0x35 {for i in 0..2048 {m.snes.sa.ram[i]=(anyNumber(mut r)&255).to_u8()};for (q,v) in [(3u64,0u64),(4,0x90),(0,0)] {snWrite(mut m.snes,0x2200+q,v)}}
+  for f in 0..40 {
+   if kind!=2 {for _ in 0..200 {
+    let v=anyNumber(mut r)&255
+    if kind==0x35 {snWrite(mut m.snes,0x2200+anyNumber(mut r)%0x2a,if anyNumber(mut r)%4==0 {v&0x5f} else {v});let _=snRead(mut m.snes,0x2300+(anyNumber(mut r)&15));m.snes.sub=false
+     if anyNumber(mut r)%8==0 {snWrite(mut m.snes,0x2200,0)}}
+    else if kind==0x15 {snWrite(mut m.snes,0x3000+(anyNumber(mut r)&63),v);let _=snRead(mut m.snes,0x3000+(anyNumber(mut r)&63))}
+    else {snWrite(mut m.snes,0x308000,if anyNumber(mut r)%3==0 {v&63} else {v});if anyNumber(mut r)%4==0 {let _=snRead(mut m.snes,0x308000)}}
+    for _ in 0..anyNumber(mut r)%20 {snIdle(mut m.snes)}
+   }}
+   wantFloor(mut m.snes.fixed.work.floor,true)
+   for _ in 0..(if mode==1 {0u64} else {100}) {
+    let k=anyNumber(mut r)%10
+    let v=anyNumber(mut r)&255
+    if k<7 {snWrite(mut m.snes,0x2100+anyNumber(mut r)%0x84,v)} else if k<8 {snWrite(mut m.snes,0x4200+anyNumber(mut r)%11,v)} else if k<9 {snWrite(mut m.snes,0x4300+(anyNumber(mut r)&127),v)} else {snWrite(mut m.snes,0x420c,v)}
+    for _ in 0..anyNumber(mut r)%60 {snIdle(mut m.snes)}
+   }
+   if mode==3 {snWrite(mut m.snes,0x2105,7);snWrite(mut m.snes,0x2100,15)}
+   advance(mut m,anyNumber(mut r)&0xffff,0,1)
+   assert m.picture().len()==(m.width*m.height).to_u64()
+  }
+ }
+}
+test "random games never stop the player" {
+ snStorm(1,0,2)
+ snStorm(3,3,2)
+}
+test "random games with extra chips never stop the player" {
+ snStorm(4,0,0x35)
+ snStorm(5,0,0x15)
+ snStorm(6,0,5)
+}

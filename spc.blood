@@ -62,7 +62,7 @@ priv fn bootSpc(mut q:Spc) {
   q.ram[(q.to+q.at)&65535]=q.inbox[1].to_u8()
   q.outbox[0]=want
   q.at+=1
- } else if ((sign-want+256)&255)<128 {openBlock(mut q)}
+ } else if ((sign+256-want)&255)<128 {openBlock(mut q)}
 }
 priv fn openBlock(mut q:Spc) {
  q.to=q.inbox[2]|(q.inbox[3]<<8)

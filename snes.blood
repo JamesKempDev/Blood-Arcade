@@ -14,7 +14,7 @@ pub struct Snes {
  dma:Vec<u64> = [], lineOn:u64=0, alive:u64=0, going:u64=0,
  ramAt:u64=0, mulA:u64=255, divide:u64=65535, quotient:u64=0, product:u64=0, lines:u64=255, fast:bool=false, bus:u64=0,
  pad:u64=0, pad2:u64=0, strobe:bool=false, shift1:u64=0, shift2:u64=0, auto1:u64=0, auto2:u64=0,
- european:bool=false, keeps:bool=false, done:bool=false, high:u64=0, size:u64=0, changed:bool=false, name:str=""
+ european:bool=false, keeps:bool=false, done:bool=false, ended:bool=false, high:u64=0, size:u64=0, changed:bool=false, name:str=""
 }
 // Left out of snapshots.
 @derive(std.Json)
@@ -610,13 +610,16 @@ priv fn snNextLine(mut s:Snes) {
  let last=snRows(s)
  if s.line>=count {
   s.line=0
+  s.ended=false
   s.ppu.field= !s.ppu.field
   s.blankNote=false
   s.ppu.many=false
   s.ppu.late=false
   sppuStart(mut s.ppu)
   lineBegin(mut s)
- } else if s.line==last+1 {
+ } else if s.line>last && !s.ended {
+  // A game may change the height meanwhile, so look for the first such line.
+  s.ended=true
   s.done=true
   s.blankNote=true
   if (s.switches&128)!=0 {s.cpu.nmi=true}
