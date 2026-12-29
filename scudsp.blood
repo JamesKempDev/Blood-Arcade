@@ -181,7 +181,8 @@ priv fn brainMove(mut b:Board,op:u64) {
     b.brain.data[which*64+b.brain.ct[which]]=v.to_u32()
     b.brain.ct[which]=(b.brain.ct[which]+1)&63
    } else {b.brain.code[(i)&255]=v.to_u32()}
-   if (mode&1)!=0 {at=(at+4)&0x7ffffff}
+   // The usual form has 2 here. Reading always goes on by a whole word.
+   if mode!=0 {at=(at+4)&0x7ffffff}
   }
   let _=start
   if !hold {b.brain.ra=at/4}

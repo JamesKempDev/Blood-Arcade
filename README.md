@@ -1,4 +1,4 @@
-# Blood Arcade 0.19.1 for Windows x64
+# Blood Arcade 0.19.2 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -129,7 +129,7 @@ Each game has two memory cards to itself, stored in Saves as .sav and .2.sav in 
 
 ## Saturn discs
 
-**This is a first, early version. Expect few commercial games to run.** None has been tried yet. If a game stops, press F5 there: the quick save shows why.
+**This is an early version. Expect few commercial games to run.** None has been tried yet. 74 public homebrew demos start, and most of them were compared with their published pictures. If a game stops, press F5 there: the quick save shows why.
 
 Add Saturn discs the same way as Mega-CD discs: **.zip**, **.7z**, **.chd**, **.cue** with its .bin files, or **.iso**. The disc itself says which console it is for. No original firmware is needed. Blood Arcade starts discs with its own program, written from scratch in Blood, with our own logo, opening show and tune. It contains nothing from Sega, and starts games from every region.
 

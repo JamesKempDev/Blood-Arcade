@@ -264,6 +264,24 @@ test "random pictures never stop the player" {provide {std.sys.MemFs} {for i in 
 test "random sound never stops the player" {provide {std.sys.MemFs} {for i in 0..6 {satStorm(i,1)}}}
 test "random orders to transfers, clock and drive never stop the player" {provide {std.sys.MemFs} {for i in 0..6 {satStorm(i,2)}}}
 test "random programs never stop the player" {provide {std.sys.MemFs} {for i in 0..6 {satStorm(i,3)}}}
+test "the signal processor reads on and a table colours each dot" {
+ let s=saturnBench()
+ for i in 0..8 {setLong(mut s.b,0x6004000+i*4,i+10)}
+ // The usual form of a transfer into page 1, four long words.
+ s.b.brain.ra=0x6004000/4
+ brainMove(mut s.b,(2<<15)|(1<<8)|4)
+ for i in 0..4 {assert s.b.brain.data[64+i].to_u64()==i+10}
+ assert s.b.brain.ra==0x6004010/4
+ // The top bit leaves the dot out, but its line colour is still noted.
+ satWrite(mut s.b,0x5e00000,1,0x8500)
+ satWrite(mut s.b,0x5e00002,1,0)
+ let g=Bg{}
+ assert turnedDot(s.b.v2,mut g,Turn{on:true},0)==LEFT_OUT && g.tint==0
+ assert turnedDot(s.b.v2,mut g,Turn{on:true,tinted:true},0)==LEFT_OUT && g.tint==133
+ // Asked for the film card, our start-up program says that there is none.
+ satCall(mut s.b,mut s.master,s.fixed.rom,0xf00e)
+ assert s.master.r[0]==ALL
+}
 test "Saturn planes keep their windows, mix and shift their colours" {
  let s=saturnBench()
  let b=s.b.clone()

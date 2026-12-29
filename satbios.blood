@@ -33,7 +33,7 @@ priv fn workTable(mut b:Board) {
   setLong(mut b,WORK+v*4+if i>=128 {0x400} else {0},if i>=0x40 && i<0x60 {STUB_INT+(i-0x40)*16} else {STUB_TRAP+v*8})
  }
  for i in 0..128 {setLong(mut b,WORK+0x900+i*4,STUB_BACK)}
- let calls:Vec<u64> = [0x300,1,0x304,2,0x310,3,0x314,4,0x320,5,0x330,6,0x334,7,0x340,8,0x344,9,0x358,10,0x280,11,0x26c,12,0x270,13,0x274,14]
+ let calls:Vec<u64> = [0x300,1,0x304,2,0x310,3,0x314,4,0x320,5,0x330,6,0x334,7,0x340,8,0x344,9,0x358,10,0x280,11,0x26c,12,0x270,13,0x274,14,0x298,14]
  for i in 0..calls.len()/2 {setLong(mut b,WORK+calls[i*2],STUB+calls[i*2+1]*16)}
  setLong(mut b,WORK+0x324,if b.wide {1} else {0})
  setLong(mut b,WORK+0x348,0xbfff)
@@ -133,7 +133,9 @@ priv fn satCall(mut b:Board,mut c:Sh2,rom:Vec<u8>,op:u64)->bool {
   c.pr=STUB_REST
   startLoad(mut b)
  }
- else if n==13 || n==14 {c.r[0]=0}
+ else if n==13 {c.r[0]=0}
+ // There is no card for films.
+ else if n==14 {c.r[0]=ALL}
  else if n==10 || (n>=16 && n<32) {backupCall(mut b,mut c,n)}
  else {b.bios.unknown=n;c.r[0]=0}
  true
