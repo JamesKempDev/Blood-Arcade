@@ -495,6 +495,8 @@ priv fn satDrive(mut b:Board,now:u64) {
   }
  }
  satPeriod(mut b)
+ // A disc that turns gives its position with every sector, also while it waits. Games look for that first.
+ if b.cd.status==1 && b.disc.tracks.len()>0 {cdBell(mut b,0x400)}
  b.cd.at=now+pace*2
 }
 // Room was made, so a drive that waited for it goes on by itself.

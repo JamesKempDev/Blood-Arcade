@@ -33,11 +33,15 @@ priv fn workTable(mut b:Board) {
   setLong(mut b,WORK+v*4+if i>=128 {0x400} else {0},if i>=0x40 && i<0x60 {STUB_INT+(i-0x40)*16} else {STUB_TRAP+v*8})
  }
  for i in 0..128 {setLong(mut b,WORK+0x900+i*4,STUB_BACK)}
- let calls:Vec<u64> = [0x300,1,0x304,2,0x310,3,0x314,4,0x320,5,0x330,6,0x334,7,0x340,8,0x344,9,0x358,10,0x280,11,0x26c,12,0x270,13,0x274,14,0x298,14]
+ let calls:Vec<u64> = [0x300,1,0x304,2,0x310,3,0x314,4,0x320,5,0x330,6,0x334,7,0x340,8,0x344,9,0x358,10,0x280,11,0x26c,12,0x270,13,0x274,14,0x298,14,0x29c,13,0x288,15]
  for i in 0..calls.len()/2 {setLong(mut b,WORK+calls[i*2],STUB+calls[i*2+1]*16)}
  setLong(mut b,WORK+0x324,if b.wide {1} else {0})
  setLong(mut b,WORK+0x348,0xbfff)
  setLong(mut b,WORK+0x250,STUB_REST)
+ // Some start-up code on discs copies a routine to the free place named at 260 and hooks it in at 2dc.
+ setLong(mut b,WORK+0x260,WORK+0xc00)
+ setLong(mut b,WORK+0x284,STUB_BACK)
+ setLong(mut b,WORK+0x2dc,STUB_BACK)
  for i in 0..32 {
   let level=ASK_LEVEL[i].to_u64()
   let mask:u64=0
@@ -126,8 +130,8 @@ priv fn satCall(mut b:Board,mut c:Sh2,rom:Vec<u8>,op:u64)->bool {
  else if n==8 {setMask(mut b,mut c,a)}
  else if n==9 {let v=getLong(mut b,WORK+0x348);setMask(mut b,mut c,(v&a)|d)}
  else if n==11 {for i in 0..32 {let v=getLong(mut b,a+i*4);setLong(mut b,WORK+0xa80+i*4,v)}}
- else if n==12 {
-  // The game wants to leave for the start-up program: begin again.
+ else if n==12 || n==15 {
+  // The game wants to leave for the start-up program, or starts its next disc: begin again.
   b.bios.unknown=0x112
   c.pc=STUB_REST
   c.pr=STUB_REST
@@ -233,7 +237,8 @@ priv fn beginSat(mut s:Saturn) {
  s.b.cd.checked=true
  s.b.cd.entry=255
  s.b.cd.fad=150
- s.b.cd.hirq=0xbe1
+ // Without 0x20: that one says the lid was opened, and games leave at once when they see it.
+ s.b.cd.hirq=0xbc1
  s.b.cd.at=s.now+400000
  satDue(mut s.b,s.b.cd.at)
  s.b.bios.phase=0

@@ -351,3 +351,64 @@ test "Saturn discs are found in the library and start in every region" {
   assert a.satBios.is_empty()
  }
 }
+test "Saturn games find a shut lid and can start their next disc" {
+ provide {std.sys.MemFs} {
+ let s=Session{}
+ assert bootRings(mut s,[],move Disc{})
+ s.sat.b.bios.brief=true
+ let ran=false
+ for _ in 0..60 {
+  let before=satStarting(s.sat)
+  // Look as a game does, before anything else can change it.
+  feedSession(mut s)
+  advance(mut s,0,0,1)
+  if before && !satStarting(s.sat) {
+   ran=true
+   assert (cdWord(mut s.sat.b,0x5890008)&0x20)==0
+  }
+ }
+ assert ran && (cdWord(mut s.sat.b,0x5890008)&0x20)==0
+ for a in [0x26cu64,0x288,0x29c,0x284,0x2dc,0x260] {assert getLong(mut s.sat.b,WORK+a)!=0}
+ assert shChipLong(mut s.sat.master,0x1e0)==0x3f0 && shChipLong(mut s.sat.slave,0x1e0)==0x83f0
+ s.sat.master.pc=getLong(mut s.sat.b,WORK+0x29c)
+ s.sat.master.pr=STUB_REST
+ s.sat.master.r[0]=9
+ advance(mut s,0,0,1)
+ assert s.sat.master.r[0]==0 && !satStarting(s.sat)
+ s.sat.master.pc=getLong(mut s.sat.b,WORK+0x288)
+ advance(mut s,0,0,1)
+ assert satStarting(s.sat)
+ }
+}
+test "a waiting second processor keeps its loop while a new program loads over it" {
+ let s=saturnBench()
+ startSh2(mut s.slave,true)
+ s.slave.held=false
+ s.slave.sr=0xf0
+ // Look at a word until it is no longer zero, then leave a mark.
+ let ops:Vec<u64> = [0x6012,0x2008,0x89fc,0x2122,0xaffe,0x0009]
+ for i in 0..ops.len() {satWrite(mut s.b,0x6004000+i*2,1,ops[i])}
+ s.slave.pc=0x6004000
+ s.slave.r[1]=0x26005000
+ s.slave.r[2]=77
+ shWrite(mut s.slave,mut s.b,s.fixed.rom,0xfffffe92,0,1)
+ let to=s.slave.ticks+200
+ runSh2(mut s.slave,mut s.b,s.fixed.rom,to)
+ for i in 0..3 {satWrite(mut s.b,0x6004000+i*2,1,0)}
+ runSh2(mut s.slave,mut s.b,s.fixed.rom,to+200)
+ assert s.slave.pc>=0x6004000 && s.slave.pc<0x6004006 && s.b.bios.wild==0
+ setLong(mut s.b,0x6005000,1)
+ runSh2(mut s.slave,mut s.b,s.fixed.rom,to+400)
+ assert getLong(mut s.b,0x6005000)==77
+}
+test "the disc unit tells its place while the disc waits" {
+ provide {std.sys.MemFs} {
+ let s=saturnBench()
+ s.b.disc=duskDisc()
+ startSatCd(mut s.b)
+ cdPut(mut s.b,0x5890008,65535,0)
+ assert (cdWord(mut s.b,0x5890008)&0x400)==0
+ runDrive(mut s.b,2000000)
+ assert (cdWord(mut s.b,0x5890008)&0x420)==0x400
+ }
+}

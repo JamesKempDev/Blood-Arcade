@@ -12,6 +12,9 @@ pub struct Sh2 {
  asked:u64=0, mask:u64=0, inner:u64=0, level:u64=0, vector:u64=0,
  // Registers on the chip by address, and the cache used as plain memory.
  chip:Vec<u8> = [], cache:Vec<u16> = [],
+ // A short loop the second processor waits in, as its cache holds it. Some games load a new
+ // program over such a loop, and the console does not notice.
+ loopAt:u64=0, loopTo:u64=0, loopOps:Vec<u16> = [],
  outer:u64=0, outerVector:u64=0,
  free:u64=0, freeAt:u64=0, guard:u64=0, guardAt:u64=0, ready:u64=0, due:u64=0
 }
@@ -20,8 +23,12 @@ const NEVER:u64=0xffffffffffffff
 pub fn startSh2(mut c:Sh2,slave:bool) {
  let ticks=c.ticks
  c=Sh2{r:Vec.filled<u64>(16,0),chip:Vec.filled<u8>(512,0),cache:Vec.filled<u16>(2048,0),slave:slave,ticks:ticks,freeAt:ticks,due:NEVER}
- c.chip[0x1e4]=0
- c.chip[0x11]=0
+ // What the maker's manual gives after a reset. A game may tell the processors apart by the sign of 1e2.
+ c.chip[0x1e2]=3
+ c.chip[0x1e3]=0xf0
+ c.chip[0x1e7]=0xfc
+ c.chip[0x1ea]=0xaa
+ c.chip[0x1eb]=0xff
  c.chip[0x14]=255
  c.chip[0x15]=255
  c.chip[4]=0x84
@@ -316,6 +323,7 @@ priv fn shChipWrite<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,at:u64,z:u64,v:u64) {
  }
  if at==0x80 || at==0x81 {return}
  c.chip[at]=v.to_u8()
+ if at==0x92 {c.loopTo=0}
  if at==0x60 || at==0xe2 || at==0xe3 {shLevel(mut c)}
  else if at==0x71 || at==0x72 {shMove(mut c,mut m,rom)}
 }
@@ -393,6 +401,10 @@ priv fn shFetch<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>)->u64 {
  let a=c.pc
  c.pc=(a+2)&ALL
  c.ticks+=1
+ if c.loopTo!=0 {
+  if a>=c.loopAt && a<c.loopTo {return c.loopOps[(a-c.loopAt)/2].to_u64()}
+  c.loopTo=0
+ }
  if a>=0x40000000 {return shRead(mut c,mut m,rom,a&0xfffffffe,1)}
  ShBus.busFetch(mut m,mut c,rom,a)
 }
@@ -408,6 +420,16 @@ priv fn shEnter<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,vector:u64,back:u64) {
  let at=sum32(c.vbr,vector*4)
  c.pc=shRead(mut c,mut m,rom,at,2)
  c.ticks+=8
+}
+// Notes a short loop as it goes round. to is its start and over the end of its branch.
+priv fn shLoop<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,to:u64,over:u64) {
+ if !c.slave || to>=over || over-to>64 || over>=0x20000000 || (c.chip[0x92]&1)==0 || c.loopTo!=0 {return}
+ let now=c.ticks
+ c.loopOps.clear()
+ for i in 0..(over-to)/2 {c.loopOps.push(ShBus.busFetch(mut m,mut c,rom,to+i*2).to_u16())}
+ c.ticks=now
+ c.loopAt=to
+ c.loopTo=over
 }
 // Branches run the instruction behind them before they land.
 priv fn shJump<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,to:u64) {
@@ -491,9 +513,14 @@ priv fn shRun<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,op:u64) {
   else if n==5 {let at=sum32(c.r[k],d*2);c.r[0]=widen16(shRead(mut c,mut m,rom,at,1))}
   else if n==8 {setT(mut c,c.r[0]==widen8(op&255))}
   else if n==9 || n==11 {
-   if ((c.sr&1)!=0)==(n==9) {c.pc=(c.pc+2+widen8(op&255)*2)&ALL;c.ticks+=2}
+   if ((c.sr&1)!=0)==(n==9) {
+    let over=c.pc
+    c.pc=(c.pc+2+widen8(op&255)*2)&ALL
+    c.ticks+=2
+    if c.pc<over {let to=c.pc;shLoop(mut c,mut m,rom,to,over)}
+   }
   } else if n==13 || n==15 {
-   if ((c.sr&1)!=0)==(n==13) {let to=c.pc+2+widen8(op&255)*2;shJump(mut c,mut m,rom,to)}
+   if ((c.sr&1)!=0)==(n==13) {let over=c.pc+2;let to=c.pc+2+widen8(op&255)*2;shJump(mut c,mut m,rom,to);if (to&ALL)<over {shLoop(mut c,mut m,rom,to&ALL,over)}}
   } else {shIllegal(mut c,mut m,rom)}
  }
  else if line==13 {let at=((c.pc+2)&0xfffffffc)+(op&255)*4;c.r[n]=shRead(mut c,mut m,rom,at&ALL,2)}
@@ -503,8 +530,10 @@ priv fn shRun<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,op:u64) {
   let by=op&0xfff
   if by>=0x800 {by+=0xfffff000}
   let to=c.pc+2+by*2
+  let over=c.pc+2
   if line==11 {c.pr=(c.pc+2)&ALL}
   shJump(mut c,mut m,rom,to)
+  if line==10 && (to&ALL)<over {shLoop(mut c,mut m,rom,to&ALL,over)}
  }
  else if line==4 {shSystem(mut c,mut m,rom,op,n,k)}
  else if line==0 {shIndexed(mut c,mut m,rom,op,n,k)}
@@ -697,6 +726,6 @@ priv fn shControl(mut c:Sh2,kind:bool,k:u64,v:u64) {
 pub fn validSh2(c:Sh2,now:u64)->bool {
  if !within(c.r,16,ALL) || c.pc>ALL || c.pr>ALL || c.gbr>ALL || c.vbr>ALL || c.high>ALL || c.low>ALL || c.sr>0x3ff || c.ticks>now+200000000 || c.ticks+400000000<now ||
  c.asked>31 || c.mask>15 || c.inner>15 || c.level>15 || c.vector>255 || c.chip.len()!=512 || c.cache.len()!=2048 || c.free>65535 || c.guard>255 ||
- c.freeAt>c.ticks || c.guardAt>c.ticks || c.ready>c.ticks+100 {return false}
+ c.freeAt>c.ticks || c.guardAt>c.ticks || c.loopTo>ALL || c.loopAt>c.loopTo || (c.loopTo-c.loopAt)/2>c.loopOps.len() || c.ready>c.ticks+100 {return false}
  true
 }
