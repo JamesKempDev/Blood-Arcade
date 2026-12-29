@@ -4,7 +4,7 @@ namespace orbit
 // half reuses the Z80 and square wave chip of the Master System.
 @derive(std.Json)
 pub struct Mega {
- cpu:Cpu68=Cpu68{}, vdp:Mdp=Mdp{}, side:Sega=Sega{}, fixed:MegaParts=MegaParts{},
+ cpu:Cpu68=Cpu68{}, vdp:Mdp=Mdp{}, side:Sega=Sega{}, svp:Svp=Svp{}, mars:Mars=Mars{}, master:Sh2=Sh2{}, slave:Sh2=Sh2{}, cd:Cd=Cd{}, sub:bool=false, disc:Disc=Disc{}, fixed:MegaParts=MegaParts{},
  ram:Vec<u8> = [], sram:Vec<u8> = [], from:u64=0, sramOn:bool=false, banks:Vec<u64> = [], size:u64=0,
  // Time in processor cycles. Everything else is timed from it.
  ticks:u64=0, flat:bool=false, held:bool=false, reset:bool=true,
@@ -48,8 +48,6 @@ pub fn isMega(rom:Vec<u8>,name:str)->bool {
  megaMark(rom)
 }
 pub fn megaFits(rom:Vec<u8>)->bool {
- // The 32X add-on is another machine.
- if rom.len()>0x108 && rom[0x105]==51 && rom[0x106]==50 && rom[0x107]==88 {return false}
  rom.len()>=512 && rom.len()<=16777728 && (megaMark(rom) || rom.len()%16384!=512)
 }
 priv fn long(rom:Vec<u8>,a:u64)->u64 {(rom[a].to_u64()<<24)|(rom[a+1].to_u64()<<16)|(rom[a+2].to_u64()<<8)|rom[a+3].to_u64()}
@@ -70,6 +68,8 @@ pub fn megaRegions(raw:Vec<u8>)->u64 {
 }
 pub fn megaBoardName(rom:Vec<u8>)->str {
  if rom.len()>0x400000+512 {return "Banked board"}
+ if isSvp(rom) {return "Virtua processor"}
+ if isMars(rom) {return "32X"}
  let head=plainMega(if copied(rom) {rom.slice(0,16896)} else {rom.slice(0,512)})
  if head[0x1b0]==82 && head[0x1b1]==65 {"Cartridge RAM"} else {"Plain board"}
 }
@@ -82,7 +82,7 @@ pub fn loadMega(mut g:Mega,raw:Vec<u8>)->bool {
  rom.resize_u8(full,255)
  g=Mega{ram:Vec.filled<u8>(65536,0),banks:[0,1,2,3,4,5,6,7],size:if full>0x400000 {0x400000} else {full},lines:[Port68{},Port68{},Port68{}]}
  // The header may ask for cartridge RAM.
- if rom[0x1b0]==82 && rom[0x1b1]==65 {
+ if rom[0x1b0]==82 && rom[0x1b1]==65 && !isSvp(rom) {
   let from=long(rom,0x1b4)&0xfffffe
   let to=long(rom,0x1b8)&0xffffff
   if from>=0x200000 && to>from && to-from<65536 && to<0x400000 {
@@ -93,10 +93,46 @@ pub fn loadMega(mut g:Mega,raw:Vec<u8>)->bool {
   }
  }
  for i in 0..1536 {g.fixed.rgb.push(mdpColor(i))}
+ if isSvp(rom) {
+  startSvp(mut g.svp,rom)
+  g.size=full
+ }
+ if isMars(rom) {
+  startMars(mut g.mars,false)
+  startSh2(mut g.master,false)
+  startSh2(mut g.slave,true)
+ }
  g.side.board=8
  g.side.clock=3579545
  g.side.ram=Vec.filled<u8>(8192,0)
  g.side.fixed.rom=move rom
+ g.side.fixed.fm=fmTables()
+ startZ80(mut g.side.cpu)
+ startPsg(mut g.side.psg)
+ startFm(mut g.side.fm)
+ startMdp(mut g.vdp)
+ g.vdp.under=g.mars.there
+ startStrips(mut g.fixed.strips)
+ reset68(mut g)
+ paintMega(mut g)
+ true
+}
+// Starts a console with a Mega-CD. The disc is put in afterwards. An original
+// start-up program can take the place of ours.
+pub fn loadCd(mut g:Mega,original:Vec<u8>)->bool {
+ let own=original.len()==0
+ if !own && original.len()!=131072 {return false}
+ g=Mega{ram:Vec.filled<u8>(65536,0),banks:[0,1,2,3,4,5,6,7],lines:[Port68{},Port68{},Port68{}]}
+ for i in 0..1536 {g.fixed.rgb.push(mdpColor(i))}
+ startCd(mut g.cd)
+ g.cd.own=own
+ g.battery=true
+ g.size=131072
+ g.side.board=8
+ g.side.clock=3579545
+ g.side.ram=Vec.filled<u8>(8192,0)
+ g.side.fixed.rom=if own {ownBios()} else {original.clone()}
+ if !own {g.cd.saved=formattedSaves()}
  g.side.fixed.fm=fmTables()
  startZ80(mut g.side.cpu)
  startPsg(mut g.side.psg)
@@ -113,8 +149,18 @@ priv fn megaRomByte(g:Mega,a:u64)->u64 {
 }
 pub fn megaRead(mut g:Mega,a:u64)->u64 {
  if g.flat {return (g.ram[a].to_u64()<<8)|g.ram[a+1].to_u64()}
+ if g.sub {return subRead(mut g,a)}
  if a>=0xe00000 {let i=a&65535;return (g.ram[i].to_u64()<<8)|g.ram[i+1].to_u64()}
+ if g.cd.there {
+  if a<0x400000 {return cdBus(g,a)}
+  if a>=0xa12000 && a<0xa12040 {return cdMain(mut g,a&0x3e)}
+ }
+ if g.mars.on {
+  if a>=0x840000 && a<0xa00000 {return marsBus(g,a)}
+  if a<256 && !g.mars.away {return marsVector(g,a)}
+ }
  if a<0x400000 {
+  if g.svp.on && a>=0x200000 {return svpRead(g.svp,a)}
   if g.sramOn && a>=g.from && a<g.from+g.sram.len() {let i=a-g.from;return (g.sram[i].to_u64()<<8)|g.sram[i+1].to_u64()}
   let at=((g.banks[a>>19]<<19)|(a&0x7ffff))&(g.side.fixed.rom.len()-1)
   return (g.side.fixed.rom[at].to_u64()<<8)|g.side.fixed.rom[at+1].to_u64()
@@ -128,10 +174,17 @@ pub fn megaRead(mut g:Mega,a:u64)->u64 {
  }
  if a>=0xa00000 && a<0xa10000 {let v=megaRead8(mut g,a);return (v<<8)|v}
  if a>=0xa10000 && a<0xa10020 {let v=megaPort(mut g,(a>>1)&15);return (v<<8)|v}
+ if g.mars.there {
+  if a>=0xa15100 && a<0xa15400 {return marsRead68(mut g,a-0xa15100)}
+  if a==0xa130ec {return 0x4d41}
+  if a==0xa130ee {return 0x5253}
+ }
+ if g.svp.on && a>=0xa15000 && a<0xa15010 {return svpAsk(mut g.svp,a&15)}
  if a==0xa11100 {return if g.held && !g.reset {0} else {0x100}}
  0
 }
 pub fn megaRead8(mut g:Mega,a:u64)->u64 {
+ if g.sub {return subRead8(mut g,a)}
  if a>=0xa00000 && a<0xa10000 && !g.flat {
   if !g.held || g.reset {return 0}
   return segaRead(g.side,a&0x7fff)
@@ -141,8 +194,18 @@ pub fn megaRead8(mut g:Mega,a:u64)->u64 {
 }
 pub fn megaWrite8(mut g:Mega,a:u64,v:u64) {
  if g.flat {g.ram[a]=v.to_u8();return}
+ if g.sub {subWrite8(mut g,a,v);return}
  if a>=0xe00000 {g.ram[a&65535]=v.to_u8();return}
+ if g.cd.there {
+  if a<0x400000 {cdBusWrite8(mut g,a,v);return}
+  if a>=0xa12000 && a<0xa12040 {cdMainWrite(mut g,a&0x3f,v);return}
+ }
+ if g.mars.there {
+  if g.mars.on && a>=0x840000 && a<0x880000 {marsDraw(mut g.mars,a&0x3ffff,0,v);return}
+  if a>=0xa15100 && a<0xa15400 {marsWrite68(mut g,a-0xa15100,0,v);return}
+ }
  if a<0x400000 {
+  if g.svp.on {svpWrite8(mut g.svp,a,v);return}
   if g.sramOn && a>=g.from && a<g.from+g.sram.len() {
    if g.sram[a-g.from]!=v.to_u8() {g.sram[a-g.from]=v.to_u8();g.changed=true}
   }
@@ -169,25 +232,37 @@ pub fn megaWrite8(mut g:Mega,a:u64,v:u64) {
  else if a>0xa130f1 && a<=0xa130ff && (a&1)==1 {
   if g.side.fixed.rom.len()>0x400000 {
    g.banks[(a>>1)&7]=v&31
+   if g.mars.there {g.mars.banks[(a>>1)&7]=v&31}
    // Later windows can now differ from the image, so stop reading past them.
-   g.size=0x80000
+   g.size=if g.mars.on {0} else {0x80000}
   }
  }
 }
 pub fn megaWrite(mut g:Mega,a:u64,v:u64) {
  if g.flat {g.ram[a]=(v>>8).to_u8();g.ram[a+1]=(v&255).to_u8();return}
+ if g.sub {subWrite(mut g,a,v);return}
  if a>=0xe00000 {let i=a&65535;g.ram[i]=(v>>8).to_u8();g.ram[i+1]=(v&255).to_u8();return}
  if a>=0xc00000 {
   let r=a&31
   if r<4 {mdpWrite(mut g,v)} else if r<8 {mdpControl(mut g,v)} else if r>=16 && r<24 {psgWrite(mut g.side.psg,v&255)}
   return
  }
+ if g.cd.there && (a<0x400000 || (a>=0xa12000 && a<0xa12040)) {megaWrite8(mut g,a,v>>8);megaWrite8(mut g,a+1,v&255);return}
+ if g.mars.there {
+  if g.mars.on && a>=0x840000 && a<0x880000 {marsDraw(mut g.mars,a&0x3ffff,1,v);return}
+  if g.mars.on && a>=0x70 && a<0x74 && !g.mars.away {marsHook(mut g,a,v);return}
+  if a>=0xa15100 && a<0xa15400 {marsWrite68(mut g,a-0xa15100,1,v);return}
+ }
+ if g.svp.on {
+  if a>=0xa15000 && a<0xa15010 {svpTell(mut g.svp,a&15,v);return}
+  if a<0x400000 {svpWrite(mut g.svp,a,v);return}
+ }
  if a<0x400000 {megaWrite8(mut g,a,v>>8);megaWrite8(mut g,a+1,v&255);return}
  // Sound memory takes the upper half of a word. Other registers take either.
  if a>=0xa00000 && a<0xa10000 || a==0xa11100 || a==0xa11200 {megaWrite8(mut g,a,v>>8)} else {megaWrite8(mut g,a+1,v&255)}
 }
-pub fn megaLevel(g:Mega)->u64 {if g.flat {0} else {mdpLevel(g.vdp)}}
-pub fn megaTaken(mut g:Mega,level:u64) {mdpTaken(mut g.vdp,level)}
+pub fn megaLevel(g:Mega)->u64 {if g.flat {0} else if g.sub {cdLevel(g)} else {mdpLevel(g.vdp)}}
+pub fn megaTaken(mut g:Mega,level:u64) {if g.sub {cdTaken(mut g,level)} else {mdpTaken(mut g.vdp,level)}}
 
 // Bits from the shell: Right, Left, Up, Down, C, B, Mode, Start, A, X, Y, Z.
 priv fn megaPad(pad:u64,p:Port68)->u64 {
@@ -209,7 +284,7 @@ priv fn megaPad(pad:u64,p:Port68)->u64 {
 // The count starts over when a game stops asking for a while.
 priv fn rested(mut p:Port68,now:u64) {if now>p.last+11500 {p.turn=if p.high {0} else {1}}}
 priv fn megaPort(mut g:Mega,r:u64)->u64 {
- if r==0 {return 32|flag(g.abroad,128)|flag(g.vdp.lines==313,64)}
+ if r==0 {return flag(!g.cd.there,32)|flag(g.abroad,128)|flag(g.vdp.lines==313,64)}
  if r<=3 {
   let i=r-1
   rested(mut g.lines[i],g.ticks)
@@ -270,8 +345,13 @@ priv fn megaSound(mut s:Sega,n:u64) {
   s.fm.right=0
   s.fm.taken=0
  }
- s.fixed.pcm[now-2]=mixed(s.fixed.pcm[now-2],s.fm.lastL)
- s.fixed.pcm[now-1]=mixed(s.fixed.pcm[now-1],s.fm.lastR)
+ // Sound from an add-on, held between its own samples.
+ if s.extraL!=0 || s.extraR!=0 || s.restL!=0 || s.restR!=0 {
+  s.restL+=(s.extraL*512-s.restL)/512
+  s.restR+=(s.extraR*512-s.restR)/512
+ }
+ s.fixed.pcm[now-2]=mixed(s.fixed.pcm[now-2],s.fm.lastL+s.extraL-s.restL/512)
+ s.fixed.pcm[now-1]=mixed(s.fixed.pcm[now-1],s.fm.lastR+s.extraR-s.restR/512)
 }
 priv fn mixed(a:i16,b:i64)->i16 {
  let v=(a.to_i64()+b)/2
@@ -280,6 +360,9 @@ priv fn mixed(a:i16,b:i64)->i16 {
 }
 // Brings the sound half up to the present.
 priv fn megaCatch(mut g:Mega) {
+ if g.svp.on {runSvp(mut g.svp,g.side.fixed.rom,g.ticks*3)}
+ if g.mars.there {marsCatch(mut g)}
+ if g.cd.there {cdCatch(mut g)}
  let goal=g.ticks*7/15
  if g.side.ticks>=goal {return}
  if g.held || g.reset {let n=goal-g.side.ticks;spend(mut g.side,n);return}
@@ -301,4 +384,7 @@ pub fn paintMega(mut g:Mega) {
  let n=g.vdp.wide*g.vdp.tall
  if g.fixed.pixels.len()!=n {g.fixed.pixels=Vec.filled<u32>(n,0)}
  for i in 0..n {g.fixed.pixels[i]=g.fixed.rgb[g.vdp.screen[i].to_u64()]}
+ if g.mars.there {
+  for i in 0..n {let c=g.mars.screen[i].to_u64();if c>=0x8000 {g.fixed.pixels[i]=marsColor(c)}}
+ }
 }

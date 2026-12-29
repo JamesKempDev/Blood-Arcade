@@ -1,0 +1,64 @@
+namespace orbit
+
+// The Mega-CD sprite scaler. It walks lines at any angle across a map of
+// square stamps and writes what it finds as ordinary picture cells.
+pub fn drawStamps(mut g:Mega) {
+ let size=g.cd.regs[0x59].to_u64()
+ let big=(size&2)!=0
+ let vast=(size&4)!=0
+ let repeat=(size&1)!=0
+ let across:u64=if vast {4096} else {256}
+ let shift:u64=if big {5} else {4}
+ let columns=across>>shift
+ let base=(reg16(g.cd,0x5a)<<2)&(0x3ffff^(columns*columns*2-1))
+ let tall=((reg16(g.cd,0x5c)&31)+1)*8
+ let out=(reg16(g.cd,0x5e)<<2)&0x3ffe0
+ let start=reg16(g.cd,0x60)
+ let wide=reg16(g.cd,0x62)&511
+ let lines=reg16(g.cd,0x64)&255
+ let path=(reg16(g.cd,0x66)<<2)&0x3fff8
+ let left=start&7
+ let top=(start>>3)&7
+ let last=(1<<shift)-1
+ for y in 0..lines {
+  let p=(path+y*8)&0x3fff8
+  let x=pairAt(g.cd.word,p)<<8
+  let v=pairAt(g.cd.word,p+2)<<8
+  let dx=widen16(pairAt(g.cd.word,p+4))
+  let dy=widen16(pairAt(g.cd.word,p+6))
+  let row=top+y
+  // How far to go from the end of one column of cells to the next.
+  for i in 0..wide {
+   let sx=(x>>11)&0x1fff
+   let sy=(v>>11)&0x1fff
+   if repeat {sx&=across-1;sy&=across-1}
+   let dot:u8=0
+   if sx<across && sy<across {
+    let entry=pairAt(g.cd.word,(base+((sy>>shift)*columns+(sx>>shift))*2)&0x3fffe)
+    let stamp=(entry&if big {0x7fc} else {0x7ff})<<7
+    if stamp!=0 {
+     let px=sx&last
+     let py=sy&last
+     if (entry&0x8000)!=0 {px=last-px}
+     if (entry&0x4000)!=0 {px=last-px;py=last-py}
+     if (entry&0x2000)!=0 {let t=px;px=last-py;py=t}
+     let at=stamp+(((px>>3)<<(shift-3))+(py>>3))*32+(py&7)*4+((px&7)>>1)
+     let b=g.cd.word[at&0x3ffff]
+     dot=if (px&1)==0 {b>>4} else {b&15}
+    }
+   }
+   let ox=left+i
+   let to=(out+(ox>>3)*tall*4+row*4+((ox&7)>>1))&0x3ffff
+   let old=g.cd.word[to]
+   let how=(g.cd.regs[3]>>3)&3
+   let was=if (ox&1)==0 {old>>4} else {old&15}
+   let now=if (how==1 && was!=0) || (how==2 && dot==0) {was} else {dot}
+   g.cd.word[to]=if (ox&1)==0 {(now<<4)|(old&15)} else {(old&0xf0)|now}
+   x=(x+dx)&0xffffff
+   v=(v+dy)&0xffffff
+  }
+ }
+ g.cd.drawing=true
+ g.cd.drawEnd=g.ticks+lines*wide*5+20
+}
+priv fn pairAt(d:Vec<u8>,a:u64)->u64 {(d[a&0x3ffff].to_u64()<<8)|d[(a+1)&0x3ffff].to_u64()}

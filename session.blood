@@ -19,9 +19,14 @@ pub fn television(s:Session)->bool {s.kind==.Nes || s.kind==.Mega || (s.kind==.S
 
 // Input adapter. Name each button and the bits it sets. The first row is
 // the top of the remapping screen. Turbo rows repeat an ordinary button.
-pub const SYSTEMS:u64=6
-pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES","Master System","Game Gear","Mega Drive",secondPlayer()]}
+pub const SYSTEMS:u64=8
+// Discs are too large to fetch on demand, so the last system has no Drive
+// folder.
+pub const DRIVES:u64=7
+pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD",secondPlayer()]}
 pub fn secondPlayer()->str {"Player 2"}
+// The add-ons share the console they plug into.
+pub fn megaFamily(system:str)->bool {system=="Mega Drive" || system=="32X" || system=="Mega-CD"}
 pub fn controlsFor(system:str)->Vec<Control> {
  if system==secondPlayer() {
   return [
@@ -48,7 +53,7 @@ pub fn controlsFor(system:str)->Vec<Control> {
   Control{name:"Right",mask:1,key:39,pad:8}
  ]
  // The bottom row of the pad is A, B and C, with X, Y and Z above it.
- if system=="Mega Drive" {
+ if megaFamily(system) {
   list.push(Control{name:"A",mask:256,key:65,pad:PAD_X})
   list.push(Control{name:"B",mask:32,key:83,pad:PAD_A})
   list.push(Control{name:"C",mask:16,key:68,pad:PAD_B})
@@ -85,14 +90,14 @@ pub fn controlsFor(system:str)->Vec<Control> {
 // Everything the shell needs from a machine, so main.blood never looks inside
 // one. A second core gives its own answers here.
 pub fn screenOf(system:str)->Viewport {
- if system=="NES" {Viewport{x:0,y:0,w:256,h:240}} else if system=="Mega Drive" {Viewport{x:0,y:0,w:320,h:224}} else if system=="Master System" {Viewport{x:0,y:0,w:256,h:192}} else {Viewport{x:0,y:0,w:160,h:144}}
+ if system=="NES" {Viewport{x:0,y:0,w:256,h:240}} else if megaFamily(system) {Viewport{x:0,y:0,w:320,h:224}} else if system=="Master System" {Viewport{x:0,y:0,w:256,h:192}} else {Viewport{x:0,y:0,w:160,h:144}}
 }
 // Some games change their picture size, so a stored frame says what shape it
 // has by how many pixels it holds.
 pub fn shotArea(system:str,count:u64)->Viewport {
  let area=screenOf(system)
  if system=="Master System" && (count==57344 || count==61440) {area.h=(count/256).to_i32()}
- if system=="Mega Drive" {
+ if megaFamily(system) {
   if count==57344 || count==61440 {area.w=256}
   if count==76800 || count==61440 {area.h=240}
  }
@@ -101,12 +106,13 @@ pub fn shotArea(system:str,count:u64)->Viewport {
 // The name settles it for Sega games, which often carry no header.
 pub fn systemOf(rom:Vec<u8>,name:str)->str {
  if isNes(rom) {return "NES"}
+ if isMars(rom) {return "32X"}
  if isMega(rom,name) {return "Mega Drive"}
  let sega=segaSystem(rom,name)
  if !sega.is_empty() {return sega}
  if rom.len()>323 && rom[323]>=128 {"Game Boy Color"} else {"Game Boy"}
 }
-priv fn coreOf(system:str)->Core {if system=="NES" {.Nes} else if system=="Master System" || system=="Game Gear" {.Sega} else if system=="Mega Drive" {.Mega} else {.Handheld}}
+priv fn coreOf(system:str)->Core {if system=="NES" {.Nes} else if system=="Master System" || system=="Game Gear" {.Sega} else if megaFamily(system) {.Mega} else {.Handheld}}
 pub fn supported(rom:Vec<u8>,name:str)->bool {
  let kind=coreOf(systemOf(rom,name))
  if kind==.Sega {return segaFits(rom)}
@@ -167,15 +173,28 @@ priv fn boot(mut session:Session,rom:Vec<u8>)->bool {
  let system=systemOf(rom,"")
  bootAs(mut session,rom,system)
 }
+// Starts the Mega-CD, with a disc or without one. bios is empty for our own
+// start-up program.
+pub fn bootDisc(mut session:Session,bios:Vec<u8>,move disc:Disc)->bool {
+ if !loadCd(mut session.mega,bios) {return false}
+ changeDisc(mut session.mega,move disc,true)
+ ready(mut session,.Mega,"Mega-CD")
+ true
+}
 pub fn bootAs(mut session:Session,rom:Vec<u8>,system:str)->bool {
  // Trust the cartridge over a stored name where the cartridge can tell.
  let kind=if isNes(rom) {Core.Nes} else {coreOf(system)}
  let ok=match kind {.Handheld => loadGame(mut session.core,rom), .Nes => loadNes(mut session.nes,rom), .Sega => loadSega(mut session.sega,rom,system=="Game Gear"), .Mega => loadMega(mut session.mega,rom)}
  if !ok {return false}
+ ready(mut session,kind,if kind==.Nes {"NES"} else if kind==.Mega {if session.mega.mars.there {"32X"} else {"Mega Drive"}} else if kind==.Sega {system.clone()} else if colorMode(session.core) {"Game Boy Color"} else {"Game Boy"})
+ true
+}
+priv fn ready(mut session:Session,kind:Core,system:str) {
  session.kind=kind
- session.history=Timeline<Point>{}
+ // The add-ons have about five times the memory, so rewind keeps fewer steps.
+ session.history=if kind==.Mega && (session.mega.cd.there || session.mega.mars.there) {Timeline<Point>{stride:12,capacity:100}} else {Timeline<Point>{}}
  session.frames=0
- session.system=if kind==.Nes {"NES"} else if kind==.Sega || kind==.Mega {system.clone()} else if colorMode(session.core) {"Game Boy Color"} else {"Game Boy"}
+ session.system=system.clone()
  let area=screenOf(session.system)
  session.width=area.w
  session.height=area.h
@@ -184,7 +203,6 @@ pub fn bootAs(mut session:Session,rom:Vec<u8>,system:str)->bool {
  session.rate=if kind==.Nes {3579546} else if kind==.Sega {3579545} else if kind==.Mega {53693175} else {4194304}
  session.period=if kind==.Nes {59561} else if kind==.Sega {59736} else if kind==.Mega {896040} else {70224}
  session.fault=false
- true
 }
 // Both televised Sega machines can change their picture during a game.
 priv fn fitPicture(mut s:Session) {
@@ -224,6 +242,10 @@ pub fn aimGun(mut s:Session,x:u64,y:u64,fire:bool) {
  if fire {s.nes.trigger=6}
 }
 pub fn firing(s:Session)->bool {s.nes.trigger>0}
+// Call before every frame so the drive finds its sectors ready.
+pub fn feedSession(mut s:Session) needs {std.sys.Fs} {
+ if s.kind==.Mega && s.mega.cd.there {fillDisc(mut s.mega.disc,s.mega.cd.place)}
+}
 pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {
  for i in 0..count {
   if session.fault {break}

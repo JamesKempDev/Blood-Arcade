@@ -7,7 +7,7 @@ pub struct Mdp {
  ram:Vec<u8> = [],colors:Vec<u16> = [],slide:Vec<u16> = [],regs:Vec<u64> = [],list:Vec<u8> = [],screen:Vec<u16> = [],
  a:u64=0,code:u64=0,second:bool=false,fill:bool=false,busy:u64=0,fetched:u64=0,
  line:u64=0,lines:u64=262,start:u64=0,span:u64=488,part:u64=0,phase:u64=0,count:u64=0,lineIrq:bool=false,frame:bool=false,
- over:bool=false,hit:bool=false,odd:bool=false,latched:u64=0,wide:u64=320,tall:u64=224,mask:bool=false
+ over:bool=false,hit:bool=false,odd:bool=false,latched:u64=0,wide:u64=320,tall:u64=224,mask:bool=false,under:bool=false
 }
 // Work space for the line being drawn, left out of snapshots.
 @derive(std.Json)
@@ -121,6 +121,8 @@ priv fn fetchMdp(mut g:Mega) {
  if n==0 {n=65536}
  let from=((g.vdp.regs[23]&127)<<17)|(g.vdp.regs[22]<<9)|(g.vdp.regs[21]<<1)
  let units=if (g.vdp.code&15)==1 {n*2} else {n}
+ // The Virtua processor and shared Mega-CD memory hand data over one word late, and games allow for it.
+ if (g.svp.on && from<0x400000) || (g.cd.there && from>=0x200000 && from<0x240000) {from=(from&0xfe0000)|((from+0x1fffe)&0x1ffff)}
  for _ in 0..n {
   let x=megaRead(mut g,from)
   placeMdp(mut g.vdp,x)
@@ -205,6 +207,7 @@ pub fn mdpRun(mut g:Mega) {
     g.done=true
    } else if g.vdp.line==g.vdp.tall+1 {g.side.ring=false}
    if g.vdp.line<g.vdp.tall {drawMdp(mut g.vdp,mut g.fixed.strips)}
+   if g.mars.there {marsLine(mut g)}
   }
   if t<g.vdp.span {return}
   // A line is 3420 clock ticks, which is four sevenths of a cycle over 488.
@@ -345,7 +348,7 @@ priv fn drawMdp(mut v:Mdp,mut s:Strips) {
  let row=v.line*v.wide
  let ground=(v.regs[7]&63)
  if (v.regs[1]&64)==0 {
-  let c=v.colors[ground]
+  let c=v.colors[ground]|if v.under {2048} else {0}
   for x in 0..v.wide {v.screen[row+x]=c}
   return
  }
@@ -367,7 +370,7 @@ priv fn drawMdp(mut v:Mdp,mut s:Strips) {
   let seenB=(b&15)!=0
   if !deep {
    let c=if seenF && (f&64)!=0 {f} else if seenA && (a&64)!=0 {a} else if seenB && (b&64)!=0 {b} else if seenF {f} else if seenA {a} else if seenB {b} else {ground.to_u8()}
-   v.screen[row+x]=v.colors[(c&63).to_u64()]
+   v.screen[row+x]=v.colors[(c&63).to_u64()]|if v.under && !seenF && !seenA && !seenB {2048} else {0}
    continue
   }
   // Shadow darkens cells without priority. Two sprite colours are not drawn
@@ -384,9 +387,9 @@ priv fn drawMdp(mut v:Mdp,mut s:Strips) {
     if (f&64)!=0 || (f&15)==14 {shade=1}
    }
   }
-  v.screen[row+x]=v.colors[(c&63).to_u64()]|(if shade==0 {512} else if shade==2 {1024} else {0})
+  v.screen[row+x]=v.colors[(c&63).to_u64()]|(if shade==0 {512} else if shade==2 {1024} else {0})|if v.under && !seenF && !seenA && !seenB {2048} else {0}
  }
- if bare>0 {let c=v.colors[ground];for x in 0..8 {v.screen[row+x]=c}}
+ if bare>0 {let c=v.colors[ground]|if v.under {2048} else {0};for x in 0..8 {v.screen[row+x]=c}}
 }
 // Screen numbers hold nine bits of colour and two of shade.
 pub fn mdpColor(n:u64)->u32 {

@@ -1,0 +1,367 @@
+namespace orbit
+
+// 32X: the two SH-2 processors share fast memory, two picture buffers and a
+// pair of sound channels, and trade words with the 68000.
+@derive(std.Json)
+pub struct Mars {
+ // there means the add-on is fitted, on that the game has switched it in.
+ there:bool=false, on:bool=false, run:bool=false, owner:bool=false, away:bool=false,
+ sdram:Vec<u16> = [], frame:Vec<u16> = [], colors:Vec<u16> = [], screen:Vec<u16> = [], talk:Vec<u16> = [],
+ // Where drawing goes: 65536 while the first buffer is on show.
+ back:u64=0, swap:u64=0,
+ bank:u64=0, banks:Vec<u64> = [], hook:u64=0,
+ // The queue from the 68000, and what the 68000 wrote about it.
+ queue:Vec<u16> = [], route:Vec<u16> = [], feeding:bool=false,
+ mode:u64=0, shift:bool=false, fillLength:u64=0, fillAt:u64=0, fillWith:u64=0,
+ vblank:bool=false, hblank:bool=false, lineEvery:u64=0, lineLeft:u64=0, during:bool=false,
+ command:u64=0, tv:u64=0, pal:bool=false,
+ // Sound: widths wait in short queues until their turn.
+ soundMode:u64=0, cycle:u64=0, left:Vec<u16> = [], right:Vec<u16> = [], nowL:u64=0, nowR:u64=0, nextAt:u64=0, soundLeft:u64=0, heard:bool=false
+}
+pub fn isMars(rom:Vec<u8>)->bool {
+ rom.len()>0x400 && rom[0x3c0]==77 && rom[0x3c1]==65 && rom[0x3c2]==82 && rom[0x3c3]==83
+}
+pub fn startMars(mut m:Mars,pal:bool) {
+ m=Mars{there:true,sdram:Vec.filled<u16>(131072,0),frame:Vec.filled<u16>(131072,0),colors:Vec.filled<u16>(256,0),screen:Vec.filled<u16>(76800,0),
+  talk:Vec.filled<u16>(8,0),route:Vec.filled<u16>(8,0),back:65536,swap:65536,banks:[0,1,2,3,4,5,6,7],hook:0x8802a2,pal:pal,vblank:true}
+}
+pub fn marsRom(m:Mars,rom:Vec<u8>,a:u64)->u64 {
+ let at=a&0x3ffffe
+ if rom.len()>0x400000 {at=(m.banks[at>>19]<<19)|(at&0x7fffe)}
+ at&=rom.len()-1
+ (rom[at].to_u64()<<8)|rom[at+1].to_u64()
+}
+// A write to a picture buffer. Zero bytes are skipped, and the second view of
+// the buffer skips them in whole words too.
+pub fn marsDraw(mut m:Mars,a:u64,z:u64,v:u64) {
+ let i=((a>>1)&0xffff)|m.back
+ if z==0 {
+  if v==0 {return}
+  let old=m.frame[i].to_u64()
+  m.frame[i]=(if (a&1)==0 {(v<<8)|(old&255)} else {(old&0xff00)|v}).to_u16()
+  return
+ }
+ if (a&0x20000)==0 {m.frame[i]=v.to_u16();return}
+ let old=m.frame[i].to_u64()
+ m.frame[i]=((if (v&0xff00)==0 {old&0xff00} else {v&0xff00})|if (v&255)==0 {old&255} else {v&255}).to_u16()
+}
+priv fn marsQueue(m:Mars)->u64 {flag(m.queue.len()>=8,0x8000)|flag(m.queue.is_empty(),0x4000)}
+priv fn marsState(m:Mars,q:Vec<u16>)->u64 {flag(q.len()>=3,0x8000)|flag(q.is_empty(),0x4000)}
+priv fn picture32(m:Mars,at:u64)->u64 {
+ if at==0 {return (m.mode&0xc3)|flag(!m.pal,0x8000)}
+ if at==2 {return flag(m.shift,1)}
+ if at==4 {return m.fillLength}
+ if at==6 {return m.fillAt}
+ if at==8 {return m.fillWith}
+ if at==10 {return flag(m.vblank,0x8000)|flag(m.hblank,0x4000)|0x2000|flag(m.back==0,1)}
+ 0
+}
+priv fn setPicture(mut m:Mars,at:u64,v:u64) {
+ if at==0 {
+  m.mode=v&0xc3
+  if (v&3)==0 {m.back=m.swap}
+ } else if at==2 {m.shift=(v&1)!=0}
+ else if at==4 {m.fillLength=v&255}
+ else if at==6 {m.fillAt=v}
+ else if at==8 {
+  // The filler stays inside 256 words.
+  m.fillWith=v
+  let a=m.fillAt
+  for _ in 0..m.fillLength+1 {
+   m.frame[a|m.back]=v.to_u16()
+   a=(a&0xff00)|((a+1)&255)
+  }
+  m.fillAt=a
+ } else if at==10 {
+  m.swap=if (v&1)==0 {65536} else {0}
+  if m.vblank || (m.mode&3)==0 {m.back=m.swap}
+ }
+}
+priv fn sound32(m:Mars,at:u64)->u64 {
+ if at==0 {return m.soundMode}
+ if at==2 {return m.cycle}
+ if at==4 {return marsState(m,m.left)}
+ if at==6 {return marsState(m,m.right)}
+ marsState(m,m.left)|marsState(m,m.right)
+}
+priv fn first16(mut q:Vec<u16>)->u64 {(q.remove(0) ?? 0).to_u64()}
+priv fn placeSound(mut q:Vec<u16>,v:u64) {
+ if q.len()>=3 {let _=first16(mut q)}
+ q.push((v&0xfff).to_u16())
+}
+priv fn setSound(mut m:Mars,at:u64,v:u64) {
+ if at==0 {m.soundMode=v&0xf8f}
+ else if at==2 {m.cycle=v&0xfff}
+ else if at==4 {placeSound(mut m.left,v)}
+ else if at==6 {placeSound(mut m.right,v)}
+ else if at==8 {placeSound(mut m.left,v);placeSound(mut m.right,v)}
+}
+// Registers as an SH-2 sees them. Address 0 stands for 4000.
+pub fn marsRegister(mut c:Sh2,mut m:Mars,at:u64)->u64 {
+ if at>=0x200 {return m.colors[(at>>1)&255].to_u64()}
+ if at>=0x100 {return if at<0x110 {picture32(m,at&15)} else {0}}
+ if at>=0x20 && at<0x30 {return m.talk[(at>>1)&7].to_u64()}
+ if at>=0x30 && at<0x40 {return sound32(m,at&15)}
+ if at==0 {return flag(m.owner,0x8000)|flag(m.on,0x200)|flag(m.during,128)|c.mask}
+ if at==4 {return m.lineEvery}
+ if at==6 {return marsQueue(m)|flag(m.feeding,4)|flag(m.away,1)}
+ if at>=8 && at<0x12 {return m.route[(at-8)>>1].to_u64()}
+ if at==0x12 {
+  if m.queue.is_empty() {return 0}
+  return first16(mut m.queue)
+ }
+ 0
+}
+pub fn marsSet(mut c:Sh2,mut m:Mars,at:u64,z:u64,v:u64) {
+ if z==0 {
+  // A byte changes half of the register.
+  let even=at&0x3fe
+  let old=if even==0x12 {0} else {marsRegister(mut c,mut m,even)}
+  if even>=0x14 && even<0x1e {marsSet(mut c,mut m,even,1,0);return}
+  if at==1 {marsMask(mut c,mut m,v);return}
+  if even>=0x34 && even<0x3a {old=0}
+  marsSet(mut c,mut m,even,1,if (at&1)==0 {(v<<8)|(old&255)} else {(old&0xff00)|v})
+  return
+ }
+ if at>=0x100 {
+  if !m.owner {return}
+  if at>=0x200 {m.colors[(at>>1)&255]=v.to_u16()} else if at<0x110 {setPicture(mut m,at&15,v)}
+  return
+ }
+ if at>=0x20 && at<0x30 {m.talk[(at>>1)&7]=v.to_u16();return}
+ if at>=0x30 && at<0x40 {setSound(mut m,at&15,v);return}
+ if at==0 {m.owner=(v&0x8000)!=0;marsMask(mut c,mut m,v&255);return}
+ if at==4 {m.lineEvery=v&255;return}
+ // Each of these takes one kind of interrupt away again.
+ let gone:u64=if at==0x14 {16} else if at==0x16 {8} else if at==0x18 {4} else if at==0x1a {2} else if at==0x1c {1} else {0}
+ if gone!=0 {
+  c.asked&=31^gone
+  if at==0x1a {m.command&=if c.slave {1} else {2}}
+  shLevel(mut c)
+ }
+}
+priv fn marsMask(mut c:Sh2,mut m:Mars,v:u64) {
+ m.during=(v&128)!=0
+ c.mask=v&15
+ shLevel(mut c)
+}
+priv fn ask(mut c:Sh2,bit:u64) {c.asked|=bit;shLevel(mut c)}
+
+// What the start-up programs of both processors do: copy the game's code into
+// fast memory, point the processors at it and report to the 68000.
+priv fn bootMars(mut g:Mega) {
+ let from=long(g.side.fixed.rom,0x3d4)
+ let to=long(g.side.fixed.rom,0x3d8)
+ let n=long(g.side.fixed.rom,0x3dc)
+ if n<=0x40000 {
+  for i in 0..n/2 {g.mars.sdram[((to>>1)+i)&0x1ffff]=marsRom(g.mars,g.side.fixed.rom,from+i*2).to_u16()}
+ }
+ startSh2(mut g.master,false)
+ startSh2(mut g.slave,true)
+ g.master.pc=long(g.side.fixed.rom,0x3e0)
+ g.slave.pc=long(g.side.fixed.rom,0x3e4)
+ g.master.vbr=long(g.side.fixed.rom,0x3e8)
+ g.slave.vbr=long(g.side.fixed.rom,0x3ec)
+ g.master.gbr=0x20004000
+ g.slave.gbr=0x20004000
+ g.master.r[15]=0x06040000
+ g.slave.r[15]=0x0603f800
+ let sum=marsRom(g.mars,g.side.fixed.rom,0x18e)
+ // M_OK and S_OK, then the checksum.
+ let words:Vec<u64> = [0x4d5f,0x4f4b,0x535f,0x4f4b,sum]
+ for i in 0..5 {g.mars.talk[i]=words[i].to_u16()}
+ g.master.held=false
+ g.slave.held=false
+}
+priv fn marsControl(mut g:Mega,v:u64) {
+ let was=g.mars.on
+ g.mars.owner=(v&0x8000)!=0
+ g.mars.on=(v&1)!=0
+ if g.mars.on!=was {
+  // The cartridge moves to a new place, so reads can no longer go direct.
+  let full=g.side.fixed.rom.len()
+  g.size=if g.mars.on {0} else if full>0x400000 {0x80000} else {full}
+ }
+ let run=(v&2)!=0 && g.mars.on
+ if run && !g.mars.run {bootMars(mut g)}
+ if !run {g.master.held=true;g.slave.held=true}
+ g.mars.run=run
+}
+// The same registers from the 68000. Address 0 stands for A15100.
+pub fn marsRead68(mut g:Mega,at:u64)->u64 {
+ if at>=0x100 {return g.mars.colors[(at>>1)&127|if at>=0x200 {128} else {0}].to_u64()}
+ if at>=0x80 {return if at<0x90 {picture32(g.mars,at&15)} else {0}}
+ if at>=0x20 && at<0x30 {return g.mars.talk[(at>>1)&7].to_u64()}
+ if at>=0x30 && at<0x40 {return sound32(g.mars,at&15)}
+ if at==0 {return flag(g.mars.owner,0x8000)|0x80|flag(g.mars.run,2)|flag(g.mars.on,1)}
+ if at==2 {return g.mars.command}
+ if at==4 {return g.mars.bank}
+ if at==6 {return flag(g.mars.queue.len()>=8,128)|flag(g.mars.feeding,4)|flag(g.mars.away,1)}
+ if at>=8 && at<0x12 {return g.mars.route[(at-8)>>1].to_u64()}
+ if at==0x1a {return g.mars.tv}
+ 0
+}
+pub fn marsWrite68(mut g:Mega,at:u64,z:u64,v:u64) {
+ if z==0 {
+  let even=at&0x3fe
+  let old=if even>=0x34 && even<0x3a {0} else {marsRead68(mut g,even)}
+  marsWrite68(mut g,even,1,if (at&1)==0 {(v<<8)|(old&255)} else {(old&0xff00)|v})
+  return
+ }
+ if at>=0x80 {
+  if g.mars.owner {return}
+  if at>=0x100 {g.mars.colors[(at>>1)&127|if at>=0x200 {128} else {0}]=v.to_u16()} else if at<0x90 {setPicture(mut g.mars,at&15,v)}
+  return
+ }
+ if at>=0x20 && at<0x30 {g.mars.talk[(at>>1)&7]=v.to_u16();return}
+ if at>=0x30 && at<0x40 {setSound(mut g.mars,at&15,v);return}
+ if at==0 {marsControl(mut g,v)}
+ else if at==2 {
+  g.mars.command=v&3
+  if (v&1)!=0 {ask(mut g.master,2)}
+  if (v&2)!=0 {ask(mut g.slave,2)}
+ }
+ else if at==4 {g.mars.bank=v&3}
+ else if at==6 {
+  g.mars.away=(v&1)!=0
+  g.mars.feeding=(v&4)!=0
+  if !g.mars.feeding {g.mars.queue.clear()}
+ }
+ else if at>=8 && at<0x12 {
+  let i=(at-8)>>1
+  g.mars.route[i]=(if i==0 || i==2 {v&255} else if i==4 {v&0xfffc} else {v}).to_u16()
+ }
+ else if at==0x12 {
+  if !g.mars.feeding {return}
+  if g.mars.queue.len()<8 {g.mars.queue.push(v.to_u16())}
+  let left=(g.mars.route[4].to_u64()+65535)&65535
+  g.mars.route[4]=left.to_u16()
+  if left==0 {g.mars.feeding=false}
+  shFeed(mut g.master,mut g.mars,g.side.fixed.rom)
+  shFeed(mut g.slave,mut g.mars,g.side.fixed.rom)
+ }
+ else if at==0x1a {g.mars.tv=v&1}
+}
+// Memory from 840000 to 9FFFFF while the add-on is switched in.
+pub fn marsBus(g:Mega,a:u64)->u64 {
+ if a<0x880000 {return g.mars.frame[((a>>1)&0xffff)|g.mars.back].to_u64()}
+ if a<0x900000 {return marsRom(g.mars,g.side.fixed.rom,a&0x7fffe)}
+ marsRom(g.mars,g.side.fixed.rom,(g.mars.bank<<20)|(a&0xffffe))
+}
+// The first 256 bytes come from the add-on: every vector leads to a table of
+// jumps in the cartridge. Only the line interrupt can be changed.
+pub fn marsVector(g:Mega,a:u64)->u64 {
+ let n=a>>2
+ let v=if n==0 {0} else if n==28 {g.mars.hook} else if n<48 {0x880200+(n-1)*6} else {0x4e714e71}
+ if (a&2)==0 {v>>16} else {v&65535}
+}
+pub fn marsHook(mut g:Mega,a:u64,v:u64) {
+ g.mars.hook=if (a&2)==0 {(g.mars.hook&65535)|(v<<16)} else {(g.mars.hook&0xffff0000)|v}
+}
+// Runs both processors up to the present, a little at a time so that they can
+// answer each other.
+pub fn marsCatch(mut g:Mega) {
+ let goal=g.ticks*3
+ let at=if g.ticks>g.vdp.start {g.ticks-g.vdp.start} else {0}
+ g.mars.hblank=at<110
+ while g.master.ticks<goal || g.slave.ticks<goal {
+  let least=if g.master.ticks<g.slave.ticks {g.master.ticks} else {g.slave.ticks}
+  let stop=if goal>least+64 {least+64} else {goal}
+  runSh2(mut g.master,mut g.mars,g.side.fixed.rom,stop)
+  runSh2(mut g.slave,mut g.mars,g.side.fixed.rom,stop)
+ }
+ if g.mars.nextAt<=goal {marsSound(mut g,goal)}
+}
+priv fn marsSound(mut g:Mega,goal:u64) {
+ let step=if g.mars.cycle<2 {4095} else {g.mars.cycle-1}
+ if (g.mars.soundMode&15)==0 || g.mars.cycle<2 {g.mars.nextAt=goal+step;return}
+ while g.mars.nextAt<=goal {
+  g.mars.nextAt+=step
+  if g.mars.left.len()>0 {g.mars.nowL=first16(mut g.mars.left);g.mars.heard=true}
+  if g.mars.right.len()>0 {g.mars.nowR=first16(mut g.mars.right);g.mars.heard=true}
+  if g.mars.soundLeft<=1 {
+   let every=(g.mars.soundMode>>8)&15
+   g.mars.soundLeft=if every==0 {16} else {every}
+   ask(mut g.master,1)
+   ask(mut g.slave,1)
+  } else {g.mars.soundLeft-=1}
+  if (g.mars.soundMode&128)!=0 {
+   shSound(mut g.master,mut g.mars,g.side.fixed.rom)
+   shSound(mut g.slave,mut g.mars,g.side.fixed.rom)
+  }
+ }
+ if !g.mars.heard {return}
+ let l=soundLevel(g.mars.nowL,step)
+ let r=soundLevel(g.mars.nowR,step)
+ let ways=g.mars.soundMode&15
+ g.side.extraL=(if (ways&3)==1 {l} else {0})+if (ways&12)==8 {r} else {0}
+ g.side.extraR=(if (ways&12)==4 {r} else {0})+if (ways&3)==2 {l} else {0}
+}
+priv fn soundLevel(width:u64,step:u64)->i64 {
+ let w=if width>step {step} else {width}
+ (w*24000/step).to_i64()-12000
+}
+// Called as each line starts. The picture unit has just drawn it.
+pub fn marsLine(mut g:Mega) {
+ let line=g.vdp.line
+ if line==0 {g.mars.vblank=false}
+ if line<g.vdp.tall {mixMars(mut g,line)}
+ if line==g.vdp.tall {
+  g.mars.vblank=true
+  g.mars.back=g.mars.swap
+  ask(mut g.master,8)
+  ask(mut g.slave,8)
+ }
+ if line<g.vdp.tall || g.mars.during {
+  if g.mars.lineLeft==0 {
+   g.mars.lineLeft=g.mars.lineEvery
+   ask(mut g.master,4)
+   ask(mut g.slave,4)
+  } else {g.mars.lineLeft-=1}
+ } else {g.mars.lineLeft=g.mars.lineEvery}
+}
+// Lays one line over or under the console's own picture. Bit 11 of a screen
+// number marks places where the console shows nothing but its backdrop.
+priv fn mixMars(mut g:Mega,line:u64) {
+ let row=line*g.vdp.wide
+ let kind=g.mars.mode&3
+ let front=65536-g.mars.back
+ let from=g.mars.frame[front|line].to_u64()
+ let flip=flag((g.mars.mode&128)!=0,0x8000)
+ let shift:u64=if g.mars.shift {1} else {0}
+ let run:u64=0
+ let color:u64=0
+ for x in 0..g.vdp.wide {
+  let under=g.vdp.screen[row+x].to_u64()
+  let bare=(under&2048)!=0
+  if bare {g.vdp.screen[row+x]=(under&2047).to_u16()}
+  if kind==0 {g.mars.screen[row+x]=0;continue}
+  if kind==1 {
+   let at=x+shift
+   let w=g.mars.frame[front|((from+at/2)&0xffff)].to_u64()
+   color=g.mars.colors[if (at&1)==0 {w>>8} else {w&255}].to_u64()
+  } else if kind==2 {color=g.mars.frame[front|((from+x)&0xffff)].to_u64()}
+  else {
+   if run==0 {
+    let w=g.mars.frame[front|(from&0xffff)].to_u64()
+    from+=1
+    run=(w>>8)+1
+    color=g.mars.colors[w&255].to_u64()
+   }
+   run-=1
+  }
+  g.mars.screen[row+x]=(if bare || ((color^flip)&0x8000)!=0 {color|0x8000} else {0}).to_u16()
+ }
+}
+priv fn wide5(v:u64)->u64 {(v<<3)|(v>>2)}
+pub fn marsColor(n:u64)->u32 {((wide5(n&31)<<16)|(wide5((n>>5)&31)<<8)|wide5((n>>10)&31)).to_u32()}
+pub fn validMars(now:Mega,g:Mega)->bool {
+ if g.mars.there!=now.mars.there {return false}
+ if !g.mars.there {return true}
+ let m=g.mars
+ if m.sdram.len()!=131072 || m.frame.len()!=131072 || m.colors.len()!=256 || m.screen.len()!=76800 || m.talk.len()!=8 || m.route.len()!=8 ||
+ (m.back!=0 && m.back!=65536) || (m.swap!=0 && m.swap!=65536) || m.bank>3 || !within(m.banks,8,31) || m.hook>ALL || m.queue.len()>8 || m.mode>255 || m.fillLength>255 ||
+ m.fillAt>65535 || m.fillWith>65535 || m.lineEvery>255 || m.lineLeft>255 || m.command>3 || m.tv>1 || m.soundMode>0xfff || m.cycle>0xfff || m.left.len()>3 || m.right.len()>3 ||
+ m.nowL>0xfff || m.nowR>0xfff || m.soundLeft>16 || m.nextAt>g.ticks*3+100000 {return false}
+ validSh2(g.master,g.ticks*3) && validSh2(g.slave,g.ticks*3)
+}

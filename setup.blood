@@ -29,7 +29,7 @@ pub fn wantsPal(s:Setup,w:Wanted)->bool {if s.tv==0 {w.pal} else {s.tv==2}}
 pub fn wantedBy(s:Session,rom:Vec<u8>,name:str)->Wanted {
  if s.system=="NES" {return Wanted{gun:gunRom(rom,name),pal:europeanRom(rom,name)}}
  let home=nameRegion(name)
- if s.system=="Mega Drive" {
+ if megaFamily(s.system) {
   // The cartridge lists its countries, and the name picks among them.
   let all=megaRegions(rom)
   let mine:u64=if home=="Europe" {4} else if home=="Japan" {1} else if home=="America" {2} else {0}
@@ -46,7 +46,13 @@ priv fn gameArea(view:Viewport,large:bool,width:i32,height:i32)->Viewport {
   Viewport{x:view.x+41*view.w/1100,y:view.y+89*view.h/700,w:640*view.w/1100,h:576*view.h/700}
  }
 }
-priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win} {
+priv fn changedSetup(mut a:App,mut m:Session) {
+ applySetup(a,mut m)
+ setDuration(mut m,a.display.rewind)
+ a.setupChanged=true
+}
+priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
+ if m.system=="Mega-CD" {discPanel(mut a,mut m,p);return}
  let d=p.dc
  let nes=m.system=="NES"
  label(d,757,104,22,0xffffff,"${m.system} setup")
@@ -57,12 +63,8 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win} {
  if nes && settingsButton(p,150,"Light gun",if a.nes.gun==0 {"Auto  $gun"} else {gun}) {a.nes.gun=(a.nes.gun+1)%3;changed=true}
  if settingsButton(p,top,"TV standard",if a.nes.tv==0 {"Auto  $speed"} else {speed}) {a.nes.tv=(a.nes.tv+1)%3;changed=true}
  if settingsButton(p,top+58,"Your controls",if a.swapPads {"Player 2"} else {"Player 1"}) {a.swapPads= !a.swapPads}
- if changed {
-  applySetup(a,mut m)
-  setDuration(mut m,a.display.rewind)
-  a.setupChanged=true
- }
- let help:Vec<str> = if nes {["Aim the light gun with the mouse.","Left click fires. Right click fires","away from the screen."]} else {[if m.system=="Mega Drive" {"Auto asks the cartridge. If a game"} else {"Auto goes by the file name. If a game"},"looks wrong or runs too fast, try the","other standard."]}
+ if changed {changedSetup(mut a,mut m)}
+ let help:Vec<str> = if nes {["Aim the light gun with the mouse.","Left click fires. Right click fires","away from the screen."]} else {[if megaFamily(m.system) {"Auto asks the cartridge. If a game"} else {"Auto goes by the file name. If a game"},"looks wrong or runs too fast, try the","other standard."]}
  for i in 0..3 {label(d,760,top+129+i.to_i32()*24,15,0xb5b6d0,help[i])}
  label(d,760,421,15,0xb5b6d0,"European games run at 50 Hz.")
  label(d,760,457,15,0xb5b6d0,"A second controller is player 2.")

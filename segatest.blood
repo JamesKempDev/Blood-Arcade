@@ -165,7 +165,7 @@ test "controls copy between systems by what each button does" {
  assert target.binds[5].key==75 && target.binds[4].key==90 && target.binds[6].key==13
  let old:Vec<str> = ["NES Player 2=49:1,75:2,74:4,76:8,79:4096,85:8192,89:32,80:16,0:131072,0:65536"]
  let kept=loadProfiles(old,false)
- assert kept[6].system=="Player 2" && kept[6].binds[0].key==49
+ assert kept[SYSTEMS].system=="Player 2" && kept[SYSTEMS].binds[0].key==49
  for name in systemNames() {assert soundProfile(freshProfile(name,controlsFor(name)),controlsFor(name).len())}
  assert pairLabel(all[4],128,64)=="Enter" && pairLabel(all[3],32,16)=="Z / X"
 }

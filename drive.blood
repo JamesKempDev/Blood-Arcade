@@ -246,7 +246,7 @@ priv fn validPin(pin:Bookmark)->bool {
 pub fn readPin(mut c:Cloud) needs {std.sys.Fs} {
  let data=std.sys.Fs.read_text("drive.local.json") ?? ""
  c.shortcuts=std.json.decode<Vec<Bookmark>>(data) ?? []
- for _ in c.shortcuts.len()..SYSTEMS {c.shortcuts.push(Bookmark{})}
+ for _ in c.shortcuts.len()..DRIVES {c.shortcuts.push(Bookmark{})}
  for j in 0..c.shortcuts.len() {
   if !validPin(c.shortcuts[j]) {c.shortcuts[j]=Bookmark{}}
  }

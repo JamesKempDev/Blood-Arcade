@@ -238,11 +238,11 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
  label(d,x,29,32,0xffffff,"Controls")
  if btn(q,x+820,29,148,"Back     Esc / B",false) {a.remap.open=false;return}
  for j in 0..a.profiles.len() {
-  let left=x+j.to_i32()*139
+  let left=x+j.to_i32()*108
   let on=a.remap.system==j
-  let hover=hit(q,left,84,134,38)
-  box(d,left,84,134,38,14,if on {0xeb3654} else if hover {0x393945} else {0x252631})
-  label(d,left+12,93,14,0xffffff,a.profiles[j].system)
+  let hover=hit(q,left,84,103,38)
+  box(d,left,84,103,38,14,if on {0xeb3654} else if hover {0x393945} else {0x252631})
+  label(d,left+8,95,12,0xffffff,a.profiles[j].system)
   if hover && q.click {showSystem(mut a,j)}
  }
  label(d,x+16,133,14,0xaaaac1,"Tab or LB / RB switches system")
@@ -325,11 +325,11 @@ priv fn typistView(a:App,p:Pen) needs {Win} {
 
 test "old swap choice carries into both systems and back to the old line" {
  let old=loadProfiles("0\ntrue\n\n\n75\n".lines(),true)
- assert old[6].binds[4].key==79 && old[3].binds[4].key==90
+ assert old[SYSTEMS].binds[4].key==79 && old[3].binds[4].key==90
  for i in 0..3 {let p=old[i];assert p.binds[4].key==90 && p.binds[5].key==88 && p.binds[8].key==65 && p.binds[9].key==83}
  assert swapLine(old)
  let fresh=loadProfiles([],false)
- assert fresh.len()==7 && !swapLine(fresh) && fresh[1].binds[4].key==88
+ assert fresh.len()==SYSTEMS+1 && !swapLine(fresh) && fresh[1].binds[4].key==88
  // A saved profile wins over the old swap line.
  let lines:Vec<str> = [profileLine(fresh[0])]
  let mixed=loadProfiles(lines,true)

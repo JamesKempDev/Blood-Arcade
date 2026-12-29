@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear and Mega Drive. The current release is **0.8.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and Mega-CD. The current release is **0.9.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems and 0.8.0 Mega Drive. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive and 0.9.0 add-ons. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -56,6 +56,12 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | mega.blood, m68k.blood | Mega Drive memory map, controllers, cartridge and frame loop, and the 68000 |
 | mdp.blood, fm.blood | Mega Drive picture and FM sound |
 | megastate.blood, megademo.blood, megatest.blood | Mega Drive snapshots and battery files, the Aurora Reef demo, tests |
+| svp.blood | The extra processor of Virtua Racing |
+| sh2.blood, mars.blood, drift.blood | 32X processors, memory, picture and sound, and the Solar Drift demo |
+| cd.blood, stamp.blood, wave.blood | Mega-CD memory, drive, interrupts, scaling unit and sample chip |
+| bios.blood, routine.blood, show.blood | Our own Mega-CD BIOS: calls, library routines, opening show and CD player |
+| disc.blood, bay.blood, discmenu.blood | Disc images, reading them from files, Mega-CD choices in the player |
+| cdtest.blood | A test disc and tests for the 32X and Mega-CD |
 | state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
@@ -158,6 +164,20 @@ Session owns a handheld Machine, an Nes, a Sega and a Mega. Its kind (Core) says
 - readProfile fills in buttons that a saved line does not have yet. Player 2 grew from 10 rows to 14.
 - megademo.blood stores one assembled 68000 program. Its scenery is calculated when the cartridge is built.
 
+### 0.9.0 32X, Mega-CD and Virtua Racing
+
+- All three live inside Mega: g.svp, g.mars with g.master and g.slave, and g.cd. Each has a there flag, and the memory functions in mega.blood branch on it.
+- The Mega-CD's second 68000 uses the same interpreter. swapCpu exchanges g.cpu, g.ticks and g.size with the ones in g.cd and sets g.sub, which routes memory to subRead and subWrite. Always swap back before returning.
+- Our BIOS is a small image of stubs. Each stub holds a line-F opcode that m68k.blood hands to biosCall, so the calls themselves are Blood code. It must never contain Sega text, pictures or code. The user asked for that. The words checked on a disc are only read, never shown. formattedSaves holds the standard save signature, and is used only with an original BIOS.
+- The user requires region-free starts. discEntry finds where a game's own program begins after the security block of each region, and wantedDisc sets the console to match.
+- The core never opens a file. wantDisc says which sectors are needed, bay.blood reads them and feedDisc stores them. feedSession does this before every emulated frame. The drive waits if a sector is missing.
+- g.disc belongs to the player and is left out of snapshots. cd.mark holds the key of the disc that was in, and matchDisc puts the right one back.
+- An original BIOS uses the save key with -bios at the end. Its preview and history stay under the plain key.
+- QuickStart, DiscBios and FastDiscs are lines in orbit.ini. nes.local.json is unchanged, because older versions reject fields they do not know.
+- Rewind keeps a checkpoint every twelve frames for the add-ons and shows each three times as long.
+- SYSTEMS counts all systems. DRIVES is one less, because discs cannot come from Drive.
+- The SH-2 matched public instruction vectors apart from cases that depend on the test board. The SVP ran public samples. The test disc covers reading by processor and by transfer, saves, the scaling unit, the timer and the library routines. No commercial game or original BIOS was tested. CHD, the save cartridge and CD+G are not written.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -168,6 +188,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Test commercial NES, Sega and Mega Drive games on the user's PC and fix what turns up. After that, serial memory saves and a three-button pad choice would help some Mega Drive games. The Master System FM sound unit, light guns and VRC7 sound for the NES are also open.
+Test commercial NES, Sega, Mega Drive, 32X and Mega-CD games on the user's PC and fix what turns up. After that, serial memory saves and a three-button pad choice would help some Mega Drive games. The Master System FM sound unit, light guns and VRC7 sound for the NES are also open.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

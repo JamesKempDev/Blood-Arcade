@@ -1,0 +1,657 @@
+namespace orbit
+
+// SH-2 processor. The 32X holds two of them, and each one keeps its own timers,
+// divider and memory mover on the chip. Time counts at three cycles for every
+// 68000 cycle.
+@derive(std.Json)
+pub struct Sh2 {
+ r:Vec<u64> = [], pc:u64=0, pr:u64=0, gbr:u64=0, vbr:u64=0, high:u64=0, low:u64=0,
+ // T is bit 0, S bit 1, the interrupt mask bits 4 to 7, Q bit 8 and M bit 9.
+ sr:u64=0xf0, ticks:u64=0, asleep:bool=false, held:bool=true, slave:bool=false,
+ // Interrupts waiting: from the 32X (asked, allowed by mask) and from this chip.
+ asked:u64=0, mask:u64=0, inner:u64=0, level:u64=0, vector:u64=0,
+ // Registers on the chip by address, and the cache used as plain memory.
+ chip:Vec<u8> = [], cache:Vec<u16> = [],
+ free:u64=0, freeAt:u64=0, guard:u64=0, guardAt:u64=0, ready:u64=0, due:u64=0
+}
+const SH_T:u64=1
+const NEVER:u64=0xffffffffffffff
+pub fn startSh2(mut c:Sh2,slave:bool) {
+ let ticks=c.ticks
+ c=Sh2{r:Vec.filled<u64>(16,0),chip:Vec.filled<u8>(512,0),cache:Vec.filled<u16>(2048,0),slave:slave,ticks:ticks,freeAt:ticks,due:NEVER}
+ c.chip[0x1e4]=0
+ c.chip[0x11]=0
+ c.chip[0x14]=255
+ c.chip[0x15]=255
+ c.chip[4]=0x84
+}
+priv fn setT(mut c:Sh2,on:bool) {c.sr=(c.sr&0x3fe)|if on {1} else {0}}
+
+// The part of the bus both sizes share: which device an address belongs to.
+priv fn shWord(mut c:Sh2,mut m:Mars,rom:Vec<u8>,a:u64)->u64 {
+ let zone=a>>29
+ if zone>=2 {
+  if zone==7 {return (shChip(mut c,a&0x1ff)<<8)|shChip(mut c,(a+1)&0x1ff)}
+  if zone==6 {return c.cache[(a>>1)&2047].to_u64()}
+  return 0
+ }
+ let part=(a>>24)&31
+ if part==6 {c.ticks+=if zone==1 {6} else {1};return m.sdram[(a>>1)&0x1ffff].to_u64()}
+ if part==2 || part==3 {c.ticks+=if zone==1 {7} else {2};return marsRom(m,rom,a)}
+ if part==4 || part==5 {c.ticks+=7;return m.frame[((a>>1)&0xffff)|m.back].to_u64()}
+ if part==0 && a&0xffffff>=0x4000 {
+  c.ticks+=if (a&0xffffff)<0x4100 {1} else {5}
+  return marsRegister(mut c,mut m,a&0x3fe)
+ }
+ 0
+}
+priv fn shRead(mut c:Sh2,mut m:Mars,rom:Vec<u8>,a:u64,z:u64)->u64 {
+ if z==1 {return shWord(mut c,mut m,rom,a&0xfffffffe)}
+ if z==2 {
+  if (a>>29)==7 {return shChipLong(mut c,a&0x1fc)}
+  let hi=shWord(mut c,mut m,rom,a&0xfffffffc)
+  return (hi<<16)|shWord(mut c,mut m,rom,(a&0xfffffffc)|2)
+ }
+ if (a>>29)==7 {return shChip(mut c,a&0x1ff)}
+ let w=shWord(mut c,mut m,rom,a&0xfffffffe)
+ if (a&1)==0 {w>>8} else {w&255}
+}
+priv fn shWrite(mut c:Sh2,mut m:Mars,rom:Vec<u8>,a:u64,z:u64,v:u64) {
+ let zone=a>>29
+ if zone>=2 {
+  if zone==7 {shChipWrite(mut c,mut m,rom,a&0x1ff,z,v)}
+  else if zone==6 {
+   let i=(a>>1)&2047
+   if z==2 {c.cache[i&2046]=(v>>16).to_u16();c.cache[i|1]=(v&65535).to_u16()}
+   else if z==1 {c.cache[i]=v.to_u16()}
+   else {let old=c.cache[i].to_u64();c.cache[i]=(if (a&1)==0 {(v<<8)|(old&255)} else {(old&0xff00)|v}).to_u16()}
+  }
+  return
+ }
+ let part=(a>>24)&31
+ if part==6 {
+  let i=(a>>1)&0x1ffff
+  c.ticks+=1
+  if z==2 {c.ticks+=1;m.sdram[i&0x1fffe]=(v>>16).to_u16();m.sdram[i|1]=(v&65535).to_u16()}
+  else if z==1 {m.sdram[i]=v.to_u16()}
+  else {let old=m.sdram[i].to_u64();m.sdram[i]=(if (a&1)==0 {(v<<8)|(old&255)} else {(old&0xff00)|v}).to_u16()}
+  return
+ }
+ if part==4 || part==5 {
+  if z==2 {c.ticks+=4;marsDraw(mut m,a&0x3fffc,1,v>>16);marsDraw(mut m,(a&0x3fffc)|2,1,v&65535)} else {c.ticks+=2;marsDraw(mut m,a&0x3ffff,z,v)}
+  return
+ }
+ if part==0 && (a&0xffffff)>=0x4000 {
+  c.ticks+=if (a&0xffffff)<0x4100 {1} else {5}
+  let at=a&0x3ff
+  if z==2 {marsSet(mut c,mut m,at&0x3fc,1,v>>16);marsSet(mut c,mut m,(at&0x3fc)|2,1,v&65535)} else {marsSet(mut c,mut m,at,z,v)}
+ }
+}
+
+// Registers on the chip. Byte 0 is address FFFFFE00.
+priv fn chipWord(c:Sh2,at:u64)->u64 {(c.chip[at].to_u64()<<8)|c.chip[at+1].to_u64()}
+priv fn chipLong(c:Sh2,at:u64)->u64 {(chipWord(c,at)<<16)|chipWord(c,at+2)}
+priv fn setChip(mut c:Sh2,at:u64,v:u64) {
+ c.chip[at]=((v>>24)&255).to_u8()
+ c.chip[at+1]=((v>>16)&255).to_u8()
+ c.chip[at+2]=((v>>8)&255).to_u8()
+ c.chip[at+3]=(v&255).to_u8()
+}
+priv fn freeStep(c:Sh2)->u64 {let n=c.chip[0x16]&3;if n==0 {8} else if n==1 {32} else {128}}
+priv fn guardStep(c:Sh2)->u64 {let n=c.chip[0x80]&7;if n==0 {2} else if n==1 {64} else if n==2 {128} else if n==3 {256} else if n==4 {512} else if n==5 {1024} else if n==6 {4096} else {8192}}
+// Brings both timers up to date and works out when the next one matters.
+priv fn shTimers(mut c:Sh2) {
+ let step=freeStep(c)
+ let n=(c.ticks-c.freeAt)/step
+ if n>0 {
+  c.freeAt+=n*step
+  let limit=chipWord(c,0x14)
+  let other=(c.chip[0x1a].to_u64()<<8)|c.chip[0x1b].to_u64()
+  let was=c.free
+  let now=was+n
+  if limit>was && limit<=now || limit+65536<=now {
+   c.chip[0x11]|=8
+   if (c.chip[0x11]&1)!=0 {now=(now-limit)%(limit+1)}
+  }
+  if other>was && other<=now {c.chip[0x11]|=4}
+  if now>65535 {c.chip[0x11]|=2;now&=65535}
+  c.free=now
+ }
+ if (c.chip[0x80]&0x20)!=0 {
+  let step2=guardStep(c)
+  let k=(c.ticks-c.guardAt)/step2
+  c.guardAt+=k*step2
+  c.guard+=k
+  if c.guard>255 {c.guard&=255;if (c.chip[0x80]&0x40)==0 {c.chip[0x80]|=0x80}}
+ } else {c.guardAt=c.ticks;c.guard=0}
+ let on=c.inner&3
+ if (c.chip[0x80]&0xa0)==0xa0 {on|=4}
+ if (c.chip[0x10]&c.chip[0x11]&14)!=0 {on|=8}
+ c.inner=on
+ c.due=NEVER
+ if (c.chip[0x80]&0x60)==0x20 {c.due=c.guardAt+(256-c.guard)*guardStep(c)}
+ if (c.chip[0x10]&14)!=0 {
+  let limit=chipWord(c,0x14)
+  let away=if limit>c.free {limit-c.free} else {65536-c.free}
+  let at=c.freeAt+away*freeStep(c)
+  if at<c.due {c.due=at}
+ }
+ shLevel(mut c)
+}
+// Picks the most urgent waiting interrupt.
+pub fn shLevel(mut c:Sh2) {
+ let on=c.asked&(c.mask|16)
+ c.level=0
+ if on!=0 {
+  c.level=if on>=16 {14} else if on>=8 {12} else if on>=4 {10} else if on>=2 {8} else {6}
+  c.vector=64+c.level/2
+ }
+ if c.inner==0 {return}
+ let ipra=chipWord(c,0xe2)
+ for i in 0..4 {
+  if (c.inner&(1<<i))==0 {continue}
+  let want=if i==0 {(ipra>>8)&15} else if i==1 {ipra>>12} else if i==2 {(ipra>>4)&15} else {(chipWord(c,0x60)>>8)&15}
+  if want>c.level {
+   c.level=want
+   c.vector=if i==0 {(if (c.chip[0x18f]&6)==6 {c.chip[0x1a3]} else {c.chip[0x1ab]}).to_u64()} else if i==1 {c.chip[0x10f].to_u64()} else if i==2 {c.chip[0xe4].to_u64()}
+   else if (c.chip[0x11]&2)!=0 && (c.chip[0x10]&2)!=0 {c.chip[0x68].to_u64()} else {c.chip[0x67].to_u64()}
+  }
+ }
+}
+priv fn shChip(mut c:Sh2,at:u64)->u64 {
+ if at<0x100 {
+  if at>=0x10 && at<0x1a {
+   shTimers(mut c)
+   if at==0x12 {return c.free>>8}
+   if at==0x13 {return c.free&255}
+   if (at==0x14 || at==0x15) && (c.chip[0x17]&16)!=0 {return c.chip[at+6].to_u64()}
+  } else if at==0x80 || at==0x81 {
+   shTimers(mut c)
+   return if at==0x80 {c.chip[0x80].to_u64()|0x18} else {c.guard}
+  } else if at==4 {return 0x84}
+  return c.chip[at].to_u64()
+ }
+ let v=shChipLong(mut c,at&0x1fc)
+ (v>>((3-(at&3))*8))&255
+}
+priv fn shChipLong(mut c:Sh2,at:u64)->u64 {
+ if at<0x100 {let a=shChip(mut c,at);let b=shChip(mut c,at+1);let d=shChip(mut c,at+2);return (a<<24)|(b<<16)|(d<<8)|shChip(mut c,at+3)}
+ let i=at
+ if i<0x140 {
+  i=0x100+(i&31)
+  if i>=0x118 {i-=8}
+  // The divider makes the processor wait until it is done.
+  if c.ticks<c.ready {c.ticks=c.ready}
+ }
+ let v=chipLong(c,i)
+ if i==0x1e0 {(v&0x7fff)|if c.slave {0x8000} else {0}} else {v}
+}
+priv fn signed32(v:u64)->i64 {if v>=0x80000000 {v.to_i64()-0x100000000} else {v.to_i64()}}
+priv fn low32(v:i64)->u64 {(v&0xffffffff).to_u64()}
+priv fn shDivide(mut c:Sh2,wide:bool) {
+ let by=signed32(chipLong(c,0x100))
+ c.ready=c.ticks+39
+ let below=chipLong(c,0x114)
+ if !wide {setChip(mut c,0x110,if below>=0x80000000 {ALL} else {0})}
+ let above=chipLong(c,0x110)
+ let top=(signed32(above)<<32)|below.to_i64()
+ let least=signed32(above)==0-0x80000000 && below==0
+ let over=by==0 || (least && by==0-1)
+ if !over {
+  let q=top/by
+  if q>0x7fffffff || q<0-0x80000000 {over=true} else {
+   setChip(mut c,0x114,low32(q))
+   setChip(mut c,0x104,low32(q))
+   setChip(mut c,0x110,low32(top%by))
+  }
+ }
+ if over {
+  c.ready=c.ticks+6
+  c.chip[0x10b]|=1
+  let down=(above>=0x80000000)!=(by<0)
+  let q:u64=if down {0x80000000} else {0x7fffffff}
+  setChip(mut c,0x114,q)
+  setChip(mut c,0x104,q)
+  if (c.chip[0x10b]&2)!=0 {c.inner|=2;shLevel(mut c)}
+ }
+}
+priv fn shChipWrite(mut c:Sh2,mut m:Mars,rom:Vec<u8>,at:u64,z:u64,v:u64) {
+ if at>=0x100 {
+  // Word and byte writes are rare here and change part of the register.
+  let base=at&0x1fc
+  let whole=v
+  if z<2 {
+   let shift=if z==1 {(2-(at&2))*8} else {(3-(at&3))*8}
+   let keep=sized(z)<<shift
+   whole=(chipLong(c,base)&(ALL^keep))|(v<<shift)
+  }
+  if base<0x140 {
+   let i=0x100+(base&31)
+   if i>=0x118 {i-=8}
+   if c.ticks<c.ready {c.ticks=c.ready}
+   if i==0x108 {whole&=3}
+   if i==0x10c {whole&=0xffff}
+   setChip(mut c,i,whole)
+   if i==0x104 {setChip(mut c,0x114,whole);shDivide(mut c,false)} else if i==0x114 {shDivide(mut c,true)}
+   return
+  }
+  if base==0x18c || base==0x19c {
+   // The finished mark can only be cleared, and only after it was read.
+   let was=chipLong(c,base)
+   whole=(whole&0xfffd)|(whole&was&2)
+   setChip(mut c,base,whole)
+   shFinished(mut c)
+   shMove(mut c,mut m,rom)
+   return
+  }
+  if base==0x188 || base==0x198 {whole&=0xffffff}
+  if base==0x1b0 {setChip(mut c,base,whole&15);shMove(mut c,mut m,rom);return}
+  if base>=0x1e0 && z==2 {if (v>>16)==0xa55a {setChip(mut c,base,v&65535)};return}
+  setChip(mut c,base,whole)
+  return
+ }
+ if z==2 {shChipWrite(mut c,mut m,rom,at,1,v>>16);shChipWrite(mut c,mut m,rom,at+2,1,v&65535);return}
+ if z==1 {
+  if at==0x80 {
+   shTimers(mut c)
+   if (v>>8)==0xa5 {
+    c.chip[0x80]=(v&0x67|((v&128)&c.chip[0x80].to_u64())).to_u8()
+    c.guardAt=c.ticks
+   } else if (v>>8)==0x5a {c.guard=v&255;c.guardAt=c.ticks}
+   shTimers(mut c)
+   return
+  }
+  shChipWrite(mut c,mut m,rom,at,0,v>>8)
+  shChipWrite(mut c,mut m,rom,at+1,0,v&255)
+  return
+ }
+ if at>=0x10 && at<0x18 {
+  shTimers(mut c)
+  if at==0x11 {c.chip[0x11]=(c.chip[0x11]&v.to_u8()&0x8e)|(v&1).to_u8()}
+  else if at==0x12 {c.free=(c.free&255)|(v<<8);c.freeAt=c.ticks}
+  else if at==0x13 {c.free=(c.free&0xff00)|v;c.freeAt=c.ticks}
+  else if (at==0x14 || at==0x15) && (c.chip[0x17]&16)!=0 {c.chip[at+6]=v.to_u8()}
+  else {c.chip[at]=v.to_u8()}
+  shTimers(mut c)
+  return
+ }
+ if at==0x80 || at==0x81 {return}
+ c.chip[at]=v.to_u8()
+ if at==0x60 || at==0xe2 || at==0xe3 {shLevel(mut c)}
+ else if at==0x71 || at==0x72 {shMove(mut c,mut m,rom)}
+}
+
+// The memory mover. Channel 0 starts at 0x180 and channel 1 at 0x190.
+priv fn shFinished(mut c:Sh2) {
+ let on=(c.chip[0x18f]&6)==6 || (c.chip[0x19f]&6)==6
+ c.inner=(c.inner&14)|if on {1} else {0}
+ shLevel(mut c)
+}
+priv fn moverReady(c:Sh2,at:u64)->bool {(c.chip[at+15]&3)==1 && (c.chip[0x1b3]&1)==1}
+// Moves one unit and tells whether more are left.
+priv fn shUnit(mut c:Sh2,mut m:Mars,rom:Vec<u8>,at:u64)->bool {
+ let how=chipLong(c,at+12)
+ let size=(how>>10)&3
+ let from=chipLong(c,at)
+ let to=chipLong(c,at+4)
+ let left=chipLong(c,at+8)
+ if left==0 {left=0x1000000}
+ let down=(how>>12)&3
+ let there=(how>>14)&3
+ if size==3 {
+  for k in 0..4 {
+   let v=shRead(mut c,mut m,rom,sum32(from,k*4),2)
+   shWrite(mut c,mut m,rom,sum32(to,k*4),2,v)
+  }
+  from=sum32(from,16)
+  if there==1 {to=sum32(to,16)} else if there==2 {to=less32(to,16)}
+  left=if left>4 {left-4} else {0}
+ } else {
+  let by=1<<size
+  let v=shRead(mut c,mut m,rom,from,size)
+  shWrite(mut c,mut m,rom,to,size,v)
+  if down==1 {from=sum32(from,by)} else if down==2 {from=less32(from,by)}
+  if there==1 {to=sum32(to,by)} else if there==2 {to=less32(to,by)}
+  left-=1
+ }
+ setChip(mut c,at,from)
+ setChip(mut c,at+4,to)
+ setChip(mut c,at+8,left)
+ if left==0 {
+  c.chip[at+15]|=2
+  shFinished(mut c)
+  return false
+ }
+ true
+}
+// Transfers that wait for nobody run at once and charge their time.
+priv fn shMove(mut c:Sh2,mut m:Mars,rom:Vec<u8>) {
+ for at in [0x180u64,0x190] {
+  if moverReady(c,at) && (c.chip[at+14]&2)!=0 {while shUnit(mut c,mut m,rom,at) {}}
+ }
+ if m.queue.len()>0 {shFeed(mut c,mut m,rom)}
+}
+// Words the 68000 sends along arrive through channel 0.
+pub fn shFeed(mut c:Sh2,mut m:Mars,rom:Vec<u8>) {
+ if c.held {return}
+ let now=c.ticks
+ while moverReady(c,0x180) && (c.chip[0x18e]&2)==0 {
+  let need:u64=if (c.chip[0x18e]&12)==12 {8} else if (c.chip[0x18e]&12)==8 {2} else {1}
+  if m.queue.len()<need {break}
+  let _=shUnit(mut c,mut m,rom,0x180)
+ }
+ c.ticks=now
+}
+// Sound samples are fetched through channel 1 as the last ones are used up.
+pub fn shSound(mut c:Sh2,mut m:Mars,rom:Vec<u8>) {
+ if c.held {return}
+ let now=c.ticks
+ if moverReady(c,0x190) && (c.chip[0x19e]&2)==0 {let _=shUnit(mut c,mut m,rom,0x190)}
+ c.ticks=now
+}
+
+priv fn shFetch(mut c:Sh2,mut m:Mars,rom:Vec<u8>)->u64 {
+ let a=c.pc
+ c.pc=(a+2)&ALL
+ c.ticks+=1
+ let part=a>>24
+ if part==6 {return m.sdram[(a>>1)&0x1ffff].to_u64()}
+ if part==2 {return marsRom(m,rom,a)}
+ shWord(mut c,mut m,rom,a&0xfffffffe)
+}
+priv fn shPush(mut c:Sh2,mut m:Mars,rom:Vec<u8>,v:u64) {
+ let sp=less32(c.r[15],4)
+ c.r[15]=sp
+ shWrite(mut c,mut m,rom,sp,2,v)
+}
+priv fn shEnter(mut c:Sh2,mut m:Mars,rom:Vec<u8>,vector:u64,back:u64) {
+ let sr=c.sr
+ shPush(mut c,mut m,rom,sr)
+ shPush(mut c,mut m,rom,back)
+ let at=sum32(c.vbr,vector*4)
+ c.pc=shRead(mut c,mut m,rom,at,2)
+ c.ticks+=8
+}
+// Branches run the instruction behind them before they land.
+priv fn shJump(mut c:Sh2,mut m:Mars,rom:Vec<u8>,to:u64) {
+ let op=shFetch(mut c,mut m,rom)
+ c.pc=to&ALL
+ c.ticks+=1
+ shRun(mut c,mut m,rom,op)
+}
+pub fn runSh2(mut c:Sh2,mut m:Mars,rom:Vec<u8>,goal:u64) {
+ if c.held {if c.ticks<goal {c.ticks=goal};return}
+ while c.ticks<goal {
+  if c.ticks>=c.due {shTimers(mut c)}
+  if c.level>((c.sr>>4)&15) {
+   let level=c.level
+   let vector=c.vector
+   let back=c.pc
+   c.asleep=false
+   shEnter(mut c,mut m,rom,vector,back)
+   c.sr=(c.sr&0x30f)|(level<<4)
+   if level==14 {c.asked&=15;shLevel(mut c)}
+  }
+  if c.asleep {c.ticks=if c.due<goal {c.due} else {goal};continue}
+  let op=shFetch(mut c,mut m,rom)
+  shRun(mut c,mut m,rom,op)
+ }
+}
+priv fn shRun(mut c:Sh2,mut m:Mars,rom:Vec<u8>,op:u64) {
+ let line=op>>12
+ let n=(op>>8)&15
+ let k=(op>>4)&15
+ if line==6 {
+  let v=c.r[k]
+  let f=op&15
+  if f<3 {c.r[n]=widen(shRead(mut c,mut m,rom,v,f),f)}
+  else if f==3 {c.r[n]=v}
+  else if f<7 {
+   let got=widen(shRead(mut c,mut m,rom,v,f-4),f-4)
+   c.r[k]=sum32(v,1<<(f-4))
+   c.r[n]=got
+  }
+  else if f==7 {c.r[n]=v^ALL}
+  else if f==8 {c.r[n]=(v&0xffff0000)|((v>>8)&255)|((v&255)<<8)}
+  else if f==9 {c.r[n]=(v>>16)|((v&65535)<<16)}
+  else if f==10 {let d=0x100000000-v-(c.sr&1);setT(mut c,v+(c.sr&1)>0);c.r[n]=d&ALL}
+  else if f==11 {c.r[n]=(0x100000000-v)&ALL}
+  else if f==12 {c.r[n]=v&255}
+  else if f==13 {c.r[n]=v&65535}
+  else if f==14 {c.r[n]=widen8(v&255)}
+  else {c.r[n]=widen16(v&65535)}
+ }
+ else if line==3 {shMath(mut c,op,n,k)}
+ else if line==7 {c.r[n]=sum32(c.r[n],widen8(op&255))}
+ else if line==2 {
+  let a=c.r[n]
+  let v=c.r[k]
+  let f=op&15
+  if f<3 {shWrite(mut c,mut m,rom,a,f,v&sized(f))}
+  else if f==3 {shIllegal(mut c,mut m,rom)}
+  else if f<7 {
+   let to=less32(a,1<<(f-4))
+   c.r[n]=to
+   shWrite(mut c,mut m,rom,to,f-4,v&sized(f-4))
+  }
+  else if f==7 {c.sr=(c.sr&0xf2)|((a>>31)<<8)|((v>>31)<<9)|((a^v)>>31)}
+  else if f==8 {setT(mut c,(a&v)==0)}
+  else if f==9 {c.r[n]=a&v}
+  else if f==10 {c.r[n]=a^v}
+  else if f==11 {c.r[n]=a|v}
+  else if f==12 {let x=a^v;setT(mut c,(x&255)==0 || (x&0xff00)==0 || (x&0xff0000)==0 || (x&0xff000000)==0)}
+  else if f==13 {c.r[n]=((v&65535)<<16)|(a>>16)}
+  else if f==14 {c.low=(a&65535)*(v&65535)}
+  else {c.low=(widen16(a&65535)*widen16(v&65535))&ALL}
+ }
+ else if line==1 {let at=sum32(c.r[n],(op&15)*4);let v=c.r[k];shWrite(mut c,mut m,rom,at,2,v)}
+ else if line==5 {let at=sum32(c.r[k],(op&15)*4);c.r[n]=shRead(mut c,mut m,rom,at,2)}
+ else if line==8 {
+  let d=op&15
+  if n==0 {let at=sum32(c.r[k],d);let v=c.r[0]&255;shWrite(mut c,mut m,rom,at,0,v)}
+  else if n==1 {let at=sum32(c.r[k],d*2);let v=c.r[0]&65535;shWrite(mut c,mut m,rom,at,1,v)}
+  else if n==4 {let at=sum32(c.r[k],d);c.r[0]=widen8(shRead(mut c,mut m,rom,at,0))}
+  else if n==5 {let at=sum32(c.r[k],d*2);c.r[0]=widen16(shRead(mut c,mut m,rom,at,1))}
+  else if n==8 {setT(mut c,c.r[0]==widen8(op&255))}
+  else if n==9 || n==11 {
+   if ((c.sr&1)!=0)==(n==9) {c.pc=(c.pc+2+widen8(op&255)*2)&ALL;c.ticks+=2}
+  } else if n==13 || n==15 {
+   if ((c.sr&1)!=0)==(n==13) {let to=c.pc+2+widen8(op&255)*2;shJump(mut c,mut m,rom,to)}
+  } else {shIllegal(mut c,mut m,rom)}
+ }
+ else if line==13 {let at=((c.pc+2)&0xfffffffc)+(op&255)*4;c.r[n]=shRead(mut c,mut m,rom,at&ALL,2)}
+ else if line==9 {let at=c.pc+2+(op&255)*2;c.r[n]=widen16(shRead(mut c,mut m,rom,at&ALL,1))}
+ else if line==14 {c.r[n]=widen8(op&255)}
+ else if line==10 || line==11 {
+  let by=op&0xfff
+  if by>=0x800 {by+=0xfffff000}
+  let to=c.pc+2+by*2
+  if line==11 {c.pr=(c.pc+2)&ALL}
+  shJump(mut c,mut m,rom,to)
+ }
+ else if line==4 {shSystem(mut c,mut m,rom,op,n,k)}
+ else if line==0 {shIndexed(mut c,mut m,rom,op,n,k)}
+ else if line==12 {
+  let i=op&255
+  if n<3 {let at=sum32(c.gbr,i<<n);let v=c.r[0]&sized(n);shWrite(mut c,mut m,rom,at,n,v)}
+  else if n==3 {let back=c.pc;shEnter(mut c,mut m,rom,i,back)}
+  else if n<7 {let at=sum32(c.gbr,i<<(n-4));c.r[0]=widen(shRead(mut c,mut m,rom,at,n-4),n-4)}
+  else if n==7 {c.r[0]=(((c.pc+2)&0xfffffffc)+i*4)&ALL}
+  else if n==8 {setT(mut c,(c.r[0]&i)==0)}
+  else if n==9 {c.r[0]&=i}
+  else if n==10 {c.r[0]^=i}
+  else if n==11 {c.r[0]|=i}
+  else {
+   let at=sum32(c.gbr,c.r[0])
+   let v=shRead(mut c,mut m,rom,at,0)
+   c.ticks+=1
+   if n==12 {setT(mut c,(v&i)==0)} else {shWrite(mut c,mut m,rom,at,0,if n==13 {v&i} else if n==14 {v^i} else {v|i})}
+  }
+ }
+ else {shIllegal(mut c,mut m,rom)}
+}
+priv fn shIllegal(mut c:Sh2,mut m:Mars,rom:Vec<u8>) {let back=less32(c.pc,2);shEnter(mut c,mut m,rom,4,back)}
+priv fn shMath(mut c:Sh2,op:u64,n:u64,k:u64) {
+ let a=c.r[n]
+ let v=c.r[k]
+ let f=op&15
+ if f==0 {setT(mut c,a==v)}
+ else if f==2 {setT(mut c,a>=v)}
+ else if f==3 {setT(mut c,(a^0x80000000)>=(v^0x80000000))}
+ else if f==4 {
+  // One step of a division: the chip shifts, then adds or takes away.
+  let q=(c.sr>>8)&1
+  let mm=(c.sr>>9)&1
+  let top=a>>31
+  let x=((a<<1)&ALL)|(c.sr&1)
+  let full=if q==mm {x+0x100000000-v} else {x+v}
+  let r=full&ALL
+  let carry:u64=if q==mm {if v>x {1} else {0}} else {full>>32}
+  let next=top^carry^mm
+  c.r[n]=r
+  c.sr=(c.sr&0x2f2)|(next<<8)|(next^mm^1)
+ }
+ else if f==5 {let p=a*v;c.low=p&ALL;c.high=p>>32}
+ else if f==6 {setT(mut c,a>v)}
+ else if f==7 {setT(mut c,(a^0x80000000)>(v^0x80000000))}
+ else if f==8 {c.r[n]=less32(a,v)}
+ else if f==10 {let by=v+(c.sr&1);setT(mut c,by>a);c.r[n]=(a+0x200000000-by)&ALL}
+ else if f==11 {let r=less32(a,v);setT(mut c,((a^v)&(a^r)&0x80000000)!=0);c.r[n]=r}
+ else if f==12 {c.r[n]=sum32(a,v)}
+ else if f==13 {
+  let p=signed32(a)*signed32(v)
+  c.low=low32(p)
+  c.high=low32(p>>32)
+  c.ticks+=1
+ }
+ else if f==14 {let r=a+v+(c.sr&1);setT(mut c,r>ALL);c.r[n]=r&ALL}
+ else if f==15 {let r=sum32(a,v);setT(mut c,((a^r)&(v^r)&0x80000000)!=0);c.r[n]=r}
+ if f==5 {c.ticks+=1}
+}
+priv fn shGather(mut c:Sh2,p:i64) {
+ // The two halves act as one 64-bit number, or 48 bits when S is set.
+ let old=(signed32(c.high)<<32)|c.low.to_i64()
+ if (c.sr&2)==0 {
+  let lo=c.low+low32(p)
+  c.high=(c.high+low32(p>>32)+(lo>>32))&ALL
+  c.low=lo&ALL
+  return
+ }
+ old=(old<<16)>>16
+ let sum=old+p
+ let top:i64=0x7fffffffffff
+ if sum>top {sum=top} else if sum<0-top-1 {sum=0-top-1}
+ c.low=low32(sum)
+ c.high=low32(sum>>32)
+}
+priv fn shIndexed(mut c:Sh2,mut m:Mars,rom:Vec<u8>,op:u64,n:u64,k:u64) {
+ let f=op&15
+ if f>=4 && f<7 {let at=sum32(c.r[n],c.r[0]);let v=c.r[k]&sized(f-4);shWrite(mut c,mut m,rom,at,f-4,v)}
+ else if f>=12 && f<15 {let at=sum32(c.r[k],c.r[0]);c.r[n]=widen(shRead(mut c,mut m,rom,at,f-12),f-12)}
+ else if f==7 {c.low=(c.r[n]*c.r[k])&ALL;c.ticks+=1}
+ else if f==15 {
+  let at=c.r[n]
+  let x=shRead(mut c,mut m,rom,at,2)
+  c.r[n]=sum32(c.r[n],4)
+  let other=c.r[k]
+  let y=shRead(mut c,mut m,rom,other,2)
+  c.r[k]=sum32(c.r[k],4)
+  c.ticks+=2
+  shGather(mut c,signed32(x)*signed32(y))
+ }
+ else if f==3 && (k==0 || k==2) {
+  let to=c.pc+2+c.r[n]
+  if k==0 {c.pr=(c.pc+2)&ALL}
+  shJump(mut c,mut m,rom,to)
+ }
+ else if f==2 && k<3 {c.r[n]=if k==0 {c.sr} else if k==1 {c.gbr} else {c.vbr}}
+ else if f==10 && k<3 {c.r[n]=if k==0 {c.high} else if k==1 {c.low} else {c.pr}}
+ else if f==9 {if k==1 {c.sr&=0xf2} else if k==2 {c.r[n]=c.sr&1}}
+ else if f==8 {if k==0 {setT(mut c,false)} else if k==1 {setT(mut c,true)} else if k==2 {c.high=0;c.low=0}}
+ else if f==11 {
+  if k==0 {let to=c.pr;shJump(mut c,mut m,rom,to)}
+  else if k==1 {c.asleep=true}
+  else if k==2 {
+   let sp=c.r[15]
+   let to=shRead(mut c,mut m,rom,sp,2)
+   let sr=shRead(mut c,mut m,rom,sum32(sp,4),2)
+   c.r[15]=sum32(sp,8)
+   c.sr=sr&0x3f3
+   c.ticks+=2
+   shJump(mut c,mut m,rom,to)
+  }
+ }
+ else {shIllegal(mut c,mut m,rom)}
+}
+priv fn shSystem(mut c:Sh2,mut m:Mars,rom:Vec<u8>,op:u64,n:u64,k:u64) {
+ let f=op&15
+ let a=c.r[n]
+ if f==0 {
+  if k==1 {let r=less32(a,1);c.r[n]=r;setT(mut c,r==0)} else {setT(mut c,(a>>31)!=0);c.r[n]=(a<<1)&ALL}
+ }
+ else if f==1 {
+  if k==1 {setT(mut c,a<0x80000000)} else {setT(mut c,(a&1)!=0);c.r[n]=(a>>1)|if k==2 {a&0x80000000} else {0}}
+ }
+ else if f==4 {
+  // Rotates through T, or back into the same register.
+  let low=if k==2 {c.sr&1} else {a>>31}
+  setT(mut c,(a>>31)!=0)
+  c.r[n]=((a<<1)&ALL)|low
+ }
+ else if f==5 {
+  if k==1 {setT(mut c,a!=0 && a<0x80000000)} else {
+   let top=if k==2 {c.sr&1} else {a&1}
+   setT(mut c,(a&1)!=0)
+   c.r[n]=(a>>1)|(top<<31)
+  }
+ }
+ else if f==8 {c.r[n]=(a<<if k==0 {2} else if k==1 {8} else {16})&ALL}
+ else if f==9 {c.r[n]=a>>if k==0 {2} else if k==1 {8} else {16}}
+ else if f==11 {
+  if k==1 {
+   let v=shRead(mut c,mut m,rom,a,0)
+   setT(mut c,v==0)
+   shWrite(mut c,mut m,rom,a,0,v|128)
+   c.ticks+=2
+  } else {
+   if k==0 {c.pr=(c.pc+2)&ALL}
+   shJump(mut c,mut m,rom,a)
+  }
+ }
+ else if f==2 || f==3 {
+  let v=if f==2 {if k==0 {c.high} else if k==1 {c.low} else {c.pr}} else if k==0 {c.sr} else if k==1 {c.gbr} else {c.vbr}
+  let to=less32(a,4)
+  c.r[n]=to
+  shWrite(mut c,mut m,rom,to,2,v)
+ }
+ else if f==6 || f==7 {
+  let v=shRead(mut c,mut m,rom,a,2)
+  c.r[n]=sum32(a,4)
+  shControl(mut c,f==7,k,v)
+ }
+ else if f==10 || f==14 {shControl(mut c,f==14,k,a)}
+ else if f==15 {
+  let x=shRead(mut c,mut m,rom,a,1)
+  c.r[n]=sum32(c.r[n],2)
+  let other=c.r[k]
+  let y=shRead(mut c,mut m,rom,other,1)
+  c.r[k]=sum32(c.r[k],2)
+  c.ticks+=1
+  let p=signed32(widen16(x))*signed32(widen16(y))
+  if (c.sr&2)==0 {shGather(mut c,p)} else {
+   let sum=signed32(c.low)+p
+   if sum>0x7fffffff {c.low=0x7fffffff;c.high|=1} else if sum<0-0x80000000 {c.low=0x80000000;c.high|=1} else {c.low=low32(sum)}
+  }
+ }
+ else {shIllegal(mut c,mut m,rom)}
+}
+priv fn shControl(mut c:Sh2,kind:bool,k:u64,v:u64) {
+ if kind {if k==0 {c.sr=v&0x3f3} else if k==1 {c.gbr=v} else {c.vbr=v}}
+ else if k==0 {c.high=v} else if k==1 {c.low=v} else {c.pr=v}
+}
+pub fn validSh2(c:Sh2,now:u64)->bool {
+ if !within(c.r,16,ALL) || c.pc>ALL || c.pr>ALL || c.gbr>ALL || c.vbr>ALL || c.high>ALL || c.low>ALL || c.sr>0x3ff || c.ticks>now+200000000 || c.ticks+400000000<now ||
+ c.asked>31 || c.mask>15 || c.inner>15 || c.level>15 || c.vector>255 || c.chip.len()!=512 || c.cache.len()!=2048 || c.free>65535 || c.guard>255 ||
+ c.freeAt>c.ticks || c.guardAt>c.ticks || c.ready>c.ticks+100 {return false}
+ true
+}

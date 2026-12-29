@@ -300,6 +300,8 @@ pub fn reset68(mut g:Mega) {
  g.cpu.r[15]=get68(mut g,0,2)
  g.cpu.pc=get68(mut g,4,2)
 }
+// Our own start-up program marks its calls with instructions of its own.
+priv fn biosPlace(g:Mega)->bool {if g.sub {g.cpu.pc<0x6000} else {g.cpu.pc<0x20000}}
 // Runs one instruction, or takes a waiting interrupt.
 pub fn step68(mut g:Mega) {
  let level=megaLevel(g)
@@ -331,6 +333,7 @@ pub fn step68(mut g:Mega) {
  else if line==9 || line==13 {sums68(mut g,op,line==13)}
  else if line==11 {compare68(mut g,op)}
  else if line==14 {turn68(mut g,op)}
+ else if op>=0xff00 && g.cd.own && biosPlace(g) {biosCall(mut g,op&255)}
  else {illegal68(mut g,if line==10 {10} else {11})}
  if g.cpu.odd {
   // A word at an odd address. Few games do this on purpose.

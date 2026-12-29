@@ -1,0 +1,574 @@
+namespace orbit
+
+// Mega-CD: a second 68000 with its own memory, the registers between the two
+// processors, the disc drive and the data path from it. The sprite scaler is
+// in stamp.blood, the sample chip in wave.blood and discs are in disc.blood.
+@derive(std.Json)
+pub struct Cd {
+ // there means the unit is fitted. own means our start-up program runs it.
+ there:bool=false, own:bool=false, stage:u64=0,
+ cpu:Cpu68=Cpu68{}, ticks:u64=0, size:u64=0, running:bool=false, wanted:bool=false,
+ prg:Vec<u8> = [], word:Vec<u8> = [], saved:Vec<u8> = [], regs:Vec<u8> = [], data:Vec<u8> = [], dataRegs:Vec<u64> = [],
+ // Interrupts waiting, one bit for each level.
+ waiting:u64=0, bank:u64=0, hook:u64=0xffff, drawEnd:u64=0, drawing:bool=false,
+ timerAt:u64=0, watchAt:u64=0, discAt:u64=0, moveEnd:u64=0, moving:bool=false,
+ // The chip that decodes sectors.
+ which:u64=0, count:u64=0, from:u64=0, write:u64=0, block:u64=0, head:Vec<u64> = [], flags:u64=0xff, fresh:bool=false, control:u64=0, second:u64=0, ask:u64=0,
+ // The drive: what it does, where it is and what it was last asked.
+ state:u64=0, after:u64=0, wait:u64=0, place:i64=0, report:u64=0, scan:i64=0, ended:bool=false, heardAt:u64=0, audible:bool=false, volume:u64=1024, goal:u64=1024, slide:u64=0,
+ wave:Pcm=Pcm{}, bios:Bios=Bios{},
+ ratio:bool=false, fast:bool=false, open:bool=false, shut:u64=0, mark:str=""
+}
+const SECTOR:u64=166667
+pub fn startCd(mut c:Cd) {
+ c=Cd{there:true,prg:Vec.filled<u8>(0x80000,0),word:Vec.filled<u8>(0x40000,0),saved:blankSaves(),regs:Vec.filled<u8>(128,0),
+  data:Vec.filled<u8>(0x4000,0),dataRegs:Vec.filled<u64>(16,0),head:[0,0,0,0],discAt:SECTOR,cpu:Cpu68{r:Vec.filled<u64>(16,0)}}
+ startPcm(mut c.wave)
+ // The main processor holds the shared memory at first.
+ c.regs[3]=1
+}
+fn reg16(c:Cd,a:u64)->u64 {(c.regs[a].to_u64()<<8)|c.regs[a+1].to_u64()}
+fn setReg16(mut c:Cd,a:u64,v:u64) {c.regs[a]=((v>>8)&255).to_u8();c.regs[a+1]=(v&255).to_u8()}
+
+// Shared memory. In the split layout each processor owns every other word.
+priv fn splitAt(bank:u64,a:u64)->u64 {((a&0x1fffe)<<1)|(bank<<1)|(a&1)}
+// The main processor can also see its half as columns of cells, which is the
+// order the picture unit wants.
+priv fn cellAt(a:u64)->u64 {
+ let at=a&0xffff
+ let tall:u64=if at<0x8000 {8} else if at<0xc000 {7} else if at<0xe000 {6} else {5}
+ if a<0x10000 {tall=8} else {
+  at=a&0xffff
+ }
+ let base:u64=if a<0x10000 {0} else if at<0x8000 {0x10000} else if at<0xc000 {0x18000} else {0x1c000+(at&0x2000)}
+ if a>=0x10000 {tall=if at<0x8000 {7} else if at<0xc000 {6} else {5}}
+ let i=a-base
+ let line=(i>>2)&((1<<tall)-1)
+ let column=i>>(tall+2)
+ base+(line<<8)+(column<<2)+(i&3)
+}
+priv fn wordPlace(c:Cd,a:u64)->u64 {
+ if (c.regs[3]&4)==0 {return a&0x3ffff}
+ let at=a&0x3ffff
+ let bank=(c.regs[3]&1).to_u64()
+ if at<0x20000 {splitAt(bank,at)} else {splitAt(bank,cellAt(at&0x1ffff))}
+}
+pub fn wordRead(c:Cd,a:u64)->u64 {let i=wordPlace(c,a&0x3fffe);(c.word[i].to_u64()<<8)|c.word[i+1].to_u64()}
+
+// The main processor's side of the map, below 400000.
+pub fn cdBus(g:Mega,a:u64)->u64 {
+ if a>=0x200000 {return wordRead(g.cd,a)}
+ let at=a&0x3ffff
+ if at<0x20000 {
+  if at>=0x70 && at<0x74 {return if at<0x72 {0xffff} else {g.cd.hook}}
+  return (g.side.fixed.rom[at].to_u64()<<8)|g.side.fixed.rom[at+1].to_u64()
+ }
+ let i=(g.cd.bank<<17)|(at&0x1ffff)
+ (g.cd.prg[i].to_u64()<<8)|g.cd.prg[i+1].to_u64()
+}
+pub fn cdBusWrite8(mut g:Mega,a:u64,v:u64) {
+ if a>=0x200000 {let i=wordPlace(g.cd,a);g.cd.word[i]=v.to_u8();return}
+ let at=a&0x3ffff
+ if at>=0x20000 {g.cd.prg[(g.cd.bank<<17)|(at&0x1ffff)]=v.to_u8()}
+}
+pub fn cdMain(mut g:Mega,r:u64)->u64 {
+ if r<0x40 && r>=0x10 {return reg16(g.cd,r&0x3e)&if r>=0x30 {0} else {0xffff}}
+ if r==0 {return flag((g.cd.regs[0x33]&4)!=0,0x8000)|flag((g.cd.waiting&4)!=0,256)|flag(g.cd.running,1)|flag(g.cd.wanted,2)}
+ if r==2 {return (g.cd.regs[2].to_u64()<<8)|(g.cd.bank<<6)|(g.cd.regs[3]&7).to_u64()}
+ if r==4 {return g.cd.regs[4].to_u64()<<8}
+ if r==6 {return g.cd.hook}
+ if r==8 {return if (g.cd.regs[4]&7)==2 {hostWord(mut g.cd)} else {0}}
+ if r==0xc {return watch(g.cd,g.cd.ticks)}
+ if r==0xe {return reg16(g.cd,14)}
+ 0
+}
+pub fn cdMainWrite(mut g:Mega,r:u64,v:u64) {
+ // Writes arrive one byte at a time.
+ if r==0 {if (v&1)!=0 && (g.cd.regs[0x33]&4)!=0 {g.cd.waiting|=4}}
+ else if r==1 {
+  let run=(v&1)!=0
+  if run && !g.cd.running {
+   let c=Cpu68{r:Vec.filled<u64>(16,0)}
+   c.r[15]=prgLong(g.cd,0)
+   c.pc=prgLong(g.cd,4)
+   g.cd.cpu=move c
+  }
+  g.cd.running=run
+  g.cd.wanted=(v&2)!=0
+ }
+ else if r==2 {g.cd.regs[2]=v.to_u8()}
+ else if r==3 {
+  g.cd.bank=(v>>6)&3
+  if (g.cd.regs[3]&4)!=0 {if (v&2)==0 {g.cd.regs[3]|=2}}
+  else if (v&2)!=0 {g.cd.regs[3]=(g.cd.regs[3]&0xfc)|2}
+ }
+ else if r==6 {g.cd.hook=(g.cd.hook&255)|(v<<8)}
+ else if r==7 {g.cd.hook=(g.cd.hook&0xff00)|v}
+ else if r==14 || r==15 {g.cd.regs[14]=v.to_u8()}
+ else if r>=16 && r<32 {g.cd.regs[r]=v.to_u8()}
+}
+pub fn prgLong(c:Cd,a:u64)->u64 {(c.prg[a].to_u64()<<24)|(c.prg[a+1].to_u64()<<16)|(c.prg[a+2].to_u64()<<8)|c.prg[a+3].to_u64()}
+
+// The second processor's side.
+priv fn dotPlace(c:Cd,a:u64)->u64 {splitAt((c.regs[3]&1).to_u64()^1,(a&0x3ffff)>>1)}
+// Pixels may give way to what is there, or the other way round.
+priv fn dotMix(old:u8,v:u8,how:u8)->u8 {
+ if how==1 {return ((if (old&0xf0)!=0 {old} else {v})&0xf0)|((if (old&15)!=0 {old} else {v})&15)}
+ if how==2 {return ((if (v&0xf0)!=0 {v} else {old})&0xf0)|((if (v&15)!=0 {v} else {old})&15)}
+ v
+}
+pub fn drawDots(mut c:Cd,i:u64,v:u8) {let how=(c.regs[3]>>3)&3;c.word[i]=dotMix(c.word[i],v,how)}
+pub fn subRead(mut g:Mega,a:u64)->u64 {
+ let at=a&0xffffe
+ if at<0x80000 {return (g.cd.prg[at].to_u64()<<8)|g.cd.prg[at+1].to_u64()}
+ if at<0xc0000 {
+  if (g.cd.regs[3]&4)==0 {let i=at&0x3ffff;return (g.cd.word[i].to_u64()<<8)|g.cd.word[i+1].to_u64()}
+  let b=g.cd.word[dotPlace(g.cd,at)].to_u64()
+  return ((b&0xf0)<<4)|(b&15)
+ }
+ if at<0xe0000 {
+  if (g.cd.regs[3]&4)==0 {return 0xffff}
+  let i=splitAt((g.cd.regs[3]&1).to_u64()^1,at&0x1ffff)
+  return (g.cd.word[i].to_u64()<<8)|g.cd.word[i+1].to_u64()
+ }
+ let hi=subRead8(mut g,a&0xfffffe)
+ (hi<<8)|subRead8(mut g,a|1)
+}
+pub fn subRead8(mut g:Mega,a:u64)->u64 {
+ let at=a&0xfffff
+ if at<0xe0000 {
+  let w=subRead(mut g,a)
+  return if (a&1)==0 {w>>8} else {w&255}
+ }
+ if at<0xf0000 {return if (at&1)==1 {g.cd.saved[(at>>1)&8191].to_u64()} else {255}}
+ if at<0xf8000 {return if (at&1)==1 {waveRead(g.cd.wave,(at>>1)&0x1fff)} else {255}}
+ gateRead(mut g.cd,g.ticks,at&0x1ff)
+}
+pub fn subWrite(mut g:Mega,a:u64,v:u64) {
+ let at=a&0xffffe
+ if at<0x80000 {
+  if at<g.cd.regs[2].to_u64()*512 {return}
+  g.cd.prg[at]=(v>>8).to_u8()
+  g.cd.prg[at+1]=(v&255).to_u8()
+  return
+ }
+ if at<0xe0000 {subWrite8(mut g,at,v>>8);subWrite8(mut g,at+1,v&255);return}
+ if at>=0xf8000 {
+  let r=at&0x1ff
+  gateWrite(mut g,r,v>>8,true)
+  gateWrite(mut g,r+1,v&255,true)
+  return
+ }
+ subWrite8(mut g,at+1,v&255)
+}
+pub fn subWrite8(mut g:Mega,a:u64,v:u64) {
+ let at=a&0xfffff
+ let b=v.to_u8()
+ if at<0x80000 {if at>=g.cd.regs[2].to_u64()*512 {g.cd.prg[at]=b};return}
+ if at<0xc0000 {
+  if (g.cd.regs[3]&4)==0 {g.cd.word[at&0x3ffff]=b;return}
+  let i=dotPlace(g.cd,at)
+  let old=g.cd.word[i]
+  let how=(g.cd.regs[3]>>3)&3
+  let old4=if (at&1)==0 {old>>4} else {old&15}
+  let new4=dotMix(old4,b&15,how)&15
+  g.cd.word[i]=if (at&1)==0 {(new4<<4)|(old&15)} else {(old&0xf0)|new4}
+  return
+ }
+ if at<0xe0000 {
+  if (g.cd.regs[3]&4)!=0 {g.cd.word[splitAt((g.cd.regs[3]&1).to_u64()^1,at&0x1ffff)]=b}
+  return
+ }
+ if at<0xf0000 {
+  if (at&1)==1 && g.cd.saved[(at>>1)&8191]!=b {g.cd.saved[(at>>1)&8191]=b;g.changed=true}
+  return
+ }
+ if at<0xf8000 {if (at&1)==1 {waveCatch(mut g.cd.wave,g.ticks);waveWrite(mut g.cd.wave,(at>>1)&0x1fff,v)};return}
+ gateWrite(mut g,at&0x1ff,v,false)
+}
+priv fn watch(c:Cd,now:u64)->u64 {((now-if c.watchAt>now {now} else {c.watchAt})/384)&0xfff}
+priv fn gateRead(mut c:Cd,now:u64,r:u64)->u64 {
+ if r>=128 {return 0}
+ if r==1 {return 1}
+ if r==3 {return (c.regs[3]&31).to_u64()}
+ if r==5 {return c.which}
+ if r==7 {return decoderRead(mut c)}
+ if r==8 {return if (c.regs[4]&7)==3 {let w=hostWord(mut c);c.regs[9]=(w&255).to_u8();w>>8} else {0}}
+ if r==12 {return watch(c,now)>>8}
+ if r==13 {return watch(c,now)&255}
+ if r==0x34 {return 0}
+ if r==0x58 {return if c.drawing {128} else {0}}
+ if r>=0x50 && r<0x58 {
+  // One bit of a letter becomes a whole pixel in either colour.
+  let bits=(reg16(c,0x4e)>>(12-((r-0x50)>>1)*4))&15
+  let two=if (r&1)==0 {bits>>2} else {bits&3}
+  let ink=c.regs[0x4d].to_u64()
+  return ((if (two&2)!=0 {ink>>4} else {ink&15})<<4)|if (two&1)!=0 {ink>>4} else {ink&15}
+ }
+ c.regs[r].to_u64()
+}
+priv fn gateWrite(mut g:Mega,r:u64,v:u64,pair:bool) {
+ if r>=128 {return}
+ let b=v.to_u8()
+ if r==0 {g.cd.regs[0]=b&3;return}
+ if r==1 {
+  // Resets the drive and its decoder.
+  if (v&1)==0 {g.cd.state=0;g.cd.wait=0;g.cd.control=0;g.cd.ask=0}
+  return
+ }
+ if r==2 {return}
+ if r==3 {
+  let old=g.cd.regs[3]
+  if (b&4)!=0 {
+   let dmna=if (old&4)!=0 && (old&1)==(b&1) {old&2} else {0}
+   g.cd.regs[3]=(b&0x1d)|dmna
+  } else if (old&4)!=0 {
+   // Back to one block: it goes to whoever was meant to have it.
+   g.cd.regs[3]=(b&0x18)|if (b&1)!=0 || (old&1)!=0 {1} else {2}
+  } else if (b&1)!=0 {g.cd.regs[3]=(b&0x18)|1} else {g.cd.regs[3]=(b&0x18)|(old&3)}
+  return
+ }
+ if r==4 {g.cd.regs[4]=b&7;return}
+ if r==5 {g.cd.which=v&15;return}
+ if r==7 {decoderWrite(mut g,v);return}
+ if r==12 || r==13 {g.cd.watchAt=g.ticks;return}
+ if r==14 {if !pair {g.cd.regs[15]=b};return}
+ if r>=16 && r<32 {return}
+ if r==0x31 {g.cd.regs[r]=b;g.cd.timerAt=if v==0 {0} else {g.ticks+(v+1)*384};return}
+ if r==0x33 {g.cd.regs[r]=b&0x7e;g.cd.waiting&=v;return}
+ if r==0x34 || r==0x35 {
+  g.cd.regs[r]=b
+  if r==0x35 {g.cd.volume=(reg16(g.cd,0x34)>>4)&0x7ff;g.cd.goal=g.cd.volume}
+  return
+ }
+ if r==0x37 {g.cd.regs[r]=b&4;return}
+ if r>=0x38 && r<0x42 {return}
+ if r>=0x42 && r<0x4c {
+  g.cd.regs[r]=b&15
+  if r==0x4b {driveCommand(mut g)}
+  return
+ }
+ if r>=0x50 && r<0x58 {return}
+ if r==0x58 {return}
+ if r==0x59 {g.cd.regs[r]=b&7;return}
+ g.cd.regs[r]=b
+ if r==0x67 {drawStamps(mut g)}
+}
+pub fn cdLevel(g:Mega)->u64 {
+ let on=g.cd.waiting&(g.cd.regs[0x33].to_u64()|0)
+ if on==0 {return 0}
+ for i in 0..6 {let n=6-i;if (on&(1<<n))!=0 {return n}}
+ 0
+}
+pub fn cdTaken(mut g:Mega,level:u64) {g.cd.waiting&=127^(1<<level)}
+
+// The sector decoder. It writes each sector into a ring of 16 KB, and a
+// transfer then moves part of it to one of five places.
+priv fn decoderRead(mut c:Cd)->u64 {
+ let r=c.which
+ if r!=0 {c.which=(r+1)&15}
+ if r==1 {return (c.flags&0xf0)|flag(!c.moving,8)|5|flag(!c.moving,2)}
+ if r==2 {return c.count&255}
+ if r==3 {return ((c.count>>8)&15)|flag((c.flags&64)==0,0xf0)}
+ if r>=4 && r<8 {return if (c.second&1)!=0 {0} else {c.head[r-4]}}
+ if r==8 {return c.block&255}
+ if r==9 {return (c.block>>8)&255}
+ if r==10 {return c.write&255}
+ if r==11 {return (c.write>>8)&255}
+ if r==12 {return 128}
+ if r==14 {return (c.second&8)|(c.second&4)}
+ if r==15 {
+  let v=flag(!c.fresh,128)
+  c.fresh=false
+  c.flags|=32
+  c.waiting&=0x5f
+  return v
+ }
+ 0xff
+}
+priv fn decoderWrite(mut g:Mega,v:u64) {
+ let r=g.cd.which
+ if r!=0 {g.cd.which=(r+1)&15}
+ if r==1 {
+  g.cd.ask=v
+  // Turning the output off ends a transfer.
+  if (v&2)==0 {g.cd.moving=false;g.cd.regs[4]&=7}
+  if (g.cd.flags&32)==0 && (v&32)!=0 {g.cd.waiting|=32}
+ }
+ else if r==2 {g.cd.count=(g.cd.count&0xf00)|v}
+ else if r==3 {g.cd.count=(g.cd.count&255)|((v&15)<<8)}
+ else if r==4 {g.cd.from=(g.cd.from&0xff00)|v}
+ else if r==5 {g.cd.from=(g.cd.from&255)|(v<<8)}
+ else if r==6 {if (g.cd.ask&2)!=0 {beginMove(mut g)}}
+ else if r==7 {g.cd.flags|=64;g.cd.waiting&=0x5f}
+ else if r==8 {g.cd.write=(g.cd.write&0xff00)|v}
+ else if r==9 {g.cd.write=(g.cd.write&255)|(v<<8)}
+ else if r==10 {g.cd.control=v}
+ else if r==11 {g.cd.second=v}
+ else if r==12 {g.cd.block=(g.cd.block&0xff00)|v}
+ else if r==13 {g.cd.block=(g.cd.block&255)|(v<<8)}
+ else if r==15 {
+  g.cd.control=0
+  g.cd.second=0
+  g.cd.ask=0
+  g.cd.flags=0xff
+  g.cd.fresh=false
+  g.cd.moving=false
+  g.cd.regs[4]&=7
+ }
+}
+pub fn beginMove(mut g:Mega) {
+ g.cd.regs[4]&=7
+ let kind=g.cd.regs[4]&7
+ let n=g.cd.count+1
+ g.cd.moving=true
+ // Either processor can also take the words itself.
+ if kind==2 || kind==3 {g.cd.regs[4]|=64;g.cd.moveEnd=0;return}
+ let to=reg16(g.cd,10)<<3
+ for i in 0..n {
+  let v=g.cd.data[(g.cd.from+i)&0x3fff]
+  if kind==4 {
+   waveCatch(mut g.cd.wave,g.ticks)
+   let at=(((to>>1)&0xfff)+i)&0xfff
+   waveWrite(mut g.cd.wave,0x1000|at,v.to_u64())
+  } else if kind==5 {g.cd.prg[(to+i)&0x7ffff]=v}
+  else if kind==7 {
+   if (g.cd.regs[3]&4)==0 {g.cd.word[(to+i)&0x3ffff]=v} else {let at=splitAt((g.cd.regs[3]&1).to_u64()^1,(to+i)&0x1ffff);g.cd.word[at]=v}
+  }
+ }
+ g.cd.from=(g.cd.from+n)&65535
+ setReg16(mut g.cd,10,((to+n)>>3)&65535)
+ g.cd.count=0xfff
+ g.cd.moveEnd=g.ticks+n*if g.cd.fast {1} else {6}
+}
+priv fn moveDone(mut c:Cd) {
+ c.moving=false
+ c.moveEnd=0
+ c.flags&=0xbf
+ c.regs[4]=(c.regs[4]&7)|128
+ if (c.ask&64)!=0 {c.waiting|=32}
+}
+priv fn hostWord(mut c:Cd)->u64 {
+ if (c.regs[4]&64)==0 {return 0}
+ let v=(c.data[c.from&0x3fff].to_u64()<<8)|c.data[(c.from+1)&0x3fff].to_u64()
+ c.from=(c.from+2)&65535
+ if c.count<2 || c.count>0xfff {c.count=0xfff;moveDone(mut c)} else {c.count-=2}
+ v
+}
+fn bcd(v:u64)->u64 {((v/10)<<4)|(v%10)}
+// A sector comes in from the disc.
+pub fn decodeSector(mut g:Mega,lba:u64) {
+ let d=g.disc.view(lba)
+ if d==65535 {return}
+ for i in 0..4 {g.cd.head[i]=g.disc.near[d+12+i].to_u64()}
+ g.cd.fresh=true
+ g.cd.flags&=0xdf
+ if (g.cd.ask&32)!=0 {g.cd.waiting|=32}
+ if (g.cd.control&4)==0 {return}
+ g.cd.block=(g.cd.block+2352)&65535
+ g.cd.write=(g.cd.write+2352)&65535
+ for i in 0..2340 {g.cd.data[(g.cd.block+i)&0x3fff]=g.disc.near[d+12+i]}
+}
+
+// The drive. States: 0 stopped, 1 playing, 2 seeking, 3 scanning, 4 paused,
+// 5 open, 9 reading contents, 11 empty, 12 at the end.
+priv fn dataHere(g:Mega)->bool {let t=g.disc.trackAt(g.cd.place);t<g.disc.tracks.len() && g.disc.tracks[t].data}
+pub fn seekDrive(mut g:Mega,to:i64,after:u64) {
+ let far=if to>g.cd.place {to-g.cd.place} else {g.cd.place-to}
+ // A short hop takes a few frames and crossing the disc about a second.
+ let frames=(far*70/270000).to_u64()+8
+ g.cd.wait=if g.cd.fast {2} else {frames}
+ g.cd.place=to
+ g.cd.state=2
+ g.cd.after=after
+ g.cd.audible=false
+}
+priv fn driveCommand(mut g:Mega) {
+ let r=g.cd.regs.clone()
+ let kind=r[0x42+0].to_u64()
+ let msf=((r[0x42+2].to_u64()*10+r[0x42+3].to_u64())*60+r[0x42+4].to_u64()*10+r[0x42+5].to_u64())*75+r[0x42+6].to_u64()*10+r[0x42+7].to_u64()
+ let to=msf.to_i64()-150
+ let ready=g.disc.tracks.len()>0 && !g.cd.open
+ if kind==0 {if g.cd.report==15 {g.cd.report=0}}
+ else if kind==1 {g.cd.state=if ready {0} else if g.cd.open {5} else {11};g.cd.report=15;g.cd.audible=false;g.cd.wait=0}
+ else if kind==2 {g.cd.report=r[0x42+3].to_u64()|(r[0x42+4].to_u64()<<8)|(r[0x42+5].to_u64()<<4)}
+ else if !ready {g.cd.report=15}
+ else if kind==3 {seekDrive(mut g,to,1);g.cd.report=15}
+ else if kind==4 {seekDrive(mut g,to,4);g.cd.report=15}
+ else if kind==6 {g.cd.state=4;g.cd.wait=0;g.cd.audible=false;g.cd.report=15}
+ else if kind==7 {g.cd.state=1;g.cd.report=15}
+ else if kind==8 {g.cd.state=3;g.cd.scan=20;g.cd.report=15}
+ else if kind==9 {g.cd.state=3;g.cd.scan=0-20;g.cd.report=15}
+ else if kind==12 {g.cd.open=false;g.cd.state=0;g.cd.report=15}
+ else if kind==13 {g.cd.state=5;g.cd.report=15}
+ driveReport(mut g)
+}
+priv fn putTime(mut c:Cd,lba:i64) {
+ let t=if lba<0 {0} else {lba.to_u64()}
+ let m=t/4500
+ let s=t/75%60
+ let f=t%75
+ let list:Vec<u64> = [m/10%10,m%10,s/10,s%10,f/10,f%10]
+ for i in 0..6 {c.regs[0x3a+i]=list[i].to_u8()}
+}
+priv fn driveReport(mut g:Mega) {
+ for i in 0..10 {g.cd.regs[0x38+i]=0}
+ let state=if g.disc.tracks.len()==0 {if g.cd.open {5} else {11}} else {g.cd.state}
+ g.cd.regs[0x38]=(state&15).to_u8()
+ let kind=if state==2 {15} else {g.cd.report&15}
+ g.cd.regs[0x39]=kind.to_u8()
+ let count=g.disc.tracks.len()
+ let t=g.disc.trackAt(g.cd.place)
+ if count>0 {
+  let data=t<count && g.disc.tracks[t].data
+  if kind==0 {putTime(mut g.cd,g.cd.place+150);g.cd.regs[0x40]=if data {4} else {0}}
+  else if kind==1 {
+   let start=if t<count {g.disc.tracks[t].start} else {0}
+   let away=g.cd.place-start
+   putTime(mut g.cd,if away<0 {0-away} else {away})
+   g.cd.regs[0x40]=if data {4} else {0}
+  } else if kind==2 {g.cd.regs[0x3a]=((t+1)/10).to_u8();g.cd.regs[0x3b]=((t+1)%10).to_u8()}
+  else if kind==3 {putTime(mut g.cd,g.disc.last+150)}
+  else if kind==4 {g.cd.regs[0x3b]=1;g.cd.regs[0x3c]=(count/10).to_u8();g.cd.regs[0x3d]=(count%10).to_u8()}
+  else if kind==5 {
+   let k=((g.cd.report>>8)&15)*10+((g.cd.report>>4)&15)
+   if k>=1 && k<=count {
+    putTime(mut g.cd,g.disc.tracks[k-1].start+150)
+    if g.disc.tracks[k-1].data {g.cd.regs[0x3e]|=8}
+   }
+   g.cd.regs[0x40]=(k%10).to_u8()
+  }
+ }
+ let sum:u64=0
+ for i in 0..9 {sum+=g.cd.regs[0x38+i].to_u64()}
+ g.cd.regs[0x41]=((sum^15)&15).to_u8()
+}
+// Seventy-five times a second the drive moves on by one sector.
+priv fn driveStep(mut g:Mega) {
+ let audible=false
+ // A new disc went in, and the tray takes two seconds to close.
+ if g.cd.shut>0 {
+  g.cd.shut-=1
+  if g.cd.shut==0 {g.cd.open=false;g.cd.state=0;g.cd.report=0;g.cd.place=0;g.cd.wait=0}
+ }
+ if g.cd.wait>0 {
+  // The host reads ahead during a seek. Wait for it if it needs longer.
+  if g.cd.wait>1 || g.disc.ready(g.cd.place) {g.cd.wait-=1}
+  if g.cd.wait==0 {g.cd.state=g.cd.after}
+ }
+ if g.cd.state==1 && g.cd.wait==0 {
+  if g.cd.place>=g.disc.last {g.cd.state=12;g.cd.ended=true}
+  else if g.disc.ready(g.cd.place) {
+   let data=dataHere(g)
+   let go= !g.cd.own || biosSector(mut g,data)
+   if !g.cd.own && data && (g.cd.control&128)!=0 && g.cd.place>=0 {let at=g.cd.place.to_u64();decodeSector(mut g,at)}
+   if go && g.cd.state==1 && g.cd.wait==0 {
+    audible= !data
+    g.cd.place+=1
+   }
+  }
+ } else if g.cd.state==3 {
+  g.cd.place+=g.cd.scan
+  if g.cd.place<0 {g.cd.place=0}
+  if g.cd.place>=g.disc.last {g.cd.place=g.disc.last-1;g.cd.state=4}
+ }
+ g.cd.audible=audible
+ g.cd.heardAt=g.ticks
+ // Volume moves towards what our own start-up program was asked for.
+ if g.cd.volume!=g.cd.goal && g.cd.slide>0 {
+  let by=g.cd.slide
+  if g.cd.volume<g.cd.goal {g.cd.volume=if g.cd.goal-g.cd.volume<by {g.cd.goal} else {g.cd.volume+by}}
+  else {g.cd.volume=if g.cd.volume-g.cd.goal<by {g.cd.goal} else {g.cd.volume-by}}
+ }
+ driveReport(mut g)
+ if (g.cd.regs[0x37]&4)!=0 && !g.cd.own {g.cd.waiting|=16}
+}
+// Everything on the second processor's clock that is not an instruction.
+priv fn cdEvents(mut g:Mega) {
+ while g.ticks>=g.cd.discAt {
+  // Quicker reading only applies to data. Music keeps its speed.
+  let quick=g.cd.fast && dataHere(g) && g.cd.state<=2
+  g.cd.discAt+=if quick {SECTOR/4} else {SECTOR}
+  driveStep(mut g)
+ }
+ if g.cd.timerAt!=0 && g.ticks>=g.cd.timerAt {
+  g.cd.timerAt+=(g.cd.regs[0x31].to_u64()+1)*384
+  g.cd.waiting|=8
+ }
+ if g.cd.drawing && g.ticks>=g.cd.drawEnd {g.cd.drawing=false;setReg16(mut g.cd,0x64,0);g.cd.waiting|=2}
+ if g.cd.moving && g.cd.moveEnd!=0 && g.ticks>=g.cd.moveEnd {moveDone(mut g.cd)}
+ g.cd.waiting&=g.cd.regs[0x33].to_u64()
+}
+priv fn swapCpu(mut g:Mega) {
+ std.mem.swap(mut g.cpu,mut g.cd.cpu)
+ let t=g.ticks
+ g.ticks=g.cd.ticks
+ g.cd.ticks=t
+ // Only the main processor reads its instructions straight from the image.
+ let size=g.size
+ g.size=g.cd.size
+ g.cd.size=size
+ g.sub= !g.sub
+}
+// Runs the second processor up to the present.
+pub fn cdCatch(mut g:Mega) {
+ let goal=if g.cd.ratio {g.ticks*125/76} else {g.ticks*44/27}
+ if g.cd.ticks+100>goal {return}
+ swapCpu(mut g)
+ while g.ticks<goal {
+  let stop=if goal>g.ticks+400 {g.ticks+400} else {goal}
+  if g.cd.running && !g.cd.wanted {while g.ticks<stop {step68(mut g)}} else {g.ticks=stop}
+  cdEvents(mut g)
+ }
+ swapCpu(mut g)
+ waveCatch(mut g.cd.wave,g.cd.ticks)
+ let l=g.cd.wave.left
+ let r=g.cd.wave.right
+ if g.cd.audible {
+  let i=(g.cd.ticks-g.cd.heardAt)*588/SECTOR
+  let d=g.disc.view((if g.cd.place>0 {g.cd.place-1} else {0}).to_u64())
+  if d!=65535 && i<588 {
+   l+=discLevel(g.disc.near,d+i*4,g.cd.volume)
+   r+=discLevel(g.disc.near,d+i*4+2,g.cd.volume)
+  }
+ }
+ g.side.extraL=l
+ g.side.extraR=r
+}
+priv fn discLevel(d:Vec<u8>,at:u64,volume:u64)->i64 {
+ let v=(d[at].to_i64()|(d[at+1].to_i64()<<8))
+ let s=if v>32767 {v-65536} else {v}
+ s*volume.to_i64()/1024
+}
+
+// Puts another disc in while the machine runs.
+pub fn changeDisc(mut g:Mega,move d:Disc,now:bool) {
+ g.cd.mark=d.key.clone()
+ g.disc=move d
+ g.cd.audible=false
+ g.cd.place=0
+ g.cd.wait=0
+ g.cd.state=if now {0} else {5}
+ g.cd.open= !now
+ g.cd.shut=if now {0} else {150}
+ g.cd.bios.reading=false
+ g.cd.bios.slots.clear()
+}
+priv fn validBios(b:Bios)->bool {
+ b.slots.len()<=SLOTS && b.fresh<=SLOTS && b.left<1000000 && b.left>0-2 && b.mode<=3 && b.track<100 && b.master<=1024 && b.held<=4095 && b.page<=1 && b.frame<1000000000 &&
+ b.line<=1 && b.busy<1000000000000000 && b.spin<1000000000 && b.pulse<=208 && within(b.bars,b.bars.len(),104) && (b.bars.len()==9 || b.bars.len()==0) && within(b.slots,b.slots.len(),SLOTS)
+}
+pub fn validCd(now:Mega,g:Mega)->bool {
+ let c=g.cd
+ if c.there!=now.cd.there || g.sub {return false}
+ if !c.there {return true}
+ let far=g.ticks*125/76
+ if c.own!=now.cd.own || c.size!=0 || c.prg.len()!=0x80000 || c.word.len()!=0x40000 || c.saved.len()!=8192 || c.regs.len()!=128 || c.data.len()!=0x4000 || !within(c.dataRegs,16,255) ||
+ !within(c.head,4,255) || c.stage>7 || (c.stage==2 && c.bios.bars.len()!=9) || c.waiting>127 || c.bank>3 || c.hook>65535 || c.which>15 || c.count>4096 || c.from>65535 || c.write>65535 || c.block>65535 || c.flags>255 || c.control>255 || c.second>255 || c.ask>255 ||
+ c.state>15 || c.after>15 || c.wait>10000 || c.place<0 || c.place>450000 || c.report>4095 || c.scan>100 || c.scan<0-100 || c.volume>2047 || c.goal>2047 || c.slide>1024 || c.shut>1000 ||
+ c.ticks>far+1000000 || c.discAt>c.ticks+1000000 || c.discAt+1000000<c.ticks || c.heardAt>c.ticks || c.heardAt+2000000<c.ticks || c.timerAt>c.ticks+1000000 || c.drawEnd>c.ticks+100000000 || c.watchAt>c.ticks+1000000 {return false}
+ let p=c.cpu
+ if !within(p.r,16,0xffffffff) || p.spare>0xffffffff || p.pc>0xffffffff || p.high>255 || p.f>31 || p.lost>0xffffffff || p.op>65535 || p.at>0xffffffff {return false}
+ // A game that ran for hours keeps a fixed ratio between the two clocks.
+ validBios(c.bios) && validPcm(c.wave,c.ticks+1000000)
+}
