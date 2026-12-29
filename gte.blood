@@ -10,6 +10,7 @@ pub struct Gte {
  // Turning, light and colour matrices, nine numbers each. Then the
  // translation, background and far colours, three each, and three zeros.
  m:Vec<i64> = [], t:Vec<i64> = [],
+ fineX:u64=0, fineY:u64=0,
  ofx:i64=0, ofy:i64=0, h:u64=0, dqa:i64=0, dqb:i64=0, zsf3:i64=0, zsf4:i64=0
 }
 pub fn freshGte()->Gte {
@@ -223,8 +224,13 @@ priv fn project(mut g:Gte,i:u64,sf:i64,lm:bool,last:bool) {
  let q=gteDivide(g.h,g.sz[3].to_u64())
  if q==0x20000 {g.flag|=0x20000;q=0x1ffff}
  let n=q.to_i64()
- let sx=total(mut g,n*g.ir[1]+g.ofx)>>16
- let sy=total(mut g,n*g.ir[2]+g.ofy)>>16
+ let sx=total(mut g,n*g.ir[1]+g.ofx)
+ let sy=total(mut g,n*g.ir[2]+g.ofy)
+ // The parts of a pixel that the console drops, for the graphics card.
+ g.fineX=((g.fineX<<16)&0xffffffffffff)|(sx&65535).to_u64()
+ g.fineY=((g.fineY<<16)&0xffffffffffff)|(sy&65535).to_u64()
+ sx=sx>>16
+ sy=sy>>16
  if sx<0-1024 {sx=0-1024;g.flag|=0x4000} else if sx>1023 {sx=1023;g.flag|=0x4000}
  if sy<0-1024 {sy=0-1024;g.flag|=0x2000} else if sy>1023 {sy=1023;g.flag|=0x2000}
  pushPoint(mut g,sx,sy)

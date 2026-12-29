@@ -1,4 +1,4 @@
-# Blood Arcade 0.13.2 for Windows x64
+# Blood Arcade 0.14.0 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -98,6 +98,7 @@ Press **F7** during a PlayStation game for these choices:
 - **Faster loading** and **Quick start** work as for the Mega-CD. Faster loading leaves films and disc music at their own speed.
 - **Start-up** chooses the program that starts discs. To use an original BIOS, put the 512 KB file in the BIOS folder beside the executable and click until its name shows. It applies the next time you start a disc.
 - **Change disc** opens the lid and puts in another disc from your library.
+- **Vibration** passes on what the game asks of the controller. Many games only use it once the sticks are on and their own option is set.
 
 Each game has two memory cards to itself, stored in Saves as .sav and .2.sav in the plain 128 KB format that other programs call .mcr. Discs named (Disc 1), (Disc 2) and so on share their cards. Snapshots are larger than on the other systems, from about 4 MB each.
 
@@ -134,6 +135,8 @@ Click **Graphics** or press **F4** during play. Changes preview immediately, eve
 - **NES**, **Master System**, **Mega Drive**, **32X**, **Mega-CD**, **PC Engine** and **PlayStation** use their own television colours, so they have no palette or LCD correction.
 - **LCD grid** and **Ghosting** each have Off, Light, Medium and Strong settings. The grid needs at least 3x enlargement in both directions. Ghosting blends successive displayed frames and stops accumulating while paused.
 - **TV look** on the consoles adds the lines, colour stripes and soft glow of a television, soft or strong. It needs the graphics card and a picture at least twice the original size.
+- **Sharper 3D** on the PlayStation draws the picture again on the graphics card at 2, 4 or 8 times the original size. The start is 4x. Films, and pictures shown while rewinding, stay at their own size, and Ghosting has no effect on the sharper picture. Turn it off if a game shows faults, or hold **C** to compare.
+- **Steady shapes** goes with it. The console rounded every point to a whole pixel, which makes shapes tremble and textures bend. This keeps the exact places. Turn it off if shapes show gaps.
 - **Reset graphics** clears the shared grid and ghosting settings and resets the active system's palette or colour correction.
 
 Effects default to off and apply only during presentation. Save slots, automatic resume previews and rewind checkpoints retain the unfiltered frame.
@@ -212,9 +215,9 @@ The processor matched public test data in all but one of 51,200 cases, including
 
 ### PlayStation
 
-This is the first version with the PlayStation, and **no commercial game has been tried yet**. Expect some games to stop or show faults. It has been checked with public test programs and small homemade ones: the processor and 3D maths matched results recorded on a real console, five pictures matched a console exactly, and 3D scenes, films, streamed sound, disc music and memory cards worked. Included are the processor, 3D unit, graphics, all 24 voices with echo, films, disc music and compressed disc sound, controllers with sticks and memory cards.
+Metal Gear Solid is the first commercial game known to start. Few others have been tried, so expect some to stop or show faults. It has been checked with public test programs and small homemade ones: the processor and 3D maths matched results recorded on a real console, five pictures matched a console exactly, and 3D scenes, films, streamed sound, disc music and memory cards worked. Included are the processor, 3D unit, graphics, all 24 voices with echo, films, disc music and compressed disc sound, controllers with sticks and memory cards.
 
-Pictures are drawn at the console's own resolution by the processor. The graphics card enlarges them as it does for every system. Not supported yet: vibration, light guns, mice, adapters for more than two players, the link cable and discs with special copy protection. The option for an original BIOS is untested because no file was at hand.
+The processor draws every picture at the console's own resolution, and games only see that one. With Sharper 3D the graphics card draws the same shapes again, larger, for the screen. Not supported yet: light guns, mice, adapters for more than two players, the link cable and discs with special copy protection. The option for an original BIOS is untested because no file was at hand.
 
 ### Game Boy and Game Boy Color
 
@@ -230,6 +233,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - controls.blood holds the input model: button lists, profiles, shortcuts, stick and trigger handling and turbo. remap.blood draws the Controls screen and on-screen letters. A session names its own buttons in controlsFor.
 - menu.blood lists the player's controls for controller focus.
 - glass.blood draws the picture through the graphics card and holds the TV look.
+- sheet.blood notes PlayStation drawing for the graphics card and sharp.blood draws it there. sheettest.blood holds tests.
 - graphics.blood applies palette mapping, colour correction, temporal blending and LCD grid shading to a separate presentation buffer.
 - display.blood handles frame layout, player preferences and the performance meter. Each session supplies its source dimensions and native frame rate as rate divided by period.
 - timeline.blood owns a bounded generic rewind buffer. slots.blood defines the generic save container, preview model and slot controls. Future cores provide checkpoint capture, validation, restoration and a frame with its own dimensions.
