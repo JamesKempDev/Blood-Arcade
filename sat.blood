@@ -541,7 +541,7 @@ pub fn satFrame(mut s:Saturn) {
    satSignal(mut s.b,1)
    s.b.slaveAsk&=2
    s.b.now=start
-   if vdp1Swap(mut s.b.v1) {vdp1Start(mut s.b)}
+   vdp1Dark(mut s.b.v1)
   }
   if s.line==tall {
    s.b.v2.vblank=true
@@ -549,6 +549,12 @@ pub fn satFrame(mut s:Saturn) {
    askSlave(mut s,1)
   }
   satRun(mut s,start+length*3/4)
+  // The sides change at the end of the first line, so a game can still ask
+  // for it in the interrupt that begins the picture.
+  if s.line==0 {
+   s.b.now=s.now
+   if vdp1Swap(mut s.b.v1) {vdp1Start(mut s.b)}
+  }
   if s.line<tall {drawSat(mut s.b,mut s.fixed.pixels,s.line,tall)}
   s.b.v2.hblank=true
   s.b.now=s.now
