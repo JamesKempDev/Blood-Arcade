@@ -286,11 +286,11 @@ test "the Mega Drive rewinds, saves and refuses damaged snapshots" {
 test "every default button is free, and shorter lines from older versions still load" {
  for system in systemNames() {
   let controls=controlsFor(system)
-  assert soundProfile(freshProfile(system,controls),controls.len()) && controls.len()<=15
+  assert soundProfile(freshProfile(system,controls),controls.len()) && controls.len()<=16
  }
  let old="Player 2=73:1,75:2,74:4,76:8,79:4096,85:8192,89:32,78:16,0:131072,0:65536"
  let p=readProfile([old],"Player 2",controlsFor("Player 2"))
- assert p.binds.len()==14 && p.binds[7].key==78 && p.binds[10].key==0 && p.binds[10].pad==PAD_X
+ assert p.binds.len()==16 && p.binds[7].key==78 && p.binds[10].key==0 && p.binds[10].pad==PAD_X
  // Copying keeps the buttons that only this system has.
  let mega=freshProfile("Mega Drive",controlsFor("Mega Drive"))
  copyProfile(freshProfile("Game Boy",controlsFor("Game Boy")),mut mega)

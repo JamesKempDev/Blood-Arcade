@@ -1,0 +1,408 @@
+namespace orbit
+
+// The geometry unit beside the PlayStation's processor. It turns and projects
+// points and works out light and fog with whole numbers.
+@derive(std.Json)
+pub struct Gte {
+ // Three points, then the short results, screen points, depths and colours.
+ v:Vec<i64> = [], ir:Vec<i64> = [], sx:Vec<i64> = [], sy:Vec<i64> = [], sz:Vec<i64> = [], mac:Vec<i64> = [], rgb:Vec<u64> = [],
+ rgbc:u64=0, otz:i64=0, res:u64=0, lead:u64=0, flag:u64=0,
+ // Turning, light and colour matrices, nine numbers each. Then the
+ // translation, background and far colours, three each, and three zeros.
+ m:Vec<i64> = [], t:Vec<i64> = [],
+ ofx:i64=0, ofy:i64=0, h:u64=0, dqa:i64=0, dqb:i64=0, zsf3:i64=0, zsf4:i64=0
+}
+pub fn freshGte()->Gte {
+ Gte{v:Vec.filled<i64>(9,0),ir:Vec.filled<i64>(4,0),sx:Vec.filled<i64>(3,0),sy:Vec.filled<i64>(3,0),sz:Vec.filled<i64>(4,0),
+ mac:Vec.filled<i64>(4,0),rgb:Vec.filled<u64>(3,0),m:Vec.filled<i64>(27,0),t:Vec.filled<i64>(12,0)}
+}
+priv fn short(v:u64)->i64 {let n=(v&65535).to_i64();if n>32767 {n-65536} else {n}}
+priv fn twoWords(lo:i64,hi:i64)->u64 {low32((lo&65535)|((hi&65535)<<16))}
+priv fn five(v:i64)->u64 {if v<0 {0} else if v>0xf80 {31} else {(v/128).to_u64()}}
+priv fn leading(v:u64)->u64 {
+ let x=if v>=0x80000000 {v^ALL} else {v}
+ let n:u64=0
+ while n<32 && (x&(0x80000000>>n))==0 {n+=1}
+ n
+}
+pub fn gteRead(g:Gte,i:u64)->u64 {
+ match i {
+  0 => twoWords(g.v[0],g.v[1]),
+  1 => low32(g.v[2]),
+  2 => twoWords(g.v[3],g.v[4]),
+  3 => low32(g.v[5]),
+  4 => twoWords(g.v[6],g.v[7]),
+  5 => low32(g.v[8]),
+  6 => g.rgbc,
+  7 => low32(g.otz),
+  8 => low32(g.ir[0]),
+  9 => low32(g.ir[1]),
+  10 => low32(g.ir[2]),
+  11 => low32(g.ir[3]),
+  12 => twoWords(g.sx[0],g.sy[0]),
+  13 => twoWords(g.sx[1],g.sy[1]),
+  14 => twoWords(g.sx[2],g.sy[2]),
+  15 => twoWords(g.sx[2],g.sy[2]),
+  16 => low32(g.sz[0]),
+  17 => low32(g.sz[1]),
+  18 => low32(g.sz[2]),
+  19 => low32(g.sz[3]),
+  20 => g.rgb[0],
+  21 => g.rgb[1],
+  22 => g.rgb[2],
+  23 => g.res,
+  24 => low32(g.mac[0]),
+  25 => low32(g.mac[1]),
+  26 => low32(g.mac[2]),
+  27 => low32(g.mac[3]),
+  28 => five(g.ir[1])|(five(g.ir[2])<<5)|(five(g.ir[3])<<10),
+  29 => five(g.ir[1])|(five(g.ir[2])<<5)|(five(g.ir[3])<<10),
+  30 => g.lead,
+  _ => leading(g.lead)
+ }
+}
+pub fn gteWrite(mut g:Gte,i:u64,x:u64) {
+ match i {
+  0 => {g.v[0]=short(x);g.v[1]=short(x>>16)},
+  1 => {g.v[2]=short(x)},
+  2 => {g.v[3]=short(x);g.v[4]=short(x>>16)},
+  3 => {g.v[5]=short(x)},
+  4 => {g.v[6]=short(x);g.v[7]=short(x>>16)},
+  5 => {g.v[8]=short(x)},
+  6 => {g.rgbc=x},
+  7 => {g.otz=(x&65535).to_i64()},
+  8 => {g.ir[0]=short(x)},
+  9 => {g.ir[1]=short(x)},
+  10 => {g.ir[2]=short(x)},
+  11 => {g.ir[3]=short(x)},
+  12 => {g.sx[0]=short(x);g.sy[0]=short(x>>16)},
+  13 => {g.sx[1]=short(x);g.sy[1]=short(x>>16)},
+  14 => {g.sx[2]=short(x);g.sy[2]=short(x>>16)},
+  15 => {pushPoint(mut g,short(x),short(x>>16))},
+  16 => {g.sz[0]=(x&65535).to_i64()},
+  17 => {g.sz[1]=(x&65535).to_i64()},
+  18 => {g.sz[2]=(x&65535).to_i64()},
+  19 => {g.sz[3]=(x&65535).to_i64()},
+  20 => {g.rgb[0]=x},
+  21 => {g.rgb[1]=x},
+  22 => {g.rgb[2]=x},
+  23 => {g.res=x},
+  24 => {g.mac[0]=signed32(x)},
+  25 => {g.mac[1]=signed32(x)},
+  26 => {g.mac[2]=signed32(x)},
+  27 => {g.mac[3]=signed32(x)},
+  28 => {g.ir[1]=((x&31)<<7).to_i64();g.ir[2]=(((x>>5)&31)<<7).to_i64();g.ir[3]=(((x>>10)&31)<<7).to_i64()},
+  30 => {g.lead=x},
+  _ => {}
+ }
+}
+// The control half: matrices, vectors and projection settings.
+pub fn gteControl(g:Gte,i:u64)->u64 {
+ let part=i/8
+ let k=i%8
+ if part<3 {
+  let b=part*9
+  if k<4 {return twoWords(g.m[b+k*2],g.m[b+k*2+1])}
+  if k==4 {return low32(g.m[b+8])}
+  return low32(g.t[part*3+k-5])
+ }
+ if k==0 {low32(g.ofx)} else if k==1 {low32(g.ofy)} else if k==2 {low32(short(g.h))} else if k==3 {low32(g.dqa)}
+ else if k==4 {low32(g.dqb)} else if k==5 {low32(g.zsf3)} else if k==6 {low32(g.zsf4)} else {g.flag}
+}
+pub fn gteSet(mut g:Gte,i:u64,x:u64) {
+ let part=i/8
+ let k=i%8
+ if part<3 {
+  let b=part*9
+  if k<4 {g.m[b+k*2]=short(x);g.m[b+k*2+1]=short(x>>16)}
+  else if k==4 {g.m[b+8]=short(x)}
+  else {g.t[part*3+k-5]=signed32(x)}
+  return
+ }
+ if k==0 {g.ofx=signed32(x)} else if k==1 {g.ofy=signed32(x)} else if k==2 {g.h=x&65535} else if k==3 {g.dqa=short(x)}
+ else if k==4 {g.dqb=signed32(x)} else if k==5 {g.zsf3=short(x)} else if k==6 {g.zsf4=short(x)}
+ else {g.flag=x&0x7ffff000;closeFlag(mut g)}
+}
+priv fn closeFlag(mut g:Gte) {if (g.flag&0x7f87e000)!=0 {g.flag|=0x80000000}}
+priv fn pushPoint(mut g:Gte,x:i64,y:i64) {
+ g.sx[0]=g.sx[1]
+ g.sx[1]=g.sx[2]
+ g.sx[2]=x
+ g.sy[0]=g.sy[1]
+ g.sy[1]=g.sy[2]
+ g.sy[2]=y
+}
+// Sums hold 44 bits. k is 0 to 2 for the three lanes.
+priv fn sum44(mut g:Gte,k:u64,v:i64)->i64 {
+ if v>0x7ffffffffff {g.flag|=0x40000000>>k;return v-0x100000000000}
+ if v<0-0x80000000000 {g.flag|=0x8000000>>k;return v+0x100000000000}
+ v
+}
+// Keeps a lane's sum and its short form.
+priv fn lane(mut g:Gte,k:u64,v:i64,sf:i64,lm:bool) {
+ let n=signed32(low32(v>>sf))
+ g.mac[k+1]=n
+ g.ir[k+1]=squeeze(mut g,k,n,lm)
+}
+priv fn squeeze(mut g:Gte,k:u64,n:i64,lm:bool)->i64 {
+ let least:i64=if lm {0} else {0-32768}
+ if n<least {g.flag|=0x1000000>>k;return least}
+ if n>32767 {g.flag|=0x1000000>>k;return 32767}
+ n
+}
+priv fn total(mut g:Gte,v:i64)->i64 {
+ if v>0x7fffffff {g.flag|=0x10000} else if v<0-0x80000000 {g.flag|=0x8000}
+ v
+}
+priv fn depth(mut g:Gte,v:i64)->i64 {if v<0 {g.flag|=0x40000;0} else if v>65535 {g.flag|=0x40000;65535} else {v}}
+priv fn colourByte(mut g:Gte,k:u64,v:i64)->u64 {
+ let n=v>>4
+ if n<0 {g.flag|=0x200000>>k;0} else if n>255 {g.flag|=0x200000>>k;255} else {n.to_u64()}
+}
+priv fn pushColour(mut g:Gte) {
+ let a=g.mac[1]
+ let b=g.mac[2]
+ let c=g.mac[3]
+ let red=colourByte(mut g,0,a)
+ let green=colourByte(mut g,1,b)
+ let blue=colourByte(mut g,2,c)
+ g.rgb[0]=g.rgb[1]
+ g.rgb[1]=g.rgb[2]
+ g.rgb[2]=red|(green<<8)|(blue<<16)|(g.rgbc&0xff000000)
+}
+// Matrix at m times (x,y,z), plus the vector at t.
+priv fn rotate3(mut g:Gte,m:u64,t:u64,x:i64,y:i64,z:i64,sf:i64,lm:bool) {
+ for k in 0..3 {
+  let b=m+k*3
+  let a=sum44(mut g,k,(g.t[t+k]<<12)+g.m[b]*x)
+  a=sum44(mut g,k,a+g.m[b+1]*y)
+  a=sum44(mut g,k,a+g.m[b+2]*z)
+  lane(mut g,k,a,sf,lm)
+ }
+}
+// The unit divides with a small table and one refining step, so results differ
+// slightly from a true division.
+priv fn unr(i:u64)->u64 {let a=(0x40000/(i+0x100)+1)/2;if a>0x101 {a-0x101} else {0}}
+pub fn gteDivide(h:u64,z:u64)->u64 {
+ if h>=z*2 {return 0x20000}
+ let s:u64=0
+ while ((z<<s)&0x8000)==0 {s+=1}
+ let n=h<<s
+ let d=z<<s
+ let u=unr((d-0x7fc0)>>7)+0x101
+ let a=(0x2000080-d*u)>>8
+ let b=(0x80+a*u)>>8
+ let q=(n*b+0x8000)>>16
+ if q>0x1ffff {0x1ffff} else {q}
+}
+priv fn project(mut g:Gte,i:u64,sf:i64,lm:bool,last:bool) {
+ let x=g.v[i*3]
+ let y=g.v[i*3+1]
+ let z=g.v[i*3+2]
+ let far:i64=0
+ for k in 0..3 {
+  let b=k*3
+  let a=sum44(mut g,k,(g.t[k]<<12)+g.m[b]*x)
+  a=sum44(mut g,k,a+g.m[b+1]*y)
+  a=sum44(mut g,k,a+g.m[b+2]*z)
+  if k<2 {lane(mut g,k,a,sf,lm)} else {
+   // The third lane reports from the shifted sum whatever the setting is.
+   far=a>>12
+   let n=signed32(low32(a>>sf))
+   g.mac[3]=n
+   let least:i64=if lm {0} else {0-32768}
+   g.ir[3]=if n<least {least} else if n>32767 {32767} else {n}
+   let checked=signed32(low32(far))
+   if checked<0-32768 || checked>32767 {g.flag|=0x400000}
+  }
+ }
+ g.sz[0]=g.sz[1]
+ g.sz[1]=g.sz[2]
+ g.sz[2]=g.sz[3]
+ g.sz[3]=depth(mut g,signed32(low32(far)))
+ let q=gteDivide(g.h,g.sz[3].to_u64())
+ if q==0x20000 {g.flag|=0x20000;q=0x1ffff}
+ let n=q.to_i64()
+ let sx=total(mut g,n*g.ir[1]+g.ofx)>>16
+ let sy=total(mut g,n*g.ir[2]+g.ofy)>>16
+ if sx<0-1024 {sx=0-1024;g.flag|=0x4000} else if sx>1023 {sx=1023;g.flag|=0x4000}
+ if sy<0-1024 {sy=0-1024;g.flag|=0x2000} else if sy>1023 {sy=1023;g.flag|=0x2000}
+ pushPoint(mut g,sx,sy)
+ if last {
+  let f=total(mut g,n*g.dqa+g.dqb)
+  g.mac[0]=signed32(low32(f))
+  haze(mut g,f>>12)
+ }
+}
+priv fn haze(mut g:Gte,v:i64) {
+ g.ir[0]=if v<0 {g.flag|=0x1000;0} else if v>4096 {g.flag|=0x1000;4096} else {v}
+}
+// Moves the three sums towards the far colour by IR0.
+priv fn fade(mut g:Gte,a:i64,b:i64,c:i64,sf:i64,lm:bool) {
+ for k in 0..3 {
+  let v=if k==0 {a} else if k==1 {b} else {c}
+  let gap=sum44(mut g,k,(g.t[6+k]<<12)-v)
+  let n=squeeze(mut g,k,signed32(low32(gap>>sf)),false)
+  let done=sum44(mut g,k,n*g.ir[0]+v)
+  lane(mut g,k,done,sf,lm)
+ }
+}
+priv fn tinted(g:Gte,k:u64)->i64 {((g.rgbc>>(k*8))&255).to_i64()}
+// Light on one point. how: 0 the light alone, 1 times the colour, 2 with fog.
+priv fn lit(mut g:Gte,i:u64,sf:i64,lm:bool,how:u64) {
+ rotate3(mut g,9,9,g.v[i*3],g.v[i*3+1],g.v[i*3+2],sf,lm)
+ shaded(mut g,sf,lm,how)
+}
+priv fn shaded(mut g:Gte,sf:i64,lm:bool,how:u64) {
+ rotate3(mut g,18,3,g.ir[1],g.ir[2],g.ir[3],sf,lm)
+ if how>0 {
+  let a=(tinted(g,0)*g.ir[1])<<4
+  let b=(tinted(g,1)*g.ir[2])<<4
+  let c=(tinted(g,2)*g.ir[3])<<4
+  if how==2 {fade(mut g,a,b,c,sf,lm)} else {
+   lane(mut g,0,a,sf,lm)
+   lane(mut g,1,b,sf,lm)
+   lane(mut g,2,c,sf,lm)
+  }
+ }
+ pushColour(mut g)
+}
+priv fn general(mut g:Gte,op:u64,sf:i64,lm:bool) {
+ let which=(op>>15)&3
+ let x=if which==3 {g.ir[1]} else {g.v[which*3]}
+ let y=if which==3 {g.ir[2]} else {g.v[which*3+1]}
+ let z=if which==3 {g.ir[3]} else {g.v[which*3+2]}
+ let mx=(op>>17)&3
+ let add=((op>>13)&3)*3
+ if mx<3 && add!=6 {rotate3(mut g,mx*9,add,x,y,z,sf,lm);return}
+ for k in 0..3 {
+  let a:i64=0
+  let b:i64=0
+  let c:i64=0
+  if mx<3 {
+   a=g.m[mx*9+k*3]
+   b=g.m[mx*9+k*3+1]
+   c=g.m[mx*9+k*3+2]
+  } else if k==0 {
+   a=0-(((g.rgbc&255)<<4).to_i64())
+   b=0-a
+   c=g.ir[0]
+  } else {
+   a=if k==1 {g.m[2]} else {g.m[4]}
+   b=a
+   c=a
+  }
+  if add==6 {
+   // With the far colour the first part only leaves its marks behind.
+   let part=sum44(mut g,k,(g.t[6+k]<<12)+a*x)
+   let _=squeeze(mut g,k,signed32(low32(part>>sf)),false)
+   let rest=sum44(mut g,k,b*y)
+   rest=sum44(mut g,k,rest+c*z)
+   lane(mut g,k,rest,sf,lm)
+  } else {
+   let all=sum44(mut g,k,(g.t[add+k]<<12)+a*x)
+   all=sum44(mut g,k,all+b*y)
+   all=sum44(mut g,k,all+c*z)
+   lane(mut g,k,all,sf,lm)
+  }
+ }
+}
+// Runs one command and returns how many cycles it takes.
+pub fn gteRun(mut g:Gte,op:u64)->u64 {
+ let sf:i64=if (op&0x80000)!=0 {12} else {0}
+ let lm=(op&0x400)!=0
+ g.flag=0
+ let time:u64=8
+ match op&63 {
+  0x01 => {project(mut g,0,sf,lm,true);time=15},
+  0x30 => {
+   project(mut g,0,sf,lm,false)
+   project(mut g,1,sf,lm,false)
+   project(mut g,2,sf,lm,true)
+   time=23
+  },
+  0x06 => {
+   let n=g.sx[0]*g.sy[1]+g.sx[1]*g.sy[2]+g.sx[2]*g.sy[0]-g.sx[0]*g.sy[2]-g.sx[1]*g.sy[0]-g.sx[2]*g.sy[1]
+   g.mac[0]=signed32(low32(total(mut g,n)))
+  },
+  0x0c => {
+   let a=g.ir[1]
+   let b=g.ir[2]
+   let c=g.ir[3]
+   lane(mut g,0,c*g.m[4]-b*g.m[8],sf,lm)
+   lane(mut g,1,a*g.m[8]-c*g.m[0],sf,lm)
+   lane(mut g,2,b*g.m[0]-a*g.m[4],sf,lm)
+   time=6
+  },
+  0x10 => {
+   fade(mut g,tinted(g,0)<<16,tinted(g,1)<<16,tinted(g,2)<<16,sf,lm)
+   pushColour(mut g)
+  },
+  0x11 => {
+   fade(mut g,g.ir[1]<<12,g.ir[2]<<12,g.ir[3]<<12,sf,lm)
+   pushColour(mut g)
+  },
+  0x12 => {general(mut g,op,sf,lm)},
+  0x13 => {lit(mut g,0,sf,lm,2);time=19},
+  0x14 => {shaded(mut g,sf,lm,2);time=13},
+  0x16 => {
+   for i in 0..3 {lit(mut g,i,sf,lm,2)}
+   time=44
+  },
+  0x1b => {lit(mut g,0,sf,lm,1);time=17},
+  0x1c => {shaded(mut g,sf,lm,1);time=11},
+  0x1e => {lit(mut g,0,sf,lm,0);time=14},
+  0x20 => {
+   for i in 0..3 {lit(mut g,i,sf,lm,0)}
+   time=30
+  },
+  0x28 => {
+   for k in 0..3 {let n=g.ir[k+1];lane(mut g,k,n*n,sf,lm)}
+   time=5
+  },
+  0x29 => {
+   fade(mut g,(tinted(g,0)*g.ir[1])<<4,(tinted(g,1)*g.ir[2])<<4,(tinted(g,2)*g.ir[3])<<4,sf,lm)
+   pushColour(mut g)
+  },
+  0x2a => {
+   for _ in 0..3 {
+    let n=g.rgb[0]
+    fade(mut g,((n&255)<<16).to_i64(),(((n>>8)&255)<<16).to_i64(),(((n>>16)&255)<<16).to_i64(),sf,lm)
+    pushColour(mut g)
+   }
+   time=17
+  },
+  0x2d => {
+   let n=total(mut g,g.zsf3*(g.sz[1]+g.sz[2]+g.sz[3]))
+   g.mac[0]=signed32(low32(n))
+   g.otz=depth(mut g,n>>12)
+   time=5
+  },
+  0x2e => {
+   let n=total(mut g,g.zsf4*(g.sz[0]+g.sz[1]+g.sz[2]+g.sz[3]))
+   g.mac[0]=signed32(low32(n))
+   g.otz=depth(mut g,n>>12)
+   time=6
+  },
+  0x3d => {
+   for k in 0..3 {lane(mut g,k,g.ir[0]*g.ir[k+1],sf,lm)}
+   pushColour(mut g)
+   time=5
+  },
+  0x3e => {
+   for k in 0..3 {
+    let n=sum44(mut g,k,(g.mac[k+1]<<sf)+g.ir[0]*g.ir[k+1])
+    lane(mut g,k,n,sf,lm)
+   }
+   pushColour(mut g)
+   time=5
+  },
+  0x3f => {
+   for i in 0..3 {lit(mut g,i,sf,lm,1)}
+   time=39
+  },
+  _ => {}
+ }
+ closeFlag(mut g)
+ time
+}

@@ -81,7 +81,7 @@ priv fn changedSetup(mut a:App,mut m:Session) {
  a.setupChanged=true
 }
 priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
- if m.system=="Mega-CD" {discPanel(mut a,mut m,p);return}
+ if m.system=="Mega-CD" || m.system=="PlayStation" {discPanel(mut a,mut m,p);return}
  let d=p.dc
  let nes=m.system=="NES"
  let mega=megaFamily(m.system)

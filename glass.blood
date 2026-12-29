@@ -1,0 +1,290 @@
+namespace orbit
+
+// Draws the game picture with the graphics card, through the OpenGL that comes
+// with Windows. Only fixed features of the card are used, so there are no
+// separate shader programs. The picture sits in a child window above the
+// player. If anything here fails, the player keeps drawing the old way.
+priv extern service Gl {
+ fn load(name:std.ffi.CStr)->u64 = "LoadLibraryA"
+ fn copyText(@ptr mut out:[u8],from:u64,n:i32)->u64 = "lstrcpynA"
+ fn choose(d:u64,@ptr p:[u32])->i32 = "ChoosePixelFormat"
+ fn format(d:u64,n:i32,@ptr p:[u32])->i32 = "SetPixelFormat"
+ fn swap(d:u64)->i32 = "SwapBuffers"
+ fn bits(d:u64,b:u64,from:u32,n:u32,@ptr mut out:[u32],@ptr info:[u32],use:u32)->i32 = "GetDIBits"
+ fn context(d:u64)->u64 = "wglCreateContext"
+ fn current(d:u64,c:u64)->i32 = "wglMakeCurrent"
+ fn forget(c:u64)->i32 = "wglDeleteContext"
+ fn about(n:u32)->u64 = "glGetString"
+ fn error()->u32 = "glGetError"
+ fn number(n:u32,@ptr mut out:[i32]) = "glGetIntegerv"
+ fn view(x:i32,y:i32,w:i32,h:i32) = "glViewport"
+ fn clearTo(r:f32,g:f32,b:f32,a:f32) = "glClearColor"
+ fn clear(mask:u32) = "glClear"
+ fn on(n:u32) = "glEnable"
+ fn off(n:u32) = "glDisable"
+ fn blend(a:u32,b:u32) = "glBlendFunc"
+ fn textures(n:i32,@ptr mut out:[u32]) = "glGenTextures"
+ fn bind(kind:u32,n:u32) = "glBindTexture"
+ fn setting(kind:u32,name:u32,v:i32) = "glTexParameteri"
+ fn image(kind:u32,level:i32,inside:i32,w:i32,h:i32,edge:i32,layout:u32,part:u32,@ptr pixels:[u32]) = "glTexImage2D"
+ fn renew(kind:u32,level:i32,x:i32,y:i32,w:i32,h:i32,layout:u32,part:u32,@ptr pixels:[u32]) = "glTexSubImage2D"
+ fn grab(kind:u32,level:i32,inside:u32,x:i32,y:i32,w:i32,h:i32,edge:i32) = "glCopyTexImage2D"
+ fn regrab(kind:u32,level:i32,a:i32,b:i32,x:i32,y:i32,w:i32,h:i32) = "glCopyTexSubImage2D"
+ fn begin(n:u32) = "glBegin"
+ fn end() = "glEnd"
+ fn spot(x:f64,y:f64) = "glTexCoord2d"
+ fn point(x:f64,y:f64) = "glVertex2d"
+ fn tint(r:f64,g:f64,b:f64,a:f64) = "glColor4d"
+}
+// Textures: the source frame, the enlarged frame, grid, TV lines, mask, notes.
+priv struct Glass {
+ window:u64=0,dc:u64=0,context:u64=0,ready:bool=false,failed:bool=false,shown:bool=false,card:str="",
+ area:Viewport=Viewport{x:0,y:0,w:0,h:0},names:Vec<u32> = [],largest:i32=0,
+ sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
+}
+const TEX:u32=0xde1
+// Programs that only imitate a card are slower than the old way.
+priv fn realCard(name:str)->bool {
+ let s=name.lower()
+ !s.is_empty() && !s.contains("gdi generic") && !s.contains("basic render")
+}
+priv fn openGlass(mut g:Glass,parent:u64,instance:u64,procedure:u64) needs {Win,Gl} {
+ if g.ready || g.failed {return}
+ g.failed=true
+ // On a laptop with two cards this wakes the NVIDIA one before a card is chosen.
+ let _=Gl.load(c"nvapi64.dll")
+ let buffer=Vec.filled<u8>(64,0)
+ let name=Win.className(mut buffer,c"BloodArcadeGlass")
+ let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,name,0]
+ let known=Win.register(wc)
+ if known==0 || buffer[0]!=66 {return}
+ // A child that is switched off lets every click through to the player.
+ g.window=Win.window(0,c"BloodArcadeGlass",c"",0x48000000,0,0,16,16,parent,0,instance,0)
+ if g.window==0 {return}
+ g.dc=Win.dc(g.window)
+ let want:Vec<u32> = [40+(1<<16),0x25,32<<8,0,0,0,0,0,0,0]
+ let n=Gl.choose(g.dc,want)
+ if n==0 || Gl.format(g.dc,n,want)==0 {return}
+ g.context=Gl.context(g.dc)
+ if g.context==0 || Gl.current(g.dc,g.context)==0 {return}
+ let text=Vec.filled<u8>(128,0)
+ let _=Gl.copyText(mut text,Gl.about(0x1f01),127)
+ g.card=std.text.from_utf8_slice(text[0..textEnd(text)]) ?? ""
+ let most=Vec.filled<i32>(4,0)
+ Gl.number(0xd33,mut most)
+ g.largest=most[0]
+ if !realCard(g.card) || g.largest<4096 {return}
+ g.names=Vec.filled<u32>(6,0)
+ g.sizes=Vec.filled<i32>(12,0)
+ Gl.textures(6,mut g.names)
+ for i in 0..6 {
+  Gl.bind(TEX,g.names[i])
+  let smooth:i32=if i==1 {0x2601} else {0x2600}
+  Gl.setting(TEX,0x2800,smooth)
+  Gl.setting(TEX,0x2801,smooth)
+  let edge:i32=if i>1 && i<5 {0x2901} else {0x812f}
+  Gl.setting(TEX,0x2802,edge)
+  Gl.setting(TEX,0x2803,edge)
+ }
+ Gl.on(TEX)
+ Gl.clearTo(0.0,0.0,0.0,1.0)
+ if Gl.error()!=0 {return}
+ g.failed=false
+ g.ready=true
+}
+priv fn textEnd(v:Vec<u8>)->u64 {
+ for i in 0..v.len() {if v[i]==0 {return i}}
+ v.len()
+}
+priv fn closeGlass(mut g:Glass) needs {Gl} {
+ if g.context==0 {return}
+ let _=Gl.current(0,0)
+ let _=Gl.forget(g.context)
+ g.context=0
+ g.ready=false
+}
+priv fn hideGlass(mut g:Glass)->bool needs {Win} {
+ if !g.shown {return false}
+ g.shown=false
+ let _=Win.showWin(g.window,0)
+ true
+}
+priv fn upload(mut g:Glass,i:u64,w:i32,h:i32,pixels:[u32]) needs {Gl} {
+ Gl.bind(TEX,g.names[i])
+ if g.sizes[i*2]==w && g.sizes[i*2+1]==h {Gl.renew(TEX,0,0,0,w,h,0x80e1,0x1401,pixels);return}
+ Gl.image(TEX,0,0x8058,w,h,0,0x80e1,0x1401,pixels)
+ g.sizes[i*2]=w
+ g.sizes[i*2+1]=h
+}
+// A rectangle in window pixels, from the top left. u and v are how often the
+// texture repeats, and up says that it was taken from the screen.
+priv fn quad(g:Glass,r:Viewport,u:f64,v:f64,up:bool) needs {Gl} {
+ let w=g.area.w.to_f64()/2.0
+ let h=g.area.h.to_f64()/2.0
+ let x0=r.x.to_f64()/w-1.0
+ let x1=(r.x+r.w).to_f64()/w-1.0
+ let y0=1.0-r.y.to_f64()/h
+ let y1=1.0-(r.y+r.h).to_f64()/h
+ let top=if up {v} else {0.0}
+ let low=if up {0.0} else {v}
+ Gl.begin(7)
+ Gl.spot(0.0,top)
+ Gl.point(x0,y0)
+ Gl.spot(u,top)
+ Gl.point(x1,y0)
+ Gl.spot(u,low)
+ Gl.point(x1,y1)
+ Gl.spot(0.0,low)
+ Gl.point(x0,y1)
+ Gl.end()
+}
+// How many whole times the frame fits, which keeps its pixels even.
+pub fn wholeTimes(r:Viewport,w:i32,h:i32)->i32 {
+ let a=r.w/w
+ let b=r.h/h
+ let n=if a<b {a} else {b}
+ if n<1 {1} else {n}
+}
+priv fn gray(v:u32)->u32 {0xff000000|(v<<16)|(v<<8)|v}
+// One cell of the LCD grid for a pixel k screen pixels wide.
+pub fn gridCell(k:u64,strength:u32)->Vec<u32> {
+ let line=(k+3)/6
+ if line==0 {line=1}
+ let dark=gray(256-strength*32)
+ let out=Vec.with_capacity<u32>(k*k)
+ for y in 0..k {for x in 0..k {out.push(if x+line>=k || y+line>=k {dark} else {0xffffffff})}}
+ out
+}
+// The brightness of every row of the picture as a television would show it:
+// each line is bright in its middle and dim towards the next. Every row is an
+// average of its own height, so the lines stay even at any size.
+pub fn tubeLines(rows:u64,h:u64,strength:u32)->Vec<u32> {
+ let out=Vec.with_capacity<u32>(rows)
+ let depth=if strength>1 {0.62} else {0.34}
+ for y in 0..rows {
+  let sum=0.0
+  for i in 0..8 {
+   let place=(y.to_f64()+(i.to_f64()+0.5)/8.0)*h.to_f64()/rows.to_f64()
+   let far=(place-place.floor())*2.0-1.0
+   sum+=1.0-depth*far*far
+  }
+  out.push(gray((sum*255.0/8.0).to_u32()))
+ }
+ out
+}
+priv fn patterns(mut g:Glass,k:i32,r:Viewport,h:i32,fx:Effects) needs {Gl} {
+ let key="$k/${fx.grid}/${fx.tube}/${r.h}/$h"
+ if g.pattern==key {return}
+ if fx.grid>0 {let cell=gridCell(k.to_u64(),fx.grid);upload(mut g,2,k,k,cell)}
+ if fx.tube>0 {
+  let lines=tubeLines(r.h.to_u64(),h.to_u64(),fx.tube)
+  upload(mut g,3,1,r.h,lines)
+  let mask:Vec<u32> = if fx.tube>1 {[0xffffd8d8,0xffd8ffd8,0xffd8d8ff]} else {[0xfffff0f0,0xfff0fff0,0xfff0f0ff]}
+  upload(mut g,4,3,1,mask)
+ }
+ g.pattern=move key
+}
+// Draws one frame inside the area. r is the picture's place within it.
+priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,fx:Effects) needs {Win,Gl} {
+ if area.x!=g.area.x || area.y!=g.area.y || area.w!=g.area.w || area.h!=g.area.h {
+  g.area=area
+  let _=Win.resize(g.window,0,area.x,area.y,area.w,area.h,0x10)
+  Gl.view(0,0,area.w,area.h)
+ }
+ Gl.off(0xbe2)
+ Gl.tint(1.0,1.0,1.0,1.0)
+ Gl.clear(0x4000)
+ upload(mut g,0,w,h,pixels)
+ let k=wholeTimes(r,w,h)
+ let part=Viewport{x:0,y:area.h-h*k,w:w*k,h:h*k}
+ let gridded=k>2 && fx.grid>0
+ let tube=fx.tube>0 && r.h>=h*2
+ if gridded || tube {patterns(mut g,k,r,h,fx)}
+ if part.w==r.w && part.h==r.h {part=r}
+ quad(g,part,1.0,1.0,false)
+ if gridded {
+  Gl.on(0xbe2)
+  Gl.blend(0x306,0)
+  Gl.bind(TEX,g.names[2])
+  quad(g,part,w.to_f64(),h.to_f64(),false)
+  Gl.off(0xbe2)
+ }
+ if part.w!=r.w || part.h!=r.h {
+  // Even pixels first, then a last smooth step to the exact size.
+  Gl.bind(TEX,g.names[1])
+  if g.sizes[2]!=part.w || g.sizes[3]!=part.h {
+   Gl.grab(TEX,0,0x8058,0,0,part.w,part.h,0)
+   g.sizes[2]=part.w
+   g.sizes[3]=part.h
+  } else {Gl.regrab(TEX,0,0,0,0,0,part.w,part.h)}
+  Gl.clear(0x4000)
+  quad(g,r,1.0,1.0,true)
+ }
+ if tube {
+  Gl.on(0xbe2)
+  Gl.blend(0x306,0)
+  Gl.bind(TEX,g.names[3])
+  quad(g,r,1.0,1.0,false)
+  // A soft glow brings back the light the lines took away.
+  Gl.blend(1,1)
+  Gl.bind(TEX,g.names[0])
+  Gl.setting(TEX,0x2800,0x2601)
+  let glow=if fx.tube>1 {0.24} else {0.12}
+  Gl.tint(glow,glow,glow,1.0)
+  quad(g,r,1.0,1.0,false)
+  Gl.setting(TEX,0x2800,0x2600)
+  Gl.tint(1.0,1.0,1.0,1.0)
+  Gl.blend(0x306,0)
+  Gl.bind(TEX,g.names[4])
+  quad(g,r,r.w.to_f64()/3.0,1.0,false)
+  Gl.off(0xbe2)
+ }
+}
+// A small box of text on top of the picture. bar is how much of a line under
+// the text is filled, in thousandths, or negative for none.
+priv fn noteGlass(mut g:Glass,out:u64,x:i32,y:i32,w:i32,h:i32,text:str,tone:u32,bar:i32) needs {Win,Gl} {
+ let key="$w/$h/$text/$tone/$bar"
+ if g.note!=key {
+  let d=Win.mem(out)
+  let b=Win.bitmap(out,w,h)
+  let old=Win.select(d,b)
+  Win.select(d,Win.stock(18))
+  Win.select(d,Win.stock(8))
+  Win.mode(d,1)
+  let _=Win.fill(d,0,0,w,h,0x42)
+  box(d,0,0,w-1,h-1,10,0x12141e)
+  label(d,11,if bar<0 {6} else {4},if bar<0 {16} else {15},tone,text)
+  if bar>=0 {
+   box(d,8,h-12,w-16,5,4,0x393945)
+   box(d,8,h-12,(w-16)*bar/1000,5,4,0xff5372)
+  }
+  let _=Win.select(d,old)
+  let pixels=Vec.filled<u32>((w*h).to_u64(),0)
+  let info:Vec<u32> = [40,w.to_u32(),4294967295-h.to_u32()+1,2097153,0,0,0,0,0,0]
+  let _=Gl.bits(out,b,0,h.to_u32(),mut pixels,info,0)
+  let _=Win.remove(b)
+  let _=Win.dropDc(d)
+  // Only the corners outside the box stay black, and those become clear.
+  for i in 0..pixels.len() {if (pixels[i]&0xffffff)!=0 {pixels[i]|=0xff000000} else {pixels[i]=0}}
+  upload(mut g,5,w,h,pixels)
+  g.note=move key
+ }
+ Gl.on(0xbe2)
+ Gl.blend(0x302,0x303)
+ Gl.bind(TEX,g.names[5])
+ quad(g,Viewport{x:x,y:y,w:w,h:h},1.0,1.0,false)
+ Gl.off(0xbe2)
+}
+priv fn showGlass(mut g:Glass) needs {Win,Gl} {
+ if Gl.swap(g.dc)==0 || Gl.error()!=0 {g.ready=false;g.failed=true;let _=hideGlass(mut g);return}
+ if !g.shown {g.shown=true;let _=Win.showWin(g.window,4)}
+}
+test "patterns for the graphics card keep a pixel's middle bright" {
+ let r=Viewport{x:0,y:0,w:1000,h:720}
+ assert wholeTimes(r,256,224)==3 && wholeTimes(r,320,240)==3 && wholeTimes(r,2000,100)==1
+ let cell=gridCell(4,2)
+ assert cell.len()==16 && cell[0]==0xffffffff && cell[3]==0xffc0c0c0 && cell[12]==0xffc0c0c0
+ let lines=tubeLines(720,240,2)
+ assert lines.len()==720 && lines[1]>0xfff0f0f0 && lines[0]<lines[1] && lines[0]==lines[2] && lines[3]==lines[0]
+ assert realCard("NVIDIA GeForce RTX 4080 Laptop GPU/PCIe/SSE2") && !realCard("GDI Generic") && !realCard("")
+}

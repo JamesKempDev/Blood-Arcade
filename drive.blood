@@ -252,6 +252,22 @@ pub fn readPin(mut c:Cloud) needs {std.sys.Fs} {
   if !validPin(c.shortcuts[j]) {c.shortcuts[j]=Bookmark{}}
  }
 }
+// Where the button of each system sits on the Drive page, in the order of systemNames.
+pub struct Spot {left:i32,top:i32,wide:i32,name:str}
+pub fn driveSpots()->Vec<Spot> {
+ [
+  Spot{left:13,top:160,wide:150,name:"Game Boy"},
+  Spot{left:173,top:160,wide:150,name:"GB Color"},
+  Spot{left:333,top:160,wide:110,name:"NES"},
+  Spot{left:13,top:208,wide:176,name:"Master System"},
+  Spot{left:199,top:208,wide:156,name:"Game Gear"},
+  Spot{left:365,top:208,wide:158,name:"Mega Drive"},
+  Spot{left:453,top:160,wide:112,name:"32X"},
+  Spot{left:533,top:208,wide:150,name:"Mega-CD"},
+  Spot{left:575,top:160,wide:116,name:"PCE"},
+  Spot{left:693,top:208,wide:116,name:"PS1"},
+ ]
+}
 pub fn linked(c:Cloud,i:u64)->bool {
  i<c.shortcuts.len() && validPin(c.shortcuts[i])
 }
@@ -392,5 +408,31 @@ test "folder shortcut persists only navigation data" {
   assert linked(d,1)
   jump(mut d,1)
   assert d.names[2]=="Color"
+ }
+}
+
+test "every system has its own button on the Drive page" {
+ let spots=driveSpots()
+ assert spots.len()==SYSTEMS
+ for i in 0..spots.len() {
+  for j in 0..i {
+   assert spots[i].top!=spots[j].top || spots[i].left>=spots[j].left+spots[j].wide || spots[j].left>=spots[i].left+spots[i].wide
+  }
+ }
+}
+
+test "folder shortcuts from an older version open every system" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.write("drive.local.json",std.bytes.of_str("[{\"ids\":[\"root\",\"a\"],\"names\":[\"My Drive\",\"Games\"]},{\"ids\":[],\"names\":[]}]"))?
+  let c=Cloud{}
+  readPin(mut c)
+  for i in 0..SYSTEMS {
+   jump(mut c,i)
+   assert c.folders.len()==(if i==0 {2} else {1}) && c.names.len()==c.folders.len()
+  }
+  togglePin(mut c,SYSTEMS-1)?
+  let d=Cloud{}
+  readPin(mut d)
+  assert linked(d,SYSTEMS-1) && linked(d,0)
  }
 }

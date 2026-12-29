@@ -1,0 +1,706 @@
+namespace orbit
+
+// Reads 7z archives: the list of files, and the files themselves. Packed data
+// can only be read from its start, because the unpacker looks back over
+// everything it has written so far. Understands LZMA, LZMA2, stored data and
+// the difference filter that sound is packed with.
+pub struct SevenFile {name:str="",folder:u64=0,from:u64=0,size:u64=0,sum:u64=0,summed:bool=false}
+struct SevenFolder {at:u64=0,packed:u64=0,size:u64=0,kind:u64=99,props:Vec<u8> = [],delta:u64=0,sum:u64=0,summed:bool=false}
+pub struct Seven {files:Vec<SevenFile> = [],folders:Vec<SevenFolder> = [],id:str="",there:bool=false}
+const S7_COPY:u64=0
+const S7_LZMA:u64=1
+const S7_LZMA2:u64=2
+const S7_LOCKED:u64=98
+const S7_UNKNOWN:u64=99
+const S7_MOST:u64=50000
+// An archive on the disk, or one already in memory when path is empty.
+priv struct Well {path:str="",data:Vec<u8> = []}
+priv fn draw(w:Well,from:u64,n:u64)->Vec<u8> needs {std.sys.Fs} {
+ if !w.path.is_empty() {return piece(w.path,from,n)}
+ if from>=w.data.len() {return []}
+ w.data.slice(from,if n>w.data.len()-from {w.data.len()} else {from+n})
+}
+priv struct Crumb {b:Vec<u8>,at:u64=0,bad:bool=false}
+priv fn crumb(mut c:Crumb)->u64 {
+ if c.at>=c.b.len() {c.bad=true;return 0}
+ c.at+=1
+ c.b[c.at-1].to_u64()
+}
+// A number of one to nine bytes. The first says how many follow.
+priv fn crumbs(mut c:Crumb)->u64 {
+ let first=crumb(mut c)
+ let mask:u64=128
+ let v:u64=0
+ for i in 0..8 {
+  if (first&mask)==0 {
+   v|=(first&(mask-1))<<(i*8)
+   break
+  }
+  v|=crumb(mut c)<<(i*8)
+  mask>>=1
+ }
+ // Nothing real comes near this, and sums of such numbers stay in range.
+ if v>0xffffffffff {c.bad=true;return 0}
+ v
+}
+priv fn crumbCount(mut c:Crumb)->u64 {
+ let n=crumbs(mut c)
+ if n>S7_MOST {c.bad=true;return 0}
+ n
+}
+priv fn crumbFlags(mut c:Crumb,n:u64)->Vec<bool> {
+ let out=Vec.new<bool>()
+ let v:u64=0
+ for i in 0..n {
+  if i%8==0 {v=crumb(mut c)}
+  out.push((v&(128>>(i%8)))!=0)
+ }
+ out
+}
+priv struct Sums {has:Vec<bool> = [],sum:Vec<u64> = []}
+priv fn crumbSums(mut c:Crumb,n:u64)->Sums {
+ let s=Sums{has:if crumb(mut c)!=0 {Vec.filled<bool>(n,true)} else {crumbFlags(mut c,n)}}
+ for i in 0..n {
+  let v:u64=0
+  if s.has[i] {for k in 0..4 {v|=crumb(mut c)<<(k*8)}}
+  s.sum.push(v)
+ }
+ s
+}
+// One group of files packed together, and how many packed streams it uses.
+priv fn crumbFolder(mut c:Crumb,mut outs:Vec<u64>,mut mains:Vec<u64>,mut packs:Vec<u64>)->SevenFolder {
+ let f=SevenFolder{}
+ let coders=crumbs(mut c)
+ if coders==0 || coders>8 {c.bad=true;return f}
+ let ins:u64=0
+ let made:u64=0
+ let plain=true
+ let kinds=Vec.new<u64>()
+ for _ in 0..coders {
+  let flag=crumb(mut c)
+  let id:u64=0
+  if (flag&15)>8 {c.bad=true;return f}
+  for _ in 0..flag&15 {id=((id&0xffffffffffff)<<8)|crumb(mut c)}
+  let i:u64=1
+  let o:u64=1
+  if (flag&16)!=0 {i=crumbs(mut c);o=crumbs(mut c)}
+  if i>8 || o>8 {c.bad=true;return f}
+  if i!=1 || o!=1 {plain=false}
+  ins+=i
+  made+=o
+  let props=Vec.new<u8>()
+  if (flag&32)!=0 {
+   let n=crumbs(mut c)
+   if n>64 {c.bad=true;return f}
+   for _ in 0..n {props.push(crumb(mut c).to_u8())}
+  }
+  let kind=if id==0 && (flag&15)==1 {S7_COPY} else if id==0x030101 {S7_LZMA} else if id==0x21 {S7_LZMA2} else if id==3 {3} else if id==0x06f10701 {S7_LOCKED} else {S7_UNKNOWN}
+  if kind==3 {f.delta=if props.len()==1 {props[0].to_u64()+1} else {0}} else if props.len()>0 {f.props=props.clone()}
+  kinds.push(kind)
+ }
+ if made==0 || ins+1<made {c.bad=true;return f}
+ let bound=Vec.filled<bool>(made,false)
+ for _ in 0..made-1 {
+  let _=crumbs(mut c)
+  let o=crumbs(mut c)
+  if o>=made {c.bad=true;return f}
+  bound[o]=true
+ }
+ let streams=ins+1-made
+ if streams>1 {for _ in 0..streams {let _=crumbs(mut c)}}
+ let last:u64=0
+ for i in 0..made {if !bound[i] {last=i}}
+ outs.push(made)
+ mains.push(last)
+ packs.push(streams)
+ // One unpacker, with or without the difference filter after it.
+ if kinds.contains(S7_LOCKED) {f.kind=S7_LOCKED}
+ else if plain && kinds.len()==1 && kinds[0]!=3 {f.kind=kinds[0]}
+ else if plain && kinds.len()==2 && kinds[last]==3 && f.delta!=0 {f.kind=kinds[1-last]}
+ f
+}
+// The part of the list that says where packed data is and how it was packed.
+// counts and sums tell how it divides into files.
+priv struct Streams {folders:Vec<SevenFolder> = [],sizes:Vec<u64> = [],owner:Vec<u64> = [],sums:Sums=Sums{}}
+priv fn crumbStreams(mut c:Crumb)->Streams {
+ let s=Streams{}
+ let places=Vec.new<u64>()
+ let packed=Vec.new<u64>()
+ let kind=crumb(mut c)
+ if kind==6 {
+  let at=crumbs(mut c)+32
+  let n=crumbCount(mut c)
+  kind=crumb(mut c)
+  if kind==9 {
+   for _ in 0..n {
+    let size=crumbs(mut c)
+    places.push(at)
+    packed.push(size)
+    at+=size
+    if at>0xffffffffffff {c.bad=true;return s}
+   }
+   kind=crumb(mut c)
+  }
+  if kind==10 {let _=crumbSums(mut c,n);kind=crumb(mut c)}
+  if kind!=0 {c.bad=true;return s}
+  kind=crumb(mut c)
+ }
+ if kind==7 {
+  if crumb(mut c)!=11 {c.bad=true;return s}
+  let n=crumbCount(mut c)
+  if crumb(mut c)!=0 {c.bad=true;return s}
+  let outs=Vec.new<u64>()
+  let mains=Vec.new<u64>()
+  let packs=Vec.new<u64>()
+  let used:u64=0
+  for i in 0..n {
+   let f=crumbFolder(mut c,mut outs,mut mains,mut packs)
+   if c.bad {return s}
+   if used+packs[i]>places.len() {c.bad=true;return s}
+   if packs[i]>0 {f.at=places[used];f.packed=packed[used]}
+   used+=packs[i]
+   s.folders.push(move f)
+  }
+  if crumb(mut c)!=12 {c.bad=true;return s}
+  for i in 0..n {for k in 0..outs[i] {let v=crumbs(mut c);if k==mains[i] {s.folders[i].size=v}}}
+  kind=crumb(mut c)
+  if kind==10 {
+   let sums=crumbSums(mut c,n)
+   for i in 0..n {s.folders[i].summed=sums.has[i];s.folders[i].sum=sums.sum[i]}
+   kind=crumb(mut c)
+  }
+  if kind!=0 {c.bad=true;return s}
+  kind=crumb(mut c)
+ }
+ let counts=Vec.filled<u64>(s.folders.len(),1)
+ let split=kind==8
+ if split {
+  kind=crumb(mut c)
+  if kind==13 {
+   for i in 0..counts.len() {counts[i]=crumbCount(mut c)}
+   kind=crumb(mut c)
+  }
+ }
+ for i in 0..counts.len() {
+  let left=s.folders[i].size
+  if s.sizes.len()+counts[i]>S7_MOST {c.bad=true}
+  if c.bad {return s}
+  for k in 0..counts[i] {
+   let v=left
+   if k+1<counts[i] {
+    if !split || kind!=9 {c.bad=true;return s}
+    v=crumbs(mut c)
+    if v>left {c.bad=true;return s}
+   }
+   left-=v
+   s.sizes.push(v)
+   s.owner.push(i)
+  }
+ }
+ if split && kind==9 {kind=crumb(mut c)}
+ // Sums already given for a whole group are not repeated.
+ let open:u64=0
+ for i in 0..counts.len() {if counts[i]!=1 || !s.folders[i].summed {open+=counts[i]}}
+ let more=Sums{}
+ if split {
+  if kind==10 {more=crumbSums(mut c,open);kind=crumb(mut c)}
+  if kind!=0 {c.bad=true;return s}
+  kind=crumb(mut c)
+ }
+ let at:u64=0
+ for i in 0..counts.len() {
+  if counts[i]==1 && s.folders[i].summed {s.sums.has.push(true);s.sums.sum.push(s.folders[i].sum);continue}
+  for _ in 0..counts[i] {
+   let has=at<more.has.len() && more.has[at]
+   s.sums.has.push(has)
+   s.sums.sum.push(if has {more.sum[at]} else {0})
+   at+=1
+  }
+ }
+ if kind!=0 {c.bad=true}
+ s
+}
+priv fn crumbName(mut c:Crumb)->str {
+ let out=Vec.new<u8>()
+ while !c.bad {
+  let v=crumb(mut c)|(crumb(mut c)<<8)
+  if v==0 {break}
+  if v>=0xd800 && v<0xdc00 {
+   let low=crumb(mut c)|(crumb(mut c)<<8)
+   if low>=0xdc00 && low<0xe000 {v=0x10000+((v-0xd800)<<10)+(low-0xdc00)}
+  }
+  if v<0x80 {out.push(v.to_u8())}
+  else if v<0x800 {out.push((0xc0|(v>>6)).to_u8());out.push((0x80|(v&63)).to_u8())}
+  else if v<0x10000 {out.push((0xe0|(v>>12)).to_u8());out.push((0x80|((v>>6)&63)).to_u8());out.push((0x80|(v&63)).to_u8())}
+  else {out.push((0xf0|(v>>18)).to_u8());out.push((0x80|((v>>12)&63)).to_u8());out.push((0x80|((v>>6)&63)).to_u8());out.push((0x80|(v&63)).to_u8())}
+ }
+ std.text.from_utf8_lossy(out)
+}
+priv fn openWell(w:Well,size:u64)->Seven needs {std.sys.Fs} {
+ let none=Seven{}
+ let head=draw(w,0,32)
+ let mark:Vec<u8> = [0x37,0x7a,0xbc,0xaf,0x27,0x1c]
+ if head.len()<32 || head.slice(0,6)!=mark {return none}
+ let from=littleAt(head,12,8)
+ let n=littleAt(head,20,8)
+ if from>size || n>0x2000000 || n==0 || from+32+n>size {return none}
+ let c=Crumb{b:draw(w,from+32,n)}
+ if c.b.len()!=n || sumOf(c.b)!=littleAt(head,28,4) {return none}
+ let kind=crumb(mut c)
+ // The list is usually packed as well, sometimes more than once.
+ for _ in 0..4 {
+  if kind!=0x17 {break}
+  let s=crumbStreams(mut c)
+  if c.bad || s.folders.len()!=1 || s.folders[0].size>0x4000000 {return none}
+  let got=wholeFolder(w,s.folders[0])
+  if got.len()!=s.folders[0].size || (s.folders[0].summed && sumOf(got)!=s.folders[0].sum) {return none}
+  c=Crumb{b:move got}
+  kind=crumb(mut c)
+ }
+ if kind!=1 {return none}
+ let s=Streams{}
+ let out=Seven{id:slot(head).replace("Saves/","Saves/Discs/7z")}
+ kind=crumb(mut c)
+ if kind==2 {
+  while !c.bad {if crumbs(mut c)==0 {break};let n=crumbs(mut c);if n>c.b.len() {return none};c.at+=n}
+  kind=crumb(mut c)
+ }
+ if kind==4 {s=crumbStreams(mut c);kind=crumb(mut c)}
+ if c.bad || kind==3 {return none}
+ if kind==5 {
+  let count=crumbCount(mut c)
+  let names=Vec.new<str>()
+  let empty=Vec.filled<bool>(count,false)
+  while !c.bad {
+   let what=crumbs(mut c)
+   if what==0 {break}
+   let n=crumbs(mut c)
+   let next=c.at+n
+   if next>c.b.len() {return none}
+   if what==14 {empty=crumbFlags(mut c,count)}
+   if what==17 {
+    if crumb(mut c)!=0 {return none}
+    names=[]
+    for _ in 0..count {names.push(crumbName(mut c))}
+   }
+   c.at=next
+  }
+  if c.bad || names.len()!=count {return none}
+  let k:u64=0
+  let at:u64=0
+  for i in 0..count {
+   if empty[i] {continue}
+   if k>=s.sizes.len() {return none}
+   if k>0 && s.owner[k]!=s.owner[k-1] {at=0}
+   out.files.push(SevenFile{name:names[i].replace("\\","/"),folder:s.owner[k],from:at,size:s.sizes[k],sum:s.sums.sum[k],summed:s.sums.has[k]})
+   at+=s.sizes[k]
+   k+=1
+  }
+ }
+ for f in s.folders {if f.at+f.packed>size {return none}}
+ out.folders=move s.folders
+ out.there=true
+ out
+}
+pub fn openSeven(path:str)->Seven needs {std.sys.Fs} {openWell(Well{path:path.clone()},sizeOf(path))}
+@overflow(wrap)
+priv fn addSum(table:Vec<u64>,start:u64,b:Vec<u8>)->u64 {
+ let sum=start
+ for v in b {sum=(sum>>8)^table[(sum^v.to_u64())&255]}
+ sum
+}
+priv fn sumOf(b:Vec<u8>)->u64 {addSum(sumTable(),0xffffffff,b)^0xffffffff}
+
+// The unpacker. win holds the last bytes written and goes round. Work stops
+// after any number of bytes and carries on later.
+@derive(Copy)
+priv struct Coil {range:u64=0,code:u64=0,at:u64=0}
+priv struct Crush {
+ kind:u64=0,next:u64=0,stop:u64=0,data:Vec<u8> = [],end:u64=0,coil:Coil=Coil{},odds:Vec<u16> = [],
+ win:Vec<u8> = [],pos:u64=0,known:u64=0,out:u64=0,size:u64=0,
+ lc:u64=0,lp:u64=0,pb:u64=0,state:u64=0,rep:Vec<u64> = [0,0,0,0],rest:u64=0,
+ left:u64=0,plain:bool=false,ready:bool=false,delta:u64=0,past:Vec<u8> = [],turn:u64=0,bad:bool=false
+}
+const CRUSHED:u64=1048576
+priv fn startCrush(f:SevenFolder)->Crush {
+ let z=Crush{kind:f.kind,next:f.at,stop:f.at+f.packed,size:f.size,delta:f.delta,past:Vec.filled<u8>(256,0)}
+ let reach:u64=0
+ if f.kind==S7_LZMA {
+  if f.props.len()!=5 || f.props[0]>=225 {z.bad=true;return z}
+  crushProps(mut z,f.props[0].to_u64())
+  reach=littleAt(f.props,1,4)
+  z.left=f.size
+ } else if f.kind==S7_LZMA2 {
+  if f.props.len()!=1 || f.props[0]>40 {z.bad=true;return z}
+  let p=f.props[0].to_u64()
+  reach=if p==40 {0xffffffff} else {(2|(p&1))<<(p/2+11)}
+ } else if f.kind!=S7_COPY {z.bad=true;return z}
+ if reach<4096 {reach=4096}
+ if reach>f.size {reach=f.size}
+ // More than any PC game disc needs. A made-up size must not eat all memory.
+ if reach>0x60000000 {z.bad=true;return z}
+ if f.kind!=S7_COPY {z.win=Vec.filled<u8>(reach,0)}
+ z
+}
+priv fn crushProps(mut z:Crush,v:u64) {
+ z.lc=v%9
+ z.lp=v/9%5
+ z.pb=v/45
+ z.odds=Vec.filled<u16>(LZ_LETTER+(0x300<<(z.lc+z.lp)),1024)
+}
+priv fn crushFresh(mut z:Crush) {
+ for i in 0..z.odds.len() {z.odds[i]=1024}
+ z.state=0
+ z.rep=[0,0,0,0]
+ z.rest=0
+}
+priv fn coilStart(mut z:Crush) {
+ if z.end<z.coil.at+5 {z.bad=true;return}
+ let at=z.coil.at
+ if z.data[at]!=0 {z.bad=true}
+ z.coil=Coil{range:0xffffffff,code:(z.data[at+1].to_u64()<<24)|(z.data[at+2].to_u64()<<16)|(z.data[at+3].to_u64()<<8)|z.data[at+4].to_u64(),at:at+5}
+}
+// Zeros after the end let the unpacker run a little past it before it looks.
+priv fn crushPad(mut z:Crush) {z.end=z.data.len();for _ in 0..64 {z.data.push(0)}}
+@inline
+priv fn coilTop(mut k:Coil,data:Vec<u8>) {
+ if k.range<0x1000000 {
+  k.range<<=8
+  k.code=(k.code<<8)|data[k.at].to_u64()
+  k.at+=1
+ }
+}
+@inline
+priv fn coilBit(mut k:Coil,data:Vec<u8>,mut odds:Vec<u16>,i:u64)->u64 {
+ let p=odds[i].to_u64()
+ let bound=(k.range>>11)*p
+ if k.code<bound {
+  k.range=bound
+  odds[i]=(p+((2048-p)>>5)).to_u16()
+  coilTop(mut k,data)
+  return 0
+ }
+ k.code-=bound
+ k.range-=bound
+ odds[i]=(p-(p>>5)).to_u16()
+ coilTop(mut k,data)
+ 1
+}
+@inline
+priv fn coilTree(mut k:Coil,data:Vec<u8>,mut odds:Vec<u16>,base:u64,n:u64)->u64 {
+ let m:u64=1
+ for _ in 0..n {m=(m<<1)|coilBit(mut k,data,mut odds,base+m)}
+ m-(1<<n)
+}
+@inline
+priv fn coilBack(mut k:Coil,data:Vec<u8>,mut odds:Vec<u16>,base:u64,n:u64)->u64 {
+ let m:u64=1
+ let v:u64=0
+ for i in 0..n {
+  let b=coilBit(mut k,data,mut odds,base+m)
+  m=(m<<1)|b
+  v|=b<<i
+ }
+ v
+}
+priv fn coilLength(mut k:Coil,data:Vec<u8>,mut odds:Vec<u16>,base:u64,place:u64)->u64 {
+ if coilBit(mut k,data,mut odds,base)==0 {return 2+coilTree(mut k,data,mut odds,base+2+place*8,3)}
+ if coilBit(mut k,data,mut odds,base+1)==0 {return 10+coilTree(mut k,data,mut odds,base+130+place*8,3)}
+ 18+coilTree(mut k,data,mut odds,base+258,8)
+}
+priv fn coilDistance(mut k:Coil,data:Vec<u8>,mut odds:Vec<u16>,length:u64)->u64 {
+ let group=if length>5 {3} else {length-2}
+ let slot=coilTree(mut k,data,mut odds,LZ_SLOT+group*64,6)
+ if slot<4 {return slot}
+ let n=(slot>>1)-1
+ let far=(2|(slot&1))<<n
+ if slot<14 {return far+coilBack(mut k,data,mut odds,LZ_NEAR+far-slot,n)}
+ let direct:u64=0
+ for _ in 0..n-4 {
+  k.range>>=1
+  let b:u64=if k.code>=k.range {1} else {0}
+  if b==1 {k.code-=k.range}
+  direct=(direct<<1)|b
+  coilTop(mut k,data)
+ }
+ far+(direct<<4)+coilBack(mut k,data,mut odds,LZ_ALIGN,4)
+}
+// Copies as much of a match as fits before the stop.
+@inline
+priv fn crushCopy(mut win:Vec<u8>,mut pos:u64,far:u64,n:u64) {
+ let from=if pos>=far {pos-far} else {pos+win.len()-far}
+ for _ in 0..n {
+  win[pos]=win[from]
+  pos+=1
+  from+=1
+  if from==win.len() {from=0}
+ }
+}
+// Unpacks up to stop, a place in the window. Ends early when more input is
+// needed. Everything used in the loop is kept in plain variables for speed.
+priv fn crushRun(mut z:Crush,stop:u64,edge:u64) {
+ let k=z.coil
+ let data=std.mem.replace(mut z.data,[])
+ let odds=std.mem.replace(mut z.odds,[])
+ let win=std.mem.replace(mut z.win,[])
+ let first=z.pos
+ let pos=z.pos
+ let known=z.known
+ let state=z.state
+ let r0=z.rep[0]
+ let r1=z.rep[1]
+ let r2=z.rep[2]
+ let r3=z.rep[3]
+ let places=(1<<z.pb)-1
+ let rows=(1<<z.lp)-1
+ let lc=z.lc
+ let rest=z.rest
+ if rest>0 {
+  let n=if rest>stop-pos {stop-pos} else {rest}
+  crushCopy(mut win,mut pos,r0+1,n)
+  known+=n
+  rest-=n
+ }
+ while pos<stop && k.at<edge {
+  let place=known&places
+  if coilBit(mut k,data,mut odds,state*16+place)==0 {
+   let last:u64=if known==0 {0} else if pos>0 {win[pos-1].to_u64()} else {win[win.len()-1].to_u64()}
+   let base=LZ_LETTER+0x300*(((known&rows)<<lc)|(last>>(8-lc)))
+   let v:u64=1
+   if state>=7 {
+    let other=win[if pos>r0 {pos-r0-1} else {pos+win.len()-r0-1}].to_u64()
+    while v<256 {
+     let hint=(other>>7)&1
+     other<<=1
+     let b=coilBit(mut k,data,mut odds,base+((1+hint)<<8)+v)
+     v=(v<<1)|b
+     if b!=hint {break}
+    }
+   }
+   while v<256 {v=(v<<1)|coilBit(mut k,data,mut odds,base+v)}
+   win[pos]=(v&255).to_u8()
+   pos+=1
+   known+=1
+   state=if state<4 {0} else if state<10 {state-3} else {state-6}
+   continue
+  }
+  let length:u64=0
+  if coilBit(mut k,data,mut odds,LZ_REP+state)!=0 {
+   if known==0 {z.bad=true;break}
+   if coilBit(mut k,data,mut odds,LZ_REP0+state)==0 {
+    if coilBit(mut k,data,mut odds,LZ_SHORT+state*16+place)==0 {
+     state=if state<7 {9} else {11}
+     let v=win[if pos>r0 {pos-r0-1} else {pos+win.len()-r0-1}]
+     win[pos]=v
+     pos+=1
+     known+=1
+     continue
+    }
+   } else {
+    let far=r1
+    if coilBit(mut k,data,mut odds,LZ_REP1+state)!=0 {
+     far=r2
+     if coilBit(mut k,data,mut odds,LZ_REP2+state)!=0 {far=r3;r3=r2}
+     r2=r1
+    }
+    r1=r0
+    r0=far
+   }
+   length=coilLength(mut k,data,mut odds,LZ_AGAIN,place)
+   state=if state<7 {8} else {11}
+  } else {
+   length=coilLength(mut k,data,mut odds,LZ_LENGTH,place)
+   state=if state<7 {7} else {10}
+   r3=r2
+   r2=r1
+   r1=r0
+   r0=coilDistance(mut k,data,mut odds,length)
+  }
+  if r0>=known || r0>=win.len() {z.bad=true;break}
+  let n=if length>stop-pos {stop-pos} else {length}
+  crushCopy(mut win,mut pos,r0+1,n)
+  known+=n
+  rest=length-n
+ }
+ z.data=move data
+ z.odds=move odds
+ z.win=move win
+ z.coil=k
+ z.out+=pos-first
+ z.pos=pos
+ z.known=known
+ z.state=state
+ z.rep=[r0,r1,r2,r3]
+ z.rest=rest
+}
+// Reads the head of the next LZMA2 piece, and the piece itself.
+priv fn crushChunk(mut z:Crush,w:Well) needs {std.sys.Fs} {
+ let h=draw(w,z.next,6)
+ if h.len()<3 {z.bad=true;return}
+ let c=h[0].to_u64()
+ if c==0 || (c>2 && c<128) {z.bad=true;return}
+ z.plain=c<128
+ let size=(h[1].to_u64()<<8)+h[2].to_u64()+1
+ let packed=size
+ let head:u64=3
+ if !z.plain {
+  if h.len()<6 {z.bad=true;return}
+  size+=(c&31)<<16
+  packed=(h[3].to_u64()<<8)+h[4].to_u64()+1
+  head=if c>=0xc0 {6} else {5}
+ }
+ if z.next+head+packed>z.stop {z.bad=true;return}
+ z.data=draw(w,z.next+head,packed)
+ if z.data.len()!=packed {z.bad=true;return}
+ z.next+=head+packed
+ z.left=size
+ z.coil=Coil{}
+ if c==1 || c>=0xe0 {z.known=0}
+ if z.plain {return}
+ if c>=0xc0 {
+  if h[5]>=225 {z.bad=true;return}
+  crushProps(mut z,h[5].to_u64())
+  if z.lc+z.lp>4 {z.bad=true;return}
+ }
+ if z.odds.len()==0 {z.bad=true;return}
+ if c>=0xa0 {crushFresh(mut z)}
+ crushPad(mut z)
+ coilStart(mut z)
+}
+// The next bytes of the folder, up to budget. Nothing means an error.
+priv fn crushStep(mut z:Crush,w:Well,budget:u64)->Vec<u8> needs {std.sys.Fs} {
+ if z.bad || z.out>=z.size {return []}
+ let most=if budget>z.size-z.out {z.size-z.out} else {budget}
+ let got=Vec.new<u8>()
+ if z.kind==S7_COPY {
+  if z.stop-z.next<most {z.bad=true;return []}
+  got=draw(w,z.next,most)
+  if got.len()!=most {z.bad=true;return []}
+  z.next+=most
+  z.out+=most
+ } else {
+  if z.pos==z.win.len() {z.pos=0}
+  let first=z.pos
+  let stop=if most>z.win.len()-first {z.win.len()} else {first+most}
+  while z.pos<stop && !z.bad {
+   if z.kind==S7_LZMA2 {
+    if z.left==0 {if z.rest>0 {z.bad=true;break};crushChunk(mut z,w);continue}
+    let to=if z.left<stop-z.pos {z.pos+z.left} else {stop}
+    let before=z.pos
+    if z.plain {
+     let n=to-before
+     for i in 0..n {z.win[before+i]=z.data[z.coil.at+i]}
+     z.coil.at+=n
+     z.pos=to
+     z.known+=n
+     z.out+=n
+    } else {
+     crushRun(mut z,to,z.end+1)
+     if z.coil.at>z.end || z.pos==before {z.bad=true}
+    }
+    z.left-=z.pos-before
+    continue
+   }
+   // Plain LZMA is one long stream. Top it up well before it runs out.
+   if z.data.len()==0 || (z.next<z.stop && z.coil.at+64>z.end) {
+    let keep=z.data.slice(z.coil.at,z.end)
+    let n=if z.stop-z.next>CRUSHED {CRUSHED} else {z.stop-z.next}
+    let more=draw(w,z.next,n)
+    if more.len()!=n {z.bad=true;break}
+    z.next+=n
+    keep.push_bytes(more)
+    z.data=move keep
+    z.coil.at=0
+    crushPad(mut z)
+    if !z.ready {z.ready=true;coilStart(mut z);continue}
+   }
+   let before=z.pos
+   crushRun(mut z,stop,if z.next<z.stop {z.end-63} else {z.end+1})
+   if z.coil.at>z.end || (z.pos==before && z.next>=z.stop) {z.bad=true}
+  }
+  if z.bad {return []}
+  got=z.win.slice(first,z.pos)
+ }
+ if z.delta!=0 {crushDelta(mut z,mut got)}
+ got
+}
+// Sound is stored as the difference to the sample before.
+@overflow(wrap)
+priv fn crushDelta(mut z:Crush,mut b:Vec<u8>) {
+ let at=z.turn
+ for i in 0..b.len() {
+  let v=((b[i].to_u64()+z.past[at].to_u64())&255).to_u8()
+  b[i]=v
+  z.past[at]=v
+  at+=1
+  if at==z.delta {at=0}
+ }
+ z.turn=at
+}
+priv fn wholeFolder(w:Well,f:SevenFolder)->Vec<u8> needs {std.sys.Fs} {
+ let z=startCrush(f)
+ let out=Vec.new<u8>()
+ while out.len()<f.size {
+  let got=crushStep(mut z,w,CRUSHED)
+  if got.len()==0 {return []}
+  out.push_bytes(got)
+ }
+ out
+}
+
+// Takes files out in the order they were packed, a part at a time. Without a
+// place to write to they are kept in made.
+pub struct Unroll {
+ from:Well=Well{},box:Seven=Seven{},want:Vec<u64> = [],at:u64=0,to:str="",
+ crush:Crush=Crush{},folder:u64=0,live:bool=false,buf:Vec<u8> = [],base:u64=0,
+ busy:bool=false,got:u64=0,sum:u64=0xffffffff,table:Vec<u64> = [],one:Vec<u8> = [],made:Vec<Vec<u8>> = [],done:u64=0,whole:u64=1
+}
+priv fn startUnroll(move from:Well,move box:Seven,move want:Vec<u64>,to:str)->Unroll {
+ let u=Unroll{from:move from,box:move box,want:move want,to:to.clone(),table:sumTable()}
+ u.whole=0
+ for i in u.want {u.whole+=u.box.files[i].size}
+ u
+}
+// Returns 0 while there is more to do, 1 at the end and 2 for damage.
+pub fn stepUnroll(mut u:Unroll,budget:u64)->u64 needs {std.sys.Fs} {
+ if u.at>=u.want.len() {return 1}
+ let i=u.want[u.at]
+ let folder=u.box.files[i].folder
+ let size=u.box.files[i].size
+ let from=u.box.files[i].from+u.got
+ let path="${u.to}-$i"
+ if !u.live || u.folder!=folder {
+  // Free the last window before the next one is made.
+  u.crush=Crush{}
+  u.crush=startCrush(u.box.folders[folder])
+  u.folder=folder
+  u.live=true
+  u.buf=[]
+  u.base=0
+ }
+ if u.got==0 && !u.to.is_empty() && u.sum==0xffffffff && !(try std.sys.Fs.write("$path.part",[])).is_ok() {return 2}
+ if u.base+u.buf.len()<=from {
+  u.base+=u.buf.len()
+  u.buf=crushStep(mut u.crush,u.from,budget)
+  if u.buf.len()==0 {return 2}
+  if u.base+u.buf.len()<=from {return 0}
+ }
+ let low=from-u.base
+ let high=if u.buf.len()-low>size-u.got {low+size-u.got} else {u.buf.len()}
+ let part=u.buf.slice(low,high)
+ u.sum=addSum(u.table,u.sum,part)
+ if u.to.is_empty() {u.one.push_bytes(part)} else if !storePart("$path.part",u.got,part) {return 2}
+ u.got+=part.len()
+ u.done+=part.len()
+ if u.got<size {return 0}
+ if u.box.files[i].summed && (u.sum^0xffffffff)!=u.box.files[i].sum {return 2}
+ if u.to.is_empty() {u.made.push(std.mem.replace(mut u.one,[]))}
+ else {
+  if std.sys.Fs.exists(path) ?? false {let _=sweepAway(path)}
+  if !(try std.sys.Fs.rename("$path.part",path)).is_ok() {return 2}
+ }
+ u.got=0
+ u.sum=0xffffffff
+ u.at+=1
+ if u.at>=u.want.len() {1} else {0}
+}

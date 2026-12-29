@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD and PC Engine. The current release is **0.10.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine and PlayStation. The current release is **0.13.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix and 0.13.2 a memory card fix. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126 and 0.10.0 144, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156 and 0.13.2 157, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -39,6 +39,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | menu.blood | Controller focus for the paused player: item rectangles and movement |
 | catalog.blood | Names, hidden games, collections, sort order, storage, card cropping |
 | library.blood | Library filtering and sorting, naming and collection dialogs, cached last frames |
+| glass.blood | Drawing through the graphics card, TV look |
 | graphics.blood | Shared presentation surface, LCD grid, palette mapping, colour correction, temporal blending and tests |
 | timeline.blood, slots.blood, save.blood | Generic rewind ring, numbered slot model, ROM identity, quick saves and snapshot validation |
 | gameboy.blood, clock.blood | CPU, memory bus, interrupts, divider, timer and sprite DMA |
@@ -62,6 +63,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | bios.blood, routine.blood, show.blood | Our own Mega-CD BIOS: calls, library routines, opening show and CD player |
 | disc.blood, bay.blood, discmenu.blood | Disc images, reading them from files, Mega-CD choices in the player |
 | vault.blood, vaulttest.blood | Discs inside ZIP archives and their index files |
+| seven.blood, sevens.blood, seventest.blood | Unpacking 7z archives, the games in them and copies of discs, tests |
 | chd.blood, lzma.blood, flac.blood, zstd.blood, chdtest.blood | CHD images and their packing |
 | intake.blood, fetch.blood | File picker, copying games in, progress box, disc downloads from Drive |
 | cdtest.blood | A test disc and tests for the 32X and Mega-CD |
@@ -71,10 +73,15 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | pce.blood, huc.blood | PC Engine memory, ports, pads, boards, and its processor |
 | vdc.blood, wsg.blood | PC Engine picture, event timing, frame loop, and sound |
 | pcestate.blood, pcedemo.blood, pcetest.blood | PC Engine snapshots and save files, the Neon Orchard demo, tests |
+| psx.blood, mips.blood, gte.blood | PlayStation memory, interrupts, timers, transfers and frame loop, processor, 3D maths |
+| psgpu.blood, psspu.blood, psmdec.blood | PlayStation graphics, sound and films |
+| pscd.blood, psport.blood | PlayStation disc drive, controllers and memory cards |
+| kernel.blood, kernfile.blood, psshow.blood | Our own PlayStation BIOS: calls, files and starting discs, opening show |
+| psstate.blood, psdemo.blood, psxtest.blood | PlayStation snapshots, card files and start, the Crystal Run demo, tests |
 | state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
-Session owns a handheld Machine, an Nes, a Sega, a Mega and a Pce. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
+Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce and a Psx. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
 
 ## Important implementation details
 
@@ -230,6 +237,56 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega and a Pce. Its kind (Cor
 - .pce files have no header, so only the name tells them apart. DEMOS is 10, the new system is last in systemNames because Drive shortcuts are stored by position.
 - pcedemo.blood stores one assembled program. Its scenery is calculated when the cartridge is built.
 
+### 0.11.0 graphics card
+
+- glass.blood uses the fixed features of OpenGL 1.1 through opengl32.dll. There are no shader programs. Ask the user before adding any, as they are not Blood.
+- The picture is a child window over the game area, switched off (WS_DISABLED) so clicks reach the player. The parent has WS_CLIPCHILDREN. It is hidden for the library, dialogs and save slots, and painted is cleared when it hides.
+- Nothing drawn on the parent shows above the child, so the meter and rewind bar go through noteGlass, which draws them with GDI into a bitmap first. Any new overlay needs the same.
+- filterFrame still does palettes, colour correction and ghosting at the original size. The card does scaling, grid and TV look. With the card off or missing, the old GDI path does everything except the TV look.
+- openGlass tries once per run. It refuses software renderers from Microsoft. Mesa's llvmpipe is accepted, so the path can be tested under Wine.
+- Loading nvapi64.dll first wakes the NVIDIA card on laptops with two cards. This was not confirmed on the user's PC.
+- SwapBuffers may wait for the screen. The pacing loop then drops at most a fraction of a percent, which the sound stretching absorbs.
+- GraphicsCard and TvLook are named lines in orbit.ini.
+
+### 0.12.0 PlayStation
+
+- Time is counted in processor cycles (33.87 MHz) in p.ticks. stepMips runs until p.due, then psCatch deals with lines, timers, transfers, the port, the drive and sound. Call plan after anything that could happen earlier.
+- The session rate is the clock times 11, because a line is 3413*7/11 cycles.
+- Our BIOS never contains Sony code, text or pictures. Its calls are Blood code behind opcodes that begin with 0xfc, handled by kernel in kernel.blood, only while kern.ours is set. Games that patch or read the original's code may need more.
+- kern.phase counts the steps of starting a disc. The processor waits until phase 6 and the end of the show. kern.want is the sector the BIOS needs, otherwise feedSession reads around cd.place. kern.trouble is a message for the player.
+- The disc says which console it is for (psDisc). Its licence text decides 50 or 60 Hz (psEurope). p.letter is the market a disc answers with, which follows the original BIOS if one is used.
+- Snapshot files begin with a sum of their text instead of having every field checked. Change psPoint and installPsx together when a field belongs to the player.
+- cardAt holds the save key whose card files a game uses. cardHome works it out from the disc number in the title.
+- Sound is 44.1 kHz here and 32.8 kHz elsewhere. soundRate tells the player, which reopens the output.
+- On this system the controller shortcuts need Back held down, because games use every button. reservedPad takes the system for that reason.
+- Checked on Linux: 1,100 3D maths results and the processor vectors matched real-console data, and five of the ps1-tests pictures matched exactly. Lines differed in 64 pixels. Timer 0 sync modes, the texture-disable bit and running code in I/O space still differ. Fifteen PSn00bSDK examples looked right. None of these are bundled.
+- 3D scenes took 3 to 7 ms a picture on the build machine. Drawing is done by the processor at the original resolution.
+- No commercial game and no original BIOS was tested. Vibration is not written (pads keep the motor values in small and large). A test disc can be made in Blood with stationImage in psxtest.blood.
+
+### 0.12.1 Drive page fix
+
+- In 0.12.0 every way into the signed-in Drive page crashed, because its button positions were lists with nine entries for ten systems. driveSpots in drive.blood now holds one entry per system, and a test compares it with SYSTEMS.
+- The page only draws its buttons with a token. To test it without an account, set a.cloud.token and a.cloud.tried after readPin in a separate copy.
+
+### 0.13.0 7z archives
+
+- The user's files are .7z. seven.blood parses the list and unpacks LZMA, LZMA2, stored data and the delta filter (7-Zip adds it to .wav files by itself). The order of the two coders varies, so crumbFolder goes by which output is unbound. PPMd, BZip2, Deflate, BCJ and passwords are refused with a message from sevenTrouble.
+- The unpacker needs a window as large as the dictionary, often 64 MB, so the note scheme of vault.blood cannot work here. Discs are unpacked to Saves/Discs/7z<id>-<file number>, where the id comes from the first 32 bytes of the archive. COPIES limits their total to 20 GB. roomFor removes the ones not played for longest and spares a paused game and the other discs of its set.
+- archives.json in Saves/Discs remembers key, details and system of each game in an archive (Known), so a scan does not unpack anything twice and a disc without its copy stays listed.
+- a.zips is the queue for both kinds of archive. Starting a disc without its copy puts it first (awaitCopies), and launchReady starts the game when it is there.
+- Checked against archives made by 7-Zip 23 with nine sets of options, by checksum. Unpacking ran at about 28 MB a second on Linux. Under Wine a 470 MB disc took about 30 seconds.
+
+### 0.13.1 PlayStation threads
+
+- Metal Gear Solid (USA, disc 1, rev 1) stopped at a black screen. It asks the BIOS for memory (B0 call 0), moves the thread and event tables there and changes the pointers and sizes at 0x100 to 0x124. Our BIOS counted with its own numbers and refused the fifth thread. eventRoom and threadRoom now read the sizes from that table.
+- The cause was read from the user's quick save, which is JSON after its first line and holds all memory. With the missing thread added by hand, the game went on to ask for its first sectors. It has not been run with its disc here, because the file is over the 400 MB limit for copying from the user's PC.
+
+### 0.13.2 PlayStation memory card answers
+
+- With 0.13.1 the same game got to its memory card check and froze there. Our BIOS ran the game's event handler inside the card call, and an interrupt in the middle left the thread going round at 0x54. cardSays now only notes the answer, and exception() delivers it with the next picture interrupt, before the clocks, which may end the interrupt early.
+- callGame keeps interrupts off while a handler runs. kern.nest counts the exceptions entered since, so that a system call in a handler is not taken for leaving it.
+- Continued from the user's save, the game passed the check and asked for sector 166652. It has still not been run with its disc here.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -240,6 +297,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Test commercial NES, Sega, Mega Drive, 32X, Mega-CD and PC Engine games on the user's PC and fix what turns up. The PlayStation and the Super Nintendo were suggested as the next systems.
+Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine and above all PlayStation games on the user's PC and fix what turns up. For the PlayStation, drawing on the graphics card at a higher resolution was discussed. The Super Nintendo was suggested as another system.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

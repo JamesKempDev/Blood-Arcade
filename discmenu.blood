@@ -1,10 +1,10 @@
 namespace orbit
 
-// Mega-CD choices: the start-up program, loading speed and changing discs.
-priv fn onDisc(a:App,i:u64)->bool {a.systems[i]=="Mega-CD"}
+// Mega-CD and PlayStation choices: the start-up program, loading speed and changing discs.
+priv fn onDisc(a:App,i:u64)->bool {a.systems[i]=="Mega-CD" || a.systems[i]=="PlayStation"}
 // An original start-up program lays out saves in its own way, so games keep
 // a separate set of files for it.
-priv fn playKey(a:App,i:u64)->str {if onDisc(a,i) && !a.discBios.is_empty() {"${a.keys[i]}-bios"} else {a.keys[i].clone()}}
+priv fn playKey(a:App,i:u64)->str {if a.systems[i]=="Mega-CD" && !a.discBios.is_empty() {"${a.keys[i]}-bios"} else {a.keys[i].clone()}}
 priv fn hurried(a:App,key:str)->bool {a.fastDiscs.contains("|$key|")}
 priv fn hurry(mut a:App,key:str) {
  let tag="|$key|"
@@ -12,24 +12,34 @@ priv fn hurry(mut a:App,key:str) {
 }
 const HURRY:str="Faster loading on. Turn off if the game breaks"
 // Files of the right size in the BIOS folder, after our own program.
-priv fn biosFiles()->Vec<str> needs {std.sys.Fs} {
+priv fn biosFiles(size:u64)->Vec<str> needs {std.sys.Fs} {
  let out:Vec<str> = [""]
- for e in std.sys.Fs.list("BIOS") ?? [] {if sizeOf("BIOS/${e.name}")==131072 {out.push(e.name.clone())}}
+ for e in std.sys.Fs.list("BIOS") ?? [] {if sizeOf("BIOS/${e.name}")==size {out.push(e.name.clone())}}
  out
 }
-priv fn nextBios(mut a:App) needs {std.sys.Fs} {
- let all=biosFiles()
+const MEGA_BIOS:u64=131072
+const PS_BIOS:u64=524288
+priv fn nextBios(mut a:App,size:u64) needs {std.sys.Fs} {
+ let all=biosFiles(size)
+ let now=if size==PS_BIOS {a.psBios.clone()} else {a.discBios.clone()}
  let at:u64=0
- for i in 0..all.len() {if all[i]==a.discBios {at=i}}
- a.discBios=all[(at+1)%all.len()].clone()
+ for i in 0..all.len() {if all[i]==now {at=i}}
+ let next=all[(at+1)%all.len()].clone()
+ if size==PS_BIOS {a.psBios=move next} else {a.discBios=move next}
 }
 priv fn discSettings(text:Vec<str>,mut a:App) needs {std.sys.Fs} {
  for line in text {
   if line=="QuickStart=true" {a.quickStart=true}
+  if line=="GraphicsCard=false" {a.card=false}
+  for i in 1..3 {if line=="TvLook=$i" {a.fx.tube=i.to_u32()}}
   if line.starts_with("FastDiscs=") {a.fastDiscs=line[10..line.len()].clone()}
   if line.starts_with("DiscBios=") {
    let name=line[9..line.len()].clone()
-   if biosFiles().contains(name) {a.discBios=move name}
+   if biosFiles(MEGA_BIOS).contains(name) {a.discBios=move name}
+  }
+  if line.starts_with("PsBios=") {
+   let name=line[7..line.len()].clone()
+   if biosFiles(PS_BIOS).contains(name) {a.psBios=move name}
   }
  }
 }
@@ -45,7 +55,7 @@ priv fn findDiscs()->Vec<str> needs {std.sys.Fs} {
 }
 priv fn discMeta(d:Disc)->str {
  let mb=(d.last.to_u64()*2352)/1048576
- let kind=if bootable(d.near) {"Game disc"} else {"Audio disc"}
+ let kind=if bootable(d.near) || psDisc(d.near) {"Game disc"} else {"Audio disc"}
  "$mb MB    /    $kind, ${d.tracks.len()} ${if d.tracks.len()==1 {"track"} else {"tracks"}}    /    Local"
 }
 // The disc says which market it was made for. Our own program follows it. An
@@ -58,12 +68,47 @@ priv fn wantedDisc(s:Session)->Wanted {
  }
  Wanted{pal:mine==4,home:mine==1}
 }
+priv fn startStation(mut a:App,mut next:Session,i:u64,move disc:Disc)->bool needs {std.sys.Fs} {
+ let bios=if a.psBios.is_empty() {Vec.new<u8>()} else {std.sys.Fs.read("BIOS/${a.psBios}") ?? []}
+ if !a.psBios.is_empty() && bios.len()!=PS_BIOS {a.psBios="";bios=[]}
+ let abroad=psEurope(disc.near)
+ if !bootStation(mut next,bios,move disc) {return false}
+ next.psx.brief=a.quickStart
+ next.psx.quick=hurried(a,a.keys[i])
+ next.psx.cardAt=cardHome(a,i)
+ a.wanted=Wanted{pal:abroad}
+ true
+}
+// The name without its disc number, or an empty text for a game on one disc.
+priv fn setName(folded:str)->str {
+ for mark in ["(disc ","(disk ","(cd ","[disc "," disc "," cd"] {
+  for at in 0..folded.len() {
+   if !folded.is_char_boundary(at) || at+mark.len()>=folded.len() || !folded.is_char_boundary(at+mark.len()) || folded[at..at+mark.len()]!=mark {continue}
+   let c=folded.byte(at+mark.len())
+   if c<49 || c>57 {continue}
+   let end=at+mark.len()+1
+   if end<folded.len() && folded.byte(end)>=48 && folded.byte(end)<=57 {continue}
+   if end<folded.len() && folded.is_char_boundary(end) {return "${folded[0..at]}|${folded[end..folded.len()]}"}
+   return folded[0..at].clone()
+  }
+ }
+ ""
+}
+// The discs of one game share their memory cards, under the key of the first.
+priv fn cardHome(a:App,i:u64)->str {
+ let name=setName(a.folded[i])
+ if name.is_empty() {return a.keys[i].clone()}
+ let best=i
+ for j in DEMOS..a.keys.len() {if a.systems[j]=="PlayStation" && a.folded[j]<a.folded[best] && setName(a.folded[j])==name {best=j}}
+ a.keys[best].clone()
+}
 priv fn startDisc(mut a:App,mut next:Session,i:u64)->bool needs {std.sys.Fs} {
  let disc=Disc{}
  if i>=DEMOS {
   let .Some(d)=openDisc("Games/${a.names[i]}") else {return false}
   disc=move d
  }
+ if a.systems[i]=="PlayStation" {return startStation(mut a,mut next,i,move disc)}
  let bios=if a.discBios.is_empty() {Vec.new<u8>()} else {std.sys.Fs.read("BIOS/${a.discBios}") ?? []}
  if !a.discBios.is_empty() && bios.len()!=131072 {a.discBios="";bios=[]}
  if !bootDisc(mut next,bios,move disc) {return false}
@@ -76,6 +121,15 @@ priv fn startDisc(mut a:App,mut next:Session,i:u64)->bool needs {std.sys.Fs} {
 }
 // A saved state can belong to a later disc of the same game.
 priv fn matchDisc(a:App,mut m:Session) needs {std.sys.Fs} {
+ if m.system=="PlayStation" {
+  if m.psx.mark==m.psx.disc.key {return}
+  for i in DEMOS..a.keys.len() {
+   if a.keys[i]!=m.psx.mark {continue}
+   if openDisc("Games/${a.names[i]}") is .Some(d) {m.psx.disc=d.clone();return}
+  }
+  m.psx.mark=m.psx.disc.key.clone()
+  return
+ }
  if m.system!="Mega-CD" || m.mega.cd.mark==m.mega.disc.key {return}
  if m.mega.cd.mark.is_empty() {m.mega.disc=Disc{};return}
  for i in DEMOS..a.keys.len() {
@@ -93,7 +147,8 @@ priv fn sharedStart(a:str,b:str)->u64 {
 priv fn discChoices(a:App)->Vec<u64> {
  let out=Vec.new<u64>()
  let name=if a.active>=0 {a.folded[a.active.to_u64()].clone()} else {""}
- for i in DEMOS..a.names.len() {if onDisc(a,i) {out.push(i)}}
+ let system=if a.active>=0 {a.systems[a.active.to_u64()].clone()} else {"Mega-CD"}
+ for i in DEMOS..a.names.len() {if a.systems[i]==system {out.push(i)}}
  out.sort_by { x,y =>
   let i=sharedStart(a.folded[x],name)
   let j=sharedStart(a.folded[y],name)
@@ -109,6 +164,7 @@ priv fn swapPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
   label(d,760,160,15,0xb5b6d0,"No discs in the library yet.")
   label(d,760,184,15,0xb5b6d0,"Use Add games in the library.")
  }
+ let inside=if m.system=="PlayStation" {m.psx.disc.key.clone()} else {m.mega.disc.key.clone()}
  let pages=(list.len()+5)/6
  if a.swapPage>=pages {a.swapPage=0}
  for j in 0..6 {
@@ -118,12 +174,12 @@ priv fn swapPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
   let y=150+j.to_i32()*58
   let hot=hit(p,754,y,292,49)
   box(d,754,y,292,49,14,if hot {0x39394e} else {0x272837})
-  label(d,768,y+15,16,if a.keys[i]==m.mega.disc.key {0x86e9d1} else {0xececf5},clip(a.titles[i],30))
+  label(d,768,y+15,16,if a.keys[i]==inside {0x86e9d1} else {0xececf5},clip(a.titles[i],30))
   if hot && p.click {
    if openDisc("Games/${a.names[i]}") is .Some(disc) {
-    changeDisc(mut m.mega,disc.clone(),false)
+    if m.system=="PlayStation" {changePsDisc(mut m.psx,disc.clone())} else {changeDisc(mut m.mega,disc.clone(),false)}
     a.status="Disc in: ${clip(a.titles[i],30)}"
-   } else {a.status="Could not read that disc"}
+   } else {a.status=if missingCopies(a,i).len()>0 {"Start that disc once from the library"} else {"Could not read that disc"}}
    a.swapOpen=false
    return
   }
@@ -136,20 +192,30 @@ priv fn discPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
  let d=p.dc
  let key=a.keys[a.active.to_u64()].clone()
  let speed=if wantsPal(a.nes,a.wanted) {"50 Hz"} else {"60 Hz"}
+ let station=m.system=="PlayStation"
  let fast=hurried(a,key)
- label(d,757,104,22,0xffffff,"Mega-CD setup")
+ label(d,757,104,22,0xffffff,"${m.system} setup")
  if settingsButton(p,150,"TV standard",if a.nes.tv==0 {"Auto  $speed"} else {speed}) {a.nes.tv=(a.nes.tv+1)%3;changedSetup(mut a,mut m)}
- if settingsButton(p,208,"Your controls",if a.swapPads {"Player 2"} else {"Player 1"}) {a.swapPads= !a.swapPads}
+ if station {
+  // The sticks matter more here. The other choice is in every other panel.
+  let more=padFor(a.pads,a.nes.key)
+  if settingsButton(p,208,"Controller",if more.pad==0 {"Game decides"} else if more.pad==1 {"Analog"} else {"Digital"}) {
+   more.pad=(more.pad+1)%3
+   keepPad(mut a.pads,more)
+   if more.pad!=1 {for i in 0..2 {if !m.psx.port.pads[i].locked {m.psx.port.pads[i].analog=false}}}
+   changedSetup(mut a,mut m)
+  }
+ } else if settingsButton(p,208,"Your controls",if a.swapPads {"Player 2"} else {"Player 1"}) {a.swapPads= !a.swapPads}
  if settingsButton(p,266,"Faster loading",if fast {"On"} else {"Off"}) {
   hurry(mut a,key)
-  m.mega.cd.fast= !fast
+  if station {m.psx.quick= !fast} else {m.mega.cd.fast= !fast}
   a.status=if fast {"Original loading speed"} else {HURRY}
  }
- if settingsButton(p,324,"Quick start",if a.quickStart {"On"} else {"Off"}) {a.quickStart= !a.quickStart;m.mega.cd.bios.quick=a.quickStart}
- if settingsButton(p,382,"Start-up",if a.discBios.is_empty() {"Blood Arcade"} else {clip(a.discBios,13)}) {
-  let old=a.discBios.clone()
-  nextBios(mut a)
-  a.status=if a.discBios==old {"Put an original BIOS file in the BIOS folder"} else {"Used the next time you start a disc"}
+ if settingsButton(p,324,"Quick start",if a.quickStart {"On"} else {"Off"}) {a.quickStart= !a.quickStart;if station {m.psx.brief=a.quickStart} else {m.mega.cd.bios.quick=a.quickStart}}
+ let chosen=if station {a.psBios.clone()} else {a.discBios.clone()}
+ if settingsButton(p,382,"Start-up",if chosen.is_empty() {"Blood Arcade"} else {clip(chosen,13)}) {
+  nextBios(mut a,if station {PS_BIOS} else {MEGA_BIOS})
+  a.status=if chosen==(if station {a.psBios.clone()} else {a.discBios.clone()}) {"Put an original BIOS file in the BIOS folder"} else {"Used the next time you start a disc"}
  }
  if settingsButton(p,440,"Change disc","Choose") {a.swapOpen=true;a.swapPage=0;return}
  let tone:u32=if fast {0xffac78} else {0xb5b6d0}
@@ -199,13 +265,13 @@ test "discs are found in folders, sorted for swapping and matched to saved state
   assert s.mega.disc.key==a.keys[two]
   hurry(mut a,a.keys[one].clone())
   assert hurried(a,a.keys[one]) && startDisc(mut a,mut s,one) && s.mega.cd.fast
-  nextBios(mut a)
+  nextBios(mut a,MEGA_BIOS)
   assert a.discBios=="old.bin" && playKey(a,one)=="${a.keys[one]}-bios" && playKey(a,0)==a.keys[0]
   let b=App{names:[]}
   a.quickStart=true
   discSettings(prefs(a).lines(),mut b)
   assert b.discBios=="old.bin" && b.quickStart && b.fastDiscs==a.fastDiscs
-  nextBios(mut a)
+  nextBios(mut a,MEGA_BIOS)
   assert a.discBios.is_empty()
   importDisc("Games/Another.iso")?
   assert std.sys.Fs.exists("Games/Another/Another.iso")?

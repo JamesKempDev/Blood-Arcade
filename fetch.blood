@@ -36,13 +36,13 @@ pub fn plainName(s:str)->str {
  std.text.from_utf8(b.slice(0,n)) ?? "disc"
 }
 // Cartridges are small enough to load at once. Discs are fetched to the PC.
-pub fn bulky(name:str,size:u64)->bool {discName(name) || (size>0x1000000 && name.lower().ends_with(".zip"))}
+pub fn bulky(name:str,size:u64)->bool {discName(name) || (size>0x1000000 && (name.lower().ends_with(".zip") || isSeven(name)))}
 // Works out the files to get for item n of the folder on show. note says why
 // if there is nothing to do.
 pub fn planFetch(c:Cloud,n:u64,sheet:str,mut note:str)->Fetch {
  let file=plainName(c.items[n])
  let stem=plainName(stemOf(file))
- if lower(file).ends_with(".zip") {return Fetch{title:trimmedTitle(file),name:file.clone(),list:[Want{id:c.ids[n].clone(),path:"Games/$file",size:c.sizes[n]}]}}
+ if lower(file).ends_with(".zip") || isSeven(file) {return Fetch{title:trimmedTitle(file),name:file.clone(),list:[Want{id:c.ids[n].clone(),path:"Games/$file",size:c.sizes[n]}]}}
  let f=Fetch{title:trimmedTitle(file),name:"$stem/$file"}
  if !lower(file).ends_with(".cue") {
   f.list.push(Want{id:c.ids[n].clone(),path:"Games/$stem/$file",size:c.sizes[n]})

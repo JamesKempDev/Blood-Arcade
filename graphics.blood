@@ -3,7 +3,7 @@ namespace orbit
 // RGB presentation only. The source frame, save states and rewind history
 // remain in the adapter's native format.
 @derive(Copy)
-pub struct Effects { grid:u32=0, ghost:u32=0, correction:u32=0 }
+pub struct Effects { grid:u32=0, ghost:u32=0, correction:u32=0, tube:u32=0 }
 pub struct Surface {
  pixels:Vec<u32> = [], info:Vec<u32> = [], history:Vec<u32> = [],
  width:i32=0, height:i32=0, valid:bool=false, last:u64=0,

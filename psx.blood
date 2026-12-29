@@ -1,0 +1,477 @@
+namespace orbit
+
+// PlayStation: memory, ports, interrupts, timers, block transfers and the frame
+// loop. Time is counted in cycles of the 33.87 MHz processor.
+@derive(std.Json)
+pub struct Psx {
+ cpu:Mips=Mips{}, gte:Gte=Gte{}, gpu:PsGpu=PsGpu{}, port:PsPort=PsPort{}, kern:Kernel=Kernel{}, cd:PsCd=PsCd{}, spu:PsSpu=PsSpu{}, film:Film=Film{}, disc:Disc=Disc{}, quick:bool=false, fixed:PsParts=PsParts{},
+ ram:Vec<u32> = [], fast:Vec<u32> = [],
+ ticks:u64=0, due:u64=0,
+ // Interrupts that happened and those let through.
+ stat:u64=0, mask:u64=0,
+ // Seven channels of address, count and control, then when each one ends.
+ dma:Vec<u64> = [], dmaEnd:Vec<u64> = [], dpcr:u64=0x7654321, dicr:u64=0,
+ timers:Vec<PsTimer> = [], bus:Vec<u64> = [], cacheSet:u64=0,
+ // Picture lines. edge is when the line ends, in elevenths of a cycle.
+ line:u64=0, edge:u64=0, european:bool=false, done:bool=false, frames:u64=0,
+ // The letter a disc answers with when asked for its market.
+ letter:u8=65,
+ // name is the save key, mark the disc that is in and cardAt where the memory
+ // cards are kept, if not under the name. show counts pictures of the start.
+ name:str="", mark:str="", cardAt:str="", show:u64=0, brief:bool=false
+}
+// Left out of snapshots.
+@derive(std.Json)
+pub struct PsParts {bios:Vec<u32> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = [], log:Vec<u8> = [], art:Vec<u8> = []}
+@derive(Copy,std.Json)
+pub struct PsTimer {mode:u64=0, target:u64=0, base:u64=0, at:u64=0, due:u64=NEVER, fired:bool=false}
+pub const PS_CLOCK:u64=33868800
+const DMA_NEVER:u64=NEVER
+
+pub fn freshPsx()->Psx {
+ let p=Psx{ram:Vec.filled<u32>(524288,0),fast:Vec.filled<u32>(256,0),gte:freshGte(),gpu:freshPsGpu(),port:freshPort(),kern:Kernel{},cd:freshCd(),spu:freshSpu(),film:freshFilm(),
+ dma:Vec.filled<u64>(21,0),dmaEnd:Vec.filled<u64>(7,NEVER),timers:Vec.filled<PsTimer>(3,PsTimer{}),bus:Vec.filled<u64>(9,0)}
+ startMips(mut p.cpu)
+ p.edge=lineSpan(p)
+ plan(mut p)
+ p
+}
+// A line in elevenths of a cycle.
+priv fn lineSpan(p:Psx)->u64 {if p.european {3406*7} else {3413*7}}
+pub fn psLines(p:Psx)->u64 {if p.european {314} else {263}}
+
+// Works out when the main loop has to stop and look around.
+pub fn plan(mut p:Psx) {
+ let at=p.edge/11+1
+ for i in 0..7 {if p.dmaEnd[i]<at {at=p.dmaEnd[i]}}
+ for i in 0..3 {if p.timers[i].due<at {at=p.timers[i].due}}
+ if p.port.arrives<at {at=p.port.arrives}
+ if p.port.next<at {at=p.port.next}
+ if p.cd.next<at {at=p.cd.next}
+ p.due=at
+}
+pub fn alarm(mut p:Psx) {
+ if (p.stat&p.mask)!=0 {p.cpu.cause|=0x400} else {p.cpu.cause&=0xfffffbff}
+ wake(mut p.cpu)
+}
+pub fn raisePs(mut p:Psx,bit:u64) {p.stat|=1<<bit;alarm(mut p)}
+
+// The main loop: run up to the next event, then deal with it.
+pub fn psxFrame(mut p:Psx) {
+ p.done=false
+ p.fixed.pcm.clear()
+ if p.kern.phase>0 {
+  // The disc is being started, so the processor waits.
+  for _ in 0..64 {if !loaderStep(mut p) {break}}
+  while !p.done {p.ticks=p.due;psCatch(mut p)}
+  if p.kern.phase==6 && showDone(p) {
+   p.kern.phase=0
+   p.kern.want=0
+   p.cpu.sr=0x40000401
+   p.stat=0
+   p.mask=13
+   alarm(mut p)
+  }
+  return
+ }
+ while !p.done {
+  while p.ticks<p.due {stepMips(mut p)}
+  psCatch(mut p)
+ }
+}
+pub fn psCatch(mut p:Psx) {
+ let now=p.ticks
+ while p.edge/11<now {endLine(mut p)}
+ for i in 0..7 {if p.dmaEnd[i]<=now {p.dmaEnd[i]=NEVER;dmaDone(mut p,i)}}
+ for i in 0..3 {if p.timers[i].due<=now {timerRing(mut p,i)}}
+ portRing(mut p,now)
+ cdRing(mut p,now)
+ spuCatch(mut p)
+ plan(mut p)
+}
+priv fn endLine(mut p:Psx) {
+ p.edge+=lineSpan(p)
+ p.line+=1
+ if (p.timers[1].mode&0x100)!=0 && timerRuns(p,1) {tickLine(mut p)}
+ if p.line==240 {
+  p.done=true
+  p.frames+=1
+  p.gpu.blank=true
+  raisePs(mut p,0)
+  syncTimer(mut p,true)
+ } else if p.line>=psLines(p) {
+  p.line=0
+  p.gpu.blank=false
+  p.gpu.odd= !p.gpu.odd
+  syncTimer(mut p,false)
+ }
+}
+
+// Timers. A value is worked out from the time since it was last known.
+priv fn timerRuns(p:Psx,i:u64)->bool {
+ let m=p.timers[i].mode
+ if (m&1)==0 {return true}
+ let s=(m>>1)&3
+ if i==2 {return s==1 || s==2}
+ if i==1 {
+  if s==0 {return !p.gpu.blank}
+  if s==2 {return p.gpu.blank}
+ }
+ true
+}
+// How many cycles, over 77, one step of the timer takes.
+priv fn timerStep(p:Psx,i:u64)->u64 {
+ let m=p.timers[i].mode
+ if i==0 && (m&0x100)!=0 {return 49*dotSpan(p.gpu)}
+ if i==2 && (m&0x200)!=0 {return 77*8}
+ 77
+}
+pub fn timerNow(p:Psx,i:u64)->u64 {
+ let t=p.timers[i]
+ if i==1 && (t.mode&0x100)!=0 {return t.base}
+ if !timerRuns(p,i) {return t.base}
+ let n=t.base+(p.ticks-t.at)*77/timerStep(p,i)
+ let top=if (t.mode&8)!=0 && t.target>0 && t.base<=t.target {t.target+1} else {65536}
+ n%top
+}
+priv fn settle(mut p:Psx,i:u64) {
+ let v=timerNow(p,i)
+ p.timers[i].base=v
+ p.timers[i].at=p.ticks
+}
+priv fn timerPlan(mut p:Psx,i:u64) {
+ let t=p.timers[i]
+ t.due=NEVER
+ let lines=i==1 && (t.mode&0x100)!=0
+ if !lines && timerRuns(p,i) && (t.mode&0x30)!=0 {
+  let step=timerStep(p,i)
+  let away:u64=0x1000000
+  if (t.mode&16)!=0 {
+   let goal=if t.target==0 {65536} else {t.target}
+   away=if goal>t.base {goal-t.base} else if (t.mode&8)!=0 {goal+1+goal-t.base} else {goal+65536-t.base}
+  }
+  if (t.mode&32)!=0 && !((t.mode&8)!=0 && t.base<=t.target && t.target<65535) {
+   let full=if t.base<65535 {65535-t.base} else {65536}
+   if full<away {away=full}
+  }
+  if away<0x1000000 {t.due=t.at+(away*step+76)/77}
+ }
+ p.timers[i]=t
+ plan(mut p)
+}
+priv fn timerRing(mut p:Psx,i:u64) {
+ settle(mut p,i)
+ let v=p.timers[i].base
+ if v>=p.timers[i].target {p.timers[i].mode|=0x800}
+ if v>=65535 {p.timers[i].mode|=0x1000}
+ timerSound(mut p,i)
+ timerPlan(mut p,i)
+}
+priv fn timerSound(mut p:Psx,i:u64) {
+ let t=p.timers[i]
+ // Without the repeat bit it only rings once after each setting.
+ if (t.mode&0x40)==0 && t.fired {return}
+ p.timers[i].fired=true
+ if (t.mode&0x80)!=0 {p.timers[i].mode=t.mode^0x400;if (t.mode&0x400)==0 {return}}
+ raisePs(mut p,4+i)
+}
+priv fn tickLine(mut p:Psx) {
+ let t=p.timers[1]
+ let v=t.base+1
+ let ring=false
+ if v==t.target {t.mode|=0x800;ring=(t.mode&16)!=0}
+ if v>t.target && (t.mode&8)!=0 && t.base==t.target {v=0}
+ if v==65535 {t.mode|=0x1000;if (t.mode&32)!=0 {ring=true}}
+ t.base=v&65535
+ p.timers[1]=t
+ if ring {timerSound(mut p,1)}
+}
+// Timer 1 can follow the blank part of the picture.
+priv fn syncTimer(mut p:Psx,start:bool) {
+ let m=p.timers[1].mode
+ if (m&1)==0 {return}
+ let s=(m>>1)&3
+ // The state has just changed, so the time before counts by the old one.
+ p.gpu.blank= !start
+ settle(mut p,1)
+ p.gpu.blank=start
+ if start && (s==1 || s==2) {p.timers[1].base=0}
+ if start && s==3 {p.timers[1].mode=m&0xfffffffe}
+ timerPlan(mut p,1)
+}
+priv fn timerRead(mut p:Psx,m:u64)->u64 {
+ let i=(m>>4)&3
+ if i>2 {return 0}
+ let k=m&15
+ if k<4 {return timerNow(p,i)}
+ if k<8 {
+  let v=p.timers[i].mode
+  let now=timerNow(p,i)
+  if (v&0x30)==0 && now>=p.timers[i].target {v|=0x800}
+  p.timers[i].mode=p.timers[i].mode&0xffffe7ff
+  return v
+ }
+ p.timers[i].target
+}
+priv fn timerSet(mut p:Psx,m:u64,v:u64) {
+ let i=(m>>4)&3
+ if i>2 {return}
+ let k=m&15
+ settle(mut p,i)
+ if k<4 {p.timers[i].base=v&65535}
+ else if k<8 {p.timers[i].mode=(v&0x3ff)|0x400;p.timers[i].base=0;p.timers[i].fired=false}
+ else {p.timers[i].target=v&65535}
+ timerPlan(mut p,i)
+}
+
+// Block transfers. The data moves at once and the end is reported later.
+priv fn dmaDone(mut p:Psx,i:u64) {
+ p.dma[i*3+2]&=0xeeffffff
+ if ((p.dicr>>(16+i))&1)!=0 {
+  p.dicr|=1<<(24+i)
+  dmaAlarm(mut p)
+ }
+}
+priv fn dmaAlarm(mut p:Psx) {
+ let on=(p.dicr&0x8000)!=0 || ((p.dicr&0x800000)!=0 && ((p.dicr>>24)&(p.dicr>>16)&127)!=0)
+ let was=(p.dicr&0x80000000)!=0
+ if on {p.dicr|=0x80000000} else {p.dicr&=0x7fffffff}
+ if on && !was {raisePs(mut p,3)}
+}
+priv fn dmaRead(p:Psx,m:u64)->u64 {
+ let i=(m>>4)&7
+ if i<7 {let k=(m>>2)&3;return if k<3 {p.dma[i*3+k]} else {p.dma[i*3+2]}}
+ if (m&15)<4 {p.dpcr} else if (m&15)<8 {p.dicr} else {0}
+}
+priv fn dmaWrite(mut p:Psx,m:u64,v:u64) {
+ let i=(m>>4)&7
+ let k=(m>>2)&3
+ if i==7 {
+  if k==0 {p.dpcr=v;for c in 0..7 {dmaStart(mut p,c)}}
+  else if k==1 {
+   let marks=(p.dicr>>24)&((v>>24)^127)&127
+   p.dicr=(p.dicr&0x80000000)|(marks<<24)|(v&0xff803f)
+   dmaAlarm(mut p)
+  }
+  return
+ }
+ if k==0 {p.dma[i*3]=v&0xffffff}
+ else if k==1 {p.dma[i*3+1]=v}
+ else {
+  if i==1 && (v&0x1000000)==0 {p.film.waiting=false}
+  p.dma[i*3+2]=if i==6 {(v&0x51000000)|2} else {v&0x71770703}
+  dmaStart(mut p,i)
+ }
+}
+pub fn dmaStart(mut p:Psx,i:u64) {dmaGo(mut p,i,false)}
+priv fn dmaGo(mut p:Psx,i:u64,resume:bool) {
+ let c=p.dma[i*3+2]
+ if (c&0x1000000)==0 || ((p.dpcr>>(i*4+3))&1)==0 || p.dmaEnd[i]!=NEVER {return}
+ if i==1 && p.film.waiting && !resume {return}
+ let way=(c>>9)&3
+ if way==0 && (c&0x10000000)==0 {return}
+ p.dma[i*3+2]=c&0xefffffff
+ let a=p.dma[i*3]&0x1ffffc
+ let size=p.dma[i*3+1]&65535
+ let count=p.dma[i*3+1]>>16
+ let n=if way==1 {size*(if count==0 {65536} else {count})} else if size==0 {65536} else {size}
+ let cost=n
+ let back=(c&2)!=0
+ let out=(c&1)!=0
+ if i==6 {
+  for k in 0..n {
+   p.ram[a>>2]=if k+1==n {0xffffff} else {((a-4)&0x1fffff).to_u32()}
+   a=(a-4)&0x1ffffc
+  }
+  p.ticks+=n
+  cost=0
+ } else if i==2 {
+  if way==2 {cost=gpuList(mut p,p.dma[6])}
+  else {
+   let step:u64=if back {0x1ffffc} else {4}
+   if out {
+    for _ in 0..n {let v=p.ram[a>>2].to_u64();gpuWord(mut p.gpu,v);a=(a+step)&0x1ffffc}
+   } else {
+    for _ in 0..n {p.ram[a>>2]=gpuFetch(mut p.gpu).to_u32();a=(a+step)&0x1ffffc}
+   }
+   if way==1 {cost=n*7/4}
+   cost+=gpuWork(mut p,p.ticks+cost)
+  }
+ }
+ else if i==0 {
+  for _ in 0..n {let v=p.ram[a>>2].to_u64();filmWord(mut p.film,v);a=(a+4)&0x1ffffc}
+ } else if i==1 {
+  // The film unit hands over what it has. The rest follows once more comes in.
+  if p.film.waiting {n=p.film.owed}
+  let whole=filmReady(mut p.film,n)
+  let now=if whole {n} else {p.film.made.len()-p.film.taken}
+  for _ in 0..now {let v=filmTake(mut p.film);p.ram[a>>2]=v.to_u32();a=(a+4)&0x1ffffc}
+  p.film.waiting= !whole
+  p.film.owed=n-now
+  if !whole {p.dma[3]=a;return}
+  cost=n*20
+ } else if i==3 {
+  for _ in 0..n {
+   let v=cdByte(mut p.cd)
+   v|=cdByte(mut p.cd)<<8
+   v|=cdByte(mut p.cd)<<16
+   v|=cdByte(mut p.cd)<<24
+   p.ram[a>>2]=v.to_u32()
+   a=(a+4)&0x1ffffc
+  }
+  cost=n*24
+ } else if i==4 {
+  spuCatch(mut p)
+  for _ in 0..n {
+   if out {let v=p.ram[a>>2].to_u64();spuStore(mut p,v&65535);spuStore(mut p,v>>16)}
+   else {let v=spuLoad(mut p);v|=spuLoad(mut p)<<16;p.ram[a>>2]=v.to_u32()}
+   a=(a+4)&0x1ffffc
+  }
+  cost=n*5
+ }
+ if way==1 {p.dma[i*3]=a;p.dma[i*3+1]=size}
+ if cost==0 {dmaDone(mut p,i)} else {p.dmaEnd[i]=p.ticks+cost}
+ if i==0 && p.film.waiting {dmaGo(mut p,1,true)}
+ plan(mut p)
+}
+// A chain of drawing commands. Each link holds a count and the next address.
+priv fn gpuList(mut p:Psx,from:u64)->u64 {
+ let a=from
+ let cost:u64=0
+ let guard:u64=0
+ while (a&0x800000)==0 && guard<0x40000 {
+  let head=p.ram[(a&0x1ffffc)>>2].to_u64()
+  let n=head>>24
+  for k in 1..n+1 {let v=p.ram[((a+k*4)&0x1ffffc)>>2].to_u64();gpuWord(mut p.gpu,v)}
+  cost+=n+5
+  a=head&0xffffff
+  guard+=1
+ }
+ p.dma[6]=a
+ cost+gpuWork(mut p,p.ticks+cost)
+}
+// Notes how long the last shapes keep the unit busy. Says how long a transfer
+// waits, which is for all of them but the last.
+priv fn gpuWork(mut p:Psx,from:u64)->u64 {
+ let start=if p.gpu.busy>from {p.gpu.busy} else {from}
+ let all=p.gpu.cost
+ let last=if p.gpu.last>all {all} else {p.gpu.last}
+ p.gpu.cost=0
+ p.gpu.busy=start+all
+ start+all-last-from
+}
+
+// Memory. z is 0 for a byte, 1 for a half word and 2 for a word.
+pub fn psRead(mut p:Psx,a:u64,z:u64)->u64 {
+ let m=a&0x1fffffff
+ if m<0x800000 {
+  p.ticks+=4
+  let v=p.ram[(m&0x1fffff)>>2].to_u64()
+  return if z==2 {v} else if z==1 {(v>>((m&2)*8))&65535} else {(v>>((m&3)*8))&255}
+ }
+ if m>=0x1f800000 && m<0x1f800400 {
+  let v=p.fast[(m&0x3ff)>>2].to_u64()
+  return if z==2 {v} else if z==1 {(v>>((m&2)*8))&65535} else {(v>>((m&3)*8))&255}
+ }
+ if m>=0x1fc00000 {
+  p.ticks+=if z==2 {24} else if z==1 {12} else {6}
+  let i=(m&0x7ffff)>>2
+  let v=if i<p.fixed.bios.len() {p.fixed.bios[i].to_u64()} else {0}
+  return if z==2 {v} else if z==1 {(v>>((m&2)*8))&65535} else {(v>>((m&3)*8))&255}
+ }
+ if m>=0x1f801000 && m<0x1f802000 {
+  p.ticks+=if m<0x1f801800 || m>=0x1f801810 {if m>=0x1f801c00 {if z==2 {37} else {17}} else {2}} else if z==2 {25} else if z==1 {13} else {7}
+  return psPort(mut p,m,z)
+ }
+ if a==0xfffe0130 {return p.cacheSet}
+ p.ticks+=6
+ if z==2 {ALL} else if z==1 {65535} else {255}
+}
+pub fn psWrite(mut p:Psx,a:u64,z:u64,v:u64) {
+ let m=a&0x1fffffff
+ if m<0x800000 {
+  let i=(m&0x1fffff)>>2
+  if z==2 {p.ram[i]=v.to_u32();return}
+  let s=(m&3)*8
+  let part:u64=if z==1 {65535<<s} else {255<<s}
+  p.ram[i]=((p.ram[i].to_u64()&(part^ALL))|((v<<s)&part)).to_u32()
+  return
+ }
+ if m>=0x1f800000 && m<0x1f800400 {
+  let i=(m&0x3ff)>>2
+  let s=(m&3)*8
+  let part:u64=if z==2 {ALL} else if z==1 {65535<<s} else {255<<s}
+  p.fast[i]=((p.fast[i].to_u64()&(part^ALL))|((v<<s)&part)).to_u32()
+  return
+ }
+ if m>=0x1f801000 && m<0x1f802000 {psPortSet(mut p,m,z,v);return}
+ if a==0xfffe0130 {p.cacheSet=v}
+}
+priv fn psPort(mut p:Psx,m:u64,z:u64)->u64 {
+ let k=m&0xfff
+ let cut:u64=if z==2 {ALL} else if z==1 {65535} else {255}
+ let s=(m&3)*8
+ if k<0x24 {return (p.bus[k>>2]>>s)&cut}
+ if k>=0x40 && k<0x50 {return portGet(mut p,k-0x40)&cut}
+ if k==0x54 {return 5}
+ if k>=0x70 && k<0x74 {return (p.stat>>s)&cut}
+ if k>=0x74 && k<0x78 {return (p.mask>>s)&cut}
+ if k>=0x80 && k<0x100 {return (dmaRead(p,m)>>s)&cut}
+ if k>=0x100 && k<0x130 {return (timerRead(mut p,m)>>s)&cut}
+ if k>=0x810 && k<0x814 {return (gpuFetch(mut p.gpu)>>s)&cut}
+ if k>=0x814 && k<0x818 {return (gpuStatus(p)>>s)&cut}
+ if k>=0x800 && k<0x804 {
+  let v=cdRead(mut p,m&3)
+  if z>0 && (m&3)==2 {v|=cdRead(mut p,2)<<8}
+  else if z==2 {v=v*0x1010101}
+  return v&cut
+ }
+ if k>=0x820 && k<0x824 {return (filmTake(mut p.film)>>s)&cut}
+ if k>=0x824 && k<0x828 {return (filmStatus(mut p.film)>>s)&cut}
+ if k>=0xc00 && k<0xe80 {
+  let r=(k-0xc00)>>1
+  let v=spuRead(mut p,r)
+  if z==2 {v|=spuRead(mut p,r+1)<<16}
+  return if z==0 {(v>>((m&1)*8))&255} else {v}
+ }
+ 0
+}
+priv fn psPortSet(mut p:Psx,m:u64,z:u64,v:u64) {
+ let k=m&0xfff
+ let s=(m&3)*8
+ let w=(v<<s)&ALL
+ if k<0x24 {p.bus[k>>2]=w;return}
+ if k>=0x40 && k<0x50 {portSet(mut p,k-0x40,v);if k==8+0x40 && z==2 {portSet(mut p,10,v>>16)};return}
+ if k>=0x70 && k<0x74 {p.stat&=w|if z==2 {0} else if z==1 {(65535<<s)^ALL} else {(255<<s)^ALL};alarm(mut p);return}
+ if k>=0x74 && k<0x78 {p.mask=w&0x7ff;alarm(mut p);return}
+ if k>=0x80 && k<0x100 {dmaWrite(mut p,m,w);return}
+ if k>=0x100 && k<0x130 {timerSet(mut p,m,v);return}
+ if k>=0x810 && k<0x814 {gpuWord(mut p.gpu,v);if p.gpu.cost>0 {gpuWork(mut p,p.ticks)};return}
+ if k>=0x814 && k<0x818 {gpuControl(mut p.gpu,v);return}
+ if k>=0x800 && k<0x804 {cdWrite(mut p,m&3,v&255);return}
+ if k>=0x820 && k<0x824 {filmWord(mut p.film,w);if p.film.waiting {dmaGo(mut p,1,true)};return}
+ if k>=0x824 && k<0x828 {filmControl(mut p.film,w);return}
+ if k>=0xc00 && k<0xe80 {
+  let r=(k-0xc00)>>1
+  if z==0 && (m&1)!=0 {return}
+  spuWrite(mut p,r,v&65535)
+  if z==2 {spuWrite(mut p,r+1,v>>16)}
+ }
+}
+// Starts a plain program file. Returns false if it is not one.
+pub fn loadExe(mut p:Psx,d:Vec<u8>)->bool {
+ if d.len()<2048 || (std.text.from_utf8_slice(d[0..8]) ?? "")!="PS-X EXE" {return false}
+ let at=exeLong(d,0x18)&0x1fffff
+ let n=(exeLong(d,0x1c)+3)/4
+ for i in 0..n {if at+i*4<0x200000 && 2051+i*4<d.len() {p.ram[(at>>2)+i]=exeLong(d,2048+i*4).to_u32()}}
+ let clear=exeLong(d,0x28)&0x1fffff
+ for i in 0..exeLong(d,0x2c)/4 {if clear+i*4<0x200000 {p.ram[(clear>>2)+i]=0}}
+ p.cpu.pc=exeLong(d,0x10)
+ p.cpu.next=p.cpu.pc+4
+ p.cpu.r[28]=exeLong(d,0x14)
+ let sp=exeLong(d,0x30)
+ p.cpu.r[29]=if sp==0 {0x801fff00} else {(sp+exeLong(d,0x34))&ALL}
+ p.cpu.r[30]=p.cpu.r[29]
+ true
+}
+priv fn exeLong(d:Vec<u8>,p:u64)->u64 {d[p].to_u64()|(d[p+1].to_u64()<<8)|(d[p+2].to_u64()<<16)|(d[p+3].to_u64()<<24)}

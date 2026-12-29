@@ -1,0 +1,500 @@
+namespace orbit
+
+// Files for our PlayStation start-up program: those on the disc, those on the
+// memory cards, and starting programs from the disc.
+
+// Looks a name up. Names begin with the device and may leave out the version.
+priv fn discName2(p:Psx,name:str)->str {
+ let s=name.upper()
+ for k in ["CDROM0:","CDROM:","CD:"] {if s.starts_with(k) {s=s[k.len()..s.len()].clone();break}}
+ let cut=Vec.new<u8>()
+ for c in std.bytes.of_str(s) {
+  if c==59 {break}
+  cut.push(if c==47 {92} else {c})
+ }
+ s=std.text.from_utf8_slice(cut[0..cut.len()]) ?? ""
+ if !s.starts_with("\\") {s=if p.kern.dir.is_empty() {"\\$s"} else {"${p.kern.dir}\\$s"}}
+ while s.contains("\\\\") {s=s.replace("\\\\","\\")}
+ s
+}
+// The number of the file in the list, or the length of the list.
+pub fn fileOnDisc(p:Psx,name:str)->u64 {
+ let want=discName2(p,name)
+ for i in 0..p.kern.list.len() {if p.kern.list[i].path==want {return i}}
+ p.kern.list.len()
+}
+// A sector's data, as a place in the disc's store, or a negative number while
+// it is still on its way.
+pub fn discData(mut p:Psx,lba:u64)->i64 {
+ p.kern.want=lba.to_i64()
+ if !p.disc.ready(p.kern.want) {return 0-1}
+ let at=p.disc.view(lba)
+ if at==65535 {return 0-1}
+ let mode=p.disc.near[at+15]
+ at.to_i64()+(if mode==2 {24} else {16})
+}
+// Copies bytes from the disc to memory, a sector for each try. Returns false
+// until everything has arrived.
+pub fn fetchBytes(mut p:Psx,lba:u64,to:u64,n:u64)->bool {
+ if p.kern.done>=n {p.kern.done=0;p.kern.want=0;return true}
+ if p.disc.tracks.len()==0 {p.kern.done=0;p.kern.want=0;return true}
+ let from=discData(mut p,lba+p.kern.done/2048)
+ if from>=0 {
+  let skip=p.kern.done%2048
+  let count=2048-skip
+  if count>n-p.kern.done {count=n-p.kern.done}
+  for i in 0..count {
+   let v=p.disc.near[from.to_u64()+skip+i].to_u64()
+   psWrite(mut p,to+p.kern.done+i,0,v)
+  }
+  p.kern.done+=count
+  p.ticks+=if p.quick {20000} else {200000}
+  if p.kern.done>=n {p.kern.done=0;p.kern.want=0;return true}
+ }
+ let at=p.cpu.at
+ p.ticks+=2000
+ p.cpu.pc=at
+ p.cpu.next=at+4
+ p.cpu.jumped=false
+ false
+}
+// Reads the head of a program, and with body the rest of it too. The stage is
+// 2 at the end if all went well and 0 if there is no such program.
+priv fn fetchProgram(mut p:Psx,name:u64,header:u64,body:bool)->bool {
+ let text=kText(p,name)
+ let k=fileOnDisc(p,text)
+ if k>=p.kern.list.len() {p.kern.stage=0;return true}
+ let at=p.kern.list[k].at
+ if p.kern.stage==0 {
+  if !fetchBytes(mut p,at,0x8000b800,2048) {return false}
+  for i in 0..15 {let v=kGet(p,0x8000b810+i*4);kPut(mut p,header+i*4,v)}
+  p.kern.stage=1
+ }
+ if body && !fetchBytes(mut p,at+1,kGet(p,header+8),kGet(p,header+12)) {return false}
+ for i in 0..256 {p.cpu.tags[i]=1}
+ p.cpu.line=0
+ p.kern.stage=2
+ true
+}
+priv fn loadProgram(mut p:Psx,name:u64,header:u64,body:bool) {
+ if !fetchProgram(mut p,name,header,body) {return}
+ let ok=p.kern.stage==2
+ p.kern.stage=0
+ giveBack(mut p,if ok {1} else {0})
+}
+priv fn runProgram(mut p:Psx,h:u64,a:u64,b:u64) {
+ p.kern.header=h
+ let clear=kGet(p,h+0x18)
+ let n=kGet(p,h+0x1c)
+ if n>0 {fillBytes(mut p,clear,0,n)}
+ let sp=kGet(p,h+0x20)
+ if sp!=0 {let v=(sp+kGet(p,h+0x24))&ALL;p.cpu.r[29]=v;p.cpu.r[30]=v}
+ p.cpu.r[28]=kGet(p,h+4)
+ p.cpu.r[4]=a
+ p.cpu.r[5]=b
+ kPut(mut p,0x5c,TRAP|0xb000)
+ p.cpu.r[31]=0x8000005c
+ let to=kGet(p,h)
+ goMips(mut p,to)
+}
+
+priv fn cardOf(name:str)->u64 {
+ let s=name.lower()
+ if s.starts_with("bu0") {0} else if s.starts_with("bu1") {1} else {2}
+}
+priv fn cardName(name:str)->str {
+ let at=name.find(":") ?? 0
+ name[at+1..name.len()].clone()
+}
+// The first block of a file on a card, or 0. A question mark fits anything and
+// a star ends the comparison.
+priv fn cardFind(p:Psx,card:u64,name:str,from:u64)->u64 {
+ let want=std.bytes.of_str(name)
+ for i in from..16 {
+  let a=i*128
+  if p.port.cards[card].data[a]!=0x51 {continue}
+  let same=true
+  for k in 0..20 {
+   let have=p.port.cards[card].data[a+10+k]
+   let w:u8=if k<want.len() {want[k]} else {0}
+   if w==42 {break}
+   if w==63 && have!=0 {continue}
+   if w!=have {same=false;break}
+   if w==0 {break}
+  }
+  if same {return i}
+ }
+ 0
+}
+priv fn cardLong(d:Vec<u8>,a:u64)->u64 {d[a].to_u64()|(d[a+1].to_u64()<<8)|(d[a+2].to_u64()<<16)|(d[a+3].to_u64()<<24)}
+priv fn signCard(mut c:PsCard,block:u64) {
+ let v:u8=0
+ for i in 0..127 {v^=c.data[block*128+i]}
+ c.data[block*128+127]=v
+ c.changed=true
+ c.fresh=false
+}
+// The block that holds byte place of a file.
+priv fn cardBlock(c:PsCard,first:u64,place:u64)->u64 {
+ let b=first
+ for _ in 0..place/8192 {
+  let next=c.data[b*128+8].to_u64()|(c.data[b*128+9].to_u64()<<8)
+  if next>14 {return 0}
+  b=next+1
+ }
+ b
+}
+priv fn cardMake(mut c:PsCard,name:str,blocks:u64)->u64 {
+ let room=Vec.new<u64>()
+ for i in 1..16 {if (c.data[i*128]&0xf0)==0xa0 {room.push(i)}}
+ if room.len()<blocks || blocks==0 {return 0}
+ let text=std.bytes.of_str(name)
+ for k in 0..blocks {
+  let b=room[k]
+  let a=b*128
+  for i in 0..128 {c.data[a+i]=0}
+  c.data[a]=if k==0 {0x51} else if k+1==blocks {0x53} else {0x52}
+  if k==0 {
+   let size=blocks*8192
+   c.data[a+5]=((size>>8)&255).to_u8()
+   c.data[a+6]=((size>>16)&255).to_u8()
+   for i in 0..20 {if i<text.len() {c.data[a+10+i]=text[i]}}
+  }
+  let last=k+1==blocks
+  c.data[a+8]=if last {255} else {(room[k+1]-1).to_u8()}
+  c.data[a+9]=if last {255} else {0}
+  signCard(mut c,b)
+ }
+ room[0]
+}
+// The state of a card, told through two events at once as games wait for one or
+// the other.
+pub fn cardSays(mut p:Psx,port:u64) {
+ let card=(port>>4)&1
+ let there=p.port.cards[card].data.len()>0
+ p.kern.done=0
+ let spec:u64=if there {4} else {0x100}
+ p.kern.cardSpec=spec
+ p.kern.cardFrom=p.ticks+100000
+}
+priv fn cardSector(mut p:Psx,port:u64,sector:u64,at:u64,write:bool) {
+ let card=(port>>4)&1
+ if sector>1023 || p.port.cards[card].data.len()==0 {giveBack(mut p,0);return}
+ for i in 0..128 {
+  if write {let v=kByte(p,at+i);p.port.cards[card].data[sector*128+i]=v.to_u8()}
+  else {let v=p.port.cards[card].data[sector*128+i].to_u64();kPutByte(mut p,at+i,v)}
+ }
+ if write {p.port.cards[card].changed=true;p.port.cards[card].fresh=false}
+ p.ticks+=20000
+ cardSays(mut p,port)
+ giveBack(mut p,1)
+}
+priv fn failFile(mut p:Psx,why:u64) {p.kern.err=why;giveBack(mut p,ALL)}
+// Services 0 to 9 at A0, which are 32 to 3B at B0.
+priv fn fileService(mut p:Psx,f:u64) {
+ let a=p.cpu.r[4]
+ let b=p.cpu.r[5]
+ let c=p.cpu.r[6]
+ if f==0 {
+  let name=kText(p,a)
+  let slot:u64=2
+  while slot<16 && p.kern.open[slot].kind!=0 {slot+=1}
+  if slot==16 {failFile(mut p,0x18);return}
+  let card=cardOf(name)
+  if card<2 {
+   if p.port.cards[card].data.len()==0 {failFile(mut p,0x10);return}
+   let plain=cardName(name)
+   let at=cardFind(p,card,plain,1)
+   if (b&0x200)!=0 {
+    if at!=0 {failFile(mut p,0x11);return}
+    at=cardMake(mut p.port.cards[card],plain,(b>>16)&15)
+    if at==0 {failFile(mut p,0x1c);return}
+   }
+   if at==0 {failFile(mut p,2);return}
+   let size=cardLong(p.port.cards[card].data,at*128+4)
+   p.kern.open[slot]=OpenFile{kind:2,at:at,size:size,card:card,later:(b&0x8000)!=0}
+   giveBack(mut p,slot)
+   return
+  }
+  let k=fileOnDisc(p,name)
+  if k>=p.kern.list.len() {failFile(mut p,2);return}
+  p.kern.open[slot]=OpenFile{kind:1,at:p.kern.list[k].at,size:p.kern.list[k].size}
+  giveBack(mut p,slot)
+  return
+ }
+ if f==6 {tellLog(mut p,"Program ended\n");let at=p.cpu.at;p.ticks+=1000;goMips(mut p,at);return}
+ if f==5 {giveBack(mut p,0);return}
+ let fd=if f==9 {b} else {a}
+ if f==3 && fd==1 || f==9 && fd<2 {
+  let one=if f==9 {1} else {c}
+  for i in 0..(if one>4096 {0} else {one}) {
+   let v=if f==9 {a&127} else {kByte(p,b+i)&127}
+   if p.fixed.log.len()<65536 {p.fixed.log.push(v.to_u8())}
+  }
+  giveBack(mut p,one)
+  return
+ }
+ if f==7 {giveBack(mut p,if fd<2 {1} else {0});return}
+ if fd>15 || p.kern.open[fd].kind==0 {failFile(mut p,9);return}
+ if f==4 {p.kern.open[fd]=OpenFile{};giveBack(mut p,fd);return}
+ if f==1 {
+  let v=if c==0 {b} else if c==1 {(p.kern.open[fd].place+b)&ALL} else {(p.kern.open[fd].size+b)&ALL}
+  p.kern.open[fd].place=v
+  giveBack(mut p,v)
+  return
+ }
+ let place=p.kern.open[fd].place
+ let n=if f==8 {1} else if f==9 {1} else {c}
+ let to=if f==8 {0x8000b7f0} else {b}
+ let size=p.kern.open[fd].size
+ if p.kern.open[fd].kind==1 {
+  if f==3 || f==9 {giveBack(mut p,0);return}
+  if place>=size {failFile(mut p,0x16);return}
+  // Whole sectors are the rule for discs. The end of a file may be cut short.
+  let start=p.kern.open[fd].at+place/2048
+  if !fetchBytes(mut p,start,to,n) {return}
+  p.kern.open[fd].place=place+n
+  if f==8 {let v=kByte(p,to);giveBack(mut p,if v>127 {v|0xffffff00} else {v})} else {giveBack(mut p,if place+n>size {size-place} else {n})}
+  return
+ }
+ let card=p.kern.open[fd].card
+ let first=p.kern.open[fd].at
+ if place+n>size {failFile(mut p,0x16);return}
+ for i in 0..n {
+  let block=cardBlock(p.port.cards[card],first,place+i)
+  if block==0 {break}
+  let at=block*8192+(place+i)%8192
+  if f==3 {let v=kByte(p,to+i);p.port.cards[card].data[at]=v.to_u8()}
+  else {let v=p.port.cards[card].data[at].to_u64();kPutByte(mut p,to+i,v)}
+ }
+ if f==3 {p.port.cards[card].changed=true;p.port.cards[card].fresh=false}
+ p.kern.open[fd].place=place+n
+ p.ticks+=n*200
+ let later=p.kern.open[fd].later
+ cardSays(mut p,card*16)
+ giveBack(mut p,if later {0} else {n})
+}
+// Services 40 to 46 at B0: folders, searches and card housekeeping.
+priv fn folderService(mut p:Psx,f:u64) {
+ let a=p.cpu.r[4]
+ let b=p.cpu.r[5]
+ if f==0x40 {
+  let to=discName2(p,kText(p,a))
+  while to.ends_with("\\") {to=to[0..to.len()-1].clone()}
+  p.kern.dir=move to
+  giveBack(mut p,1)
+  return
+ }
+ if f==0x42 {p.kern.look=kText(p,a);p.kern.lookAt=0;findNext(mut p,b);return}
+ if f==0x43 {findNext(mut p,a);return}
+ let name=kText(p,a)
+ let card=cardOf(name)
+ if card>1 || p.port.cards[card].data.len()==0 {p.kern.err=0x13;giveBack(mut p,0);return}
+ if f==0x41 {p.port.cards[card]=PsCard{data:blankCard(),fresh:false,changed:true};giveBack(mut p,1);return}
+ let at=cardFind(p,card,cardName(name),1)
+ if f==0x46 {giveBack(mut p,0);return}
+ if at==0 {p.kern.err=2;giveBack(mut p,0);return}
+ if f==0x45 {
+  let block=at
+  for _ in 0..15 {
+   let d=block*128
+   let next=p.port.cards[card].data[d+8].to_u64()|(p.port.cards[card].data[d+9].to_u64()<<8)
+   p.port.cards[card].data[d]=(p.port.cards[card].data[d]&15)|0xa0
+   signCard(mut p.port.cards[card],block)
+   if next>14 {break}
+   block=next+1
+  }
+  giveBack(mut p,1)
+  return
+ }
+ // A new name.
+ let text=cardName(kText(p,b))
+ let bytes=std.bytes.of_str(text)
+ for i in 0..21 {p.port.cards[card].data[at*128+10+i]=if i<bytes.len() && i<20 {bytes[i]} else {0}}
+ signCard(mut p.port.cards[card],at)
+ giveBack(mut p,1)
+}
+priv fn findNext(mut p:Psx,entry:u64) {
+ let card=cardOf(p.kern.look)
+ if card<2 {
+  if p.port.cards[card].data.len()==0 {giveBack(mut p,0);return}
+  let name=cardName(p.kern.look)
+  let at=cardFind(p,card,if name.is_empty() {"*"} else {name},p.kern.lookAt+1)
+  if at==0 {giveBack(mut p,0);return}
+  p.kern.lookAt=at
+  for i in 0..20 {let v=p.port.cards[card].data[at*128+10+i].to_u64();kPutByte(mut p,entry+i,v)}
+  let size=cardLong(p.port.cards[card].data,at*128+4)
+  kPut(mut p,entry+0x14,0x50)
+  kPut(mut p,entry+0x18,size)
+  kPut(mut p,entry+0x20,at)
+  giveBack(mut p,entry)
+  return
+ }
+ let want=discName2(p,p.kern.look)
+ let star=want.find("*") ?? want.len()
+ let head=want[0..star].clone()
+ while p.kern.lookAt<p.kern.list.len() {
+  let i=p.kern.lookAt
+  p.kern.lookAt+=1
+  let path=p.kern.list[i].path.clone()
+  let fits=if star<want.len() {path.starts_with(head) && !path[head.len()..path.len()].contains("\\")} else {path==want}
+  if !fits {continue}
+  let cut:u64=0
+  let bytes=std.bytes.of_str(path)
+  for k in 0..bytes.len() {if bytes[k]==92 {cut=k+1}}
+  for k in 0..20 {kPutByte(mut p,entry+k,if cut+k<bytes.len() {bytes[cut+k].to_u64()} else {0})}
+  let size=p.kern.list[i].size
+  let first=p.kern.list[i].at
+  kPut(mut p,entry+0x14,0)
+  kPut(mut p,entry+0x18,size)
+  kPut(mut p,entry+0x20,first)
+  giveBack(mut p,entry)
+  return
+ }
+ giveBack(mut p,0)
+}
+
+// Starting a disc. Every step waits for one sector.
+priv fn isoLong(d:Vec<u8>,a:u64)->u64 {d[a].to_u64()|(d[a+1].to_u64()<<8)|(d[a+2].to_u64()<<16)|(d[a+3].to_u64()<<24)}
+pub fn startLoader(mut p:Psx) {
+ p.kern.phase=1
+ p.kern.list=[]
+ p.kern.folders=[]
+ p.kern.trouble=""
+ p.kern.done=0
+}
+// Does one step and returns whether it got its sector.
+pub fn loaderStep(mut p:Psx)->bool {
+ if p.kern.phase==1 {
+  if p.disc.tracks.len()==0 {p.kern.trouble="No disc";return false}
+  if !p.disc.tracks[0].data {p.kern.trouble="This is a music disc";return false}
+  let at=discData(mut p,16)
+  if at<0 {return false}
+  let k=at.to_u64()
+  if p.disc.near[k+1]!=67 || p.disc.near[k+2]!=68 {p.kern.trouble="The disc cannot be read";return false}
+  let root=IsoFile{path:"",at:isoLong(p.disc.near,k+156+2),size:isoLong(p.disc.near,k+156+10),folder:true}
+  p.kern.folders.push(move root)
+  p.kern.phase=2
+  return true
+ }
+ if p.kern.phase==2 {
+  if p.kern.folders.len()==0 || p.kern.list.len()>20000 {p.kern.phase=3;p.kern.done=0;return true}
+  let n=p.kern.folders.len()-1
+  let at=discData(mut p,p.kern.folders[n].at+p.kern.done)
+  if at<0 {return false}
+  let base=p.kern.folders[n].path.clone()
+  let k=at.to_u64()
+  let end=k+2048
+  let more=Vec.new<IsoFile>()
+  while k+33<end && p.disc.near[k]!=0 {
+   let size=p.disc.near[k].to_u64()
+   let long=p.disc.near[k+32].to_u64()
+   if long>1 && k+33+long<=end {
+    let name=Vec.new<u8>()
+    for i in 0..long {
+     let c=p.disc.near[k+33+i]
+     if c==59 {break}
+     name.push(if c>127 {63} else {c})
+    }
+    let text=(std.text.from_utf8_slice(name[0..name.len()]) ?? "").upper()
+    let file=IsoFile{path:"$base\\$text",at:isoLong(p.disc.near,k+2),size:isoLong(p.disc.near,k+10),folder:(p.disc.near[k+25]&2)!=0}
+    if file.folder {more.push(move file)} else {p.kern.list.push(move file)}
+   }
+   k+=size
+  }
+  p.kern.done+=1
+  if p.kern.done*2048>=p.kern.folders[n].size {
+   p.kern.folders.truncate(n)
+   p.kern.done=0
+   for m in more {p.kern.folders.push(m.clone())}
+  } else {
+   // This folder goes on, so it stays last and the new ones wait before it.
+   for f in p.kern.folders {more.push(f.clone())}
+   p.kern.folders=move more
+  }
+  return true
+ }
+ if p.kern.phase==3 {
+  p.kern.program="cdrom:\\PSX.EXE;1"
+  let i=fileOnDisc(p,"\\SYSTEM.CNF")
+  if i<p.kern.list.len() {
+   let at=discData(mut p,p.kern.list[i].at)
+   if at<0 {return false}
+   readConfig(mut p,at.to_u64())
+  }
+  p.kern.phase=4
+  return true
+ }
+ if p.kern.phase==4 {
+  let i=fileOnDisc(p,p.kern.program)
+  if i>=p.kern.list.len() {p.kern.trouble="There is no PlayStation program on this disc";return false}
+  let at=discData(mut p,p.kern.list[i].at)
+  if at<0 {return false}
+  let k=at.to_u64()
+  let head=p.disc.near.slice(k,k+2048)
+  let list=std.mem.replace(mut p.kern.list,[])
+  let name=p.kern.program.clone()
+  p.kern.list=move list
+  installKernel(mut p)
+  // The maker's number says which market the game was made for.
+  let code=name.upper()
+  p.letter=if code.contains("SLES") || code.contains("SCES") || code.contains("SLED") || code.contains("SCED") {69} else if code.contains("SLPS") || code.contains("SLPM") || code.contains("SCPS") || code.contains("PAPX") {73} else {65}
+  p.kern.program=move name
+  p.kern.phase=5
+  p.kern.done=0
+  if !loadExe(mut p,head) {p.kern.trouble="The program on this disc cannot be read";return false}
+  // The rest of the program, a sector at a time.
+  p.kern.lookAt=p.kern.list[i].at+1
+  p.kern.waits=exeLong(head,0x18)
+  p.kern.header=exeLong(head,0x1c)
+  if exeLong(head,0x30)==0 {let s=p.kern.stack;p.cpu.r[29]=s;p.cpu.r[30]=s}
+  return true
+ }
+ if p.kern.phase==5 {
+  if p.kern.done>=p.kern.header {
+   p.kern.phase=6
+   p.kern.done=0
+   p.kern.want=0
+   p.kern.lookAt=0
+   return true
+  }
+  let at=discData(mut p,p.kern.lookAt+p.kern.done/2048)
+  if at<0 {return false}
+  for i in 0..512 {let v=isoLong(p.disc.near,at.to_u64()+i*4);let to=p.kern.waits+p.kern.done+i*4;psWrite(mut p,to,2,v)}
+  p.kern.done+=2048
+  return true
+ }
+ false
+}
+priv fn readConfig(mut p:Psx,at:u64) {
+ let text=Vec.new<u8>()
+ for i in 0..512 {
+  let c=p.disc.near[at+i]
+  if c==0 {break}
+  text.push(if c>127 {63} else {c})
+ }
+ for raw in (std.text.from_utf8_slice(text[0..text.len()]) ?? "").split("\n") {
+  let line=raw.trim()
+  let cut=line.find("=") ?? 0
+  if cut==0 {continue}
+  let name=line[0..cut].trim().upper()
+  let v=line[cut+1..line.len()].trim()
+  if name=="BOOT" {
+   let end=v.find(" ") ?? v.len()
+   let tab=v.find("\t") ?? v.len()
+   if tab<end {end=tab}
+   p.kern.program=v[0..end].clone()
+  } else if name=="TCB" {let n=hexOf(v);if n>0 && n<=16 {p.kern.threads=n}}
+  else if name=="EVENT" {let n=hexOf(v);if n>0 && n<=128 {p.kern.events=n}}
+  else if name=="STACK" {let n=hexOf(v);if n>0 {p.kern.stack=n}}
+ }
+}
+priv fn hexOf(s:str)->u64 {
+ let v:u64=0
+ for c in std.bytes.of_str(s.upper()) {
+  let d=if c>=48 && c<58 {c.to_u64()-48} else if c>=65 && c<71 {c.to_u64()-55} else {99}
+  if d>15 {break}
+  v=(v*16+d)&ALL
+ }
+ v
+}

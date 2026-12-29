@@ -1,0 +1,470 @@
+namespace orbit
+
+// PlayStation disc drive: commands, answers, sectors and the sound read from
+// the disc.
+@derive(std.Json)
+pub struct PsCd {
+ bank:u64=0, mask:u64=0, flags:u64=0, quiet:u64=0,
+ params:Vec<u8> = [], result:Vec<u8> = [], resultAt:u64=0,
+ cmd:u64=NONE_CMD, cmdAt:u64=NEVER, queue:Vec<PsReply> = [], next:u64=NEVER,
+ stat:u64=2, mode:u64=0x20, file:u64=0, chan:u64=0, opened:bool=false,
+ // The sector asked for, the one the drive is at, and when it comes.
+ loc:i64=0, locSet:bool=false, place:i64=0, sectorAt:u64=NEVER, reading:bool=false, playing:bool=false, arrive:u64=0, arrived:bool=false,
+ // The sector just read, the one last announced and the one being fetched.
+ fresh:Vec<u8> = [], ready:Vec<u8> = [], data:Vec<u8> = [], dataAt:u64=0, head:Vec<u8> = [], headed:bool=false, report:u64=0,
+ vol:Vec<u64> = [], volNew:Vec<u64> = [], muted:bool=false, xaOff:bool=false,
+ // Sound on its way to the mixer, in pairs, and the state of its decoder.
+ tape:Vec<i16> = [], tapePut:u64=0, tapeTake:u64=0, old:Vec<i64> = [], past:Vec<i64> = [], phase:u64=0, xaFile:u64=0, xaChan:u64=0, xaOn:bool=false
+}
+@derive(std.Json)
+pub struct PsReply {at:u64=0, kind:u64=0, data:Vec<u8> = []}
+const NONE_CMD:u64=65535
+const TAPE:u64=65536
+const SECTOR_TIME:u64=451584
+
+pub fn freshCd()->PsCd {
+ PsCd{vol:[128,0,128,0],volNew:[128,0,128,0],tape:Vec.filled<i16>(TAPE,0),old:Vec.filled<i64>(4,0),past:Vec.filled<i64>(8,0),head:Vec.filled<u8>(8,0)}
+}
+priv fn cdSpan(p:Psx)->u64 {
+ let n=if (p.cd.mode&0x80)!=0 {SECTOR_TIME/2} else {SECTOR_TIME}
+ // Faster loading leaves sound and films alone.
+ if p.quick && !p.cd.playing && (p.cd.mode&0x40)==0 && !p.cd.xaOn {n/4} else {n}
+}
+priv fn seekTime(p:Psx,to:i64)->u64 {
+ let away=if to>p.cd.place {to-p.cd.place} else {p.cd.place-to}
+ let n=if away<4 {60000} else if away<40 {400000} else {900000+away.to_u64()*70}
+ if p.quick {n/4} else {n}
+}
+priv fn planCd(mut p:Psx) {
+ let at=p.cd.sectorAt
+ if p.cd.flags==0 {
+  if p.cd.queue.len()>0 {
+   let q=p.cd.queue[0].at
+   if q<p.cd.quiet {q=p.cd.quiet}
+   if q<at {at=q}
+  }
+  if p.cd.cmd!=NONE_CMD {
+   let q=if p.cd.cmdAt<p.cd.quiet {p.cd.quiet} else {p.cd.cmdAt}
+   if q<at {at=q}
+  }
+ }
+ p.cd.next=at
+}
+priv fn answer(mut c:PsCd,at:u64,kind:u64,move data:Vec<u8>) {
+ let i=c.queue.len()
+ while i>0 && c.queue[i-1].at>at {i-=1}
+ let list=std.mem.replace(mut c.queue,[])
+ let n:u64=0
+ let made=Vec.with_capacity<PsReply>(list.len()+1)
+ let fresh=PsReply{at:at,kind:kind,data:move data}
+ for r in list {
+  if n==i {made.push(fresh.clone())}
+  made.push(r.clone())
+  n+=1
+ }
+ if n<=i {made.push(move fresh)}
+ c.queue=move made
+}
+// Forgets announcements that have not been made yet.
+priv fn drop(mut c:PsCd,kind:u64) {
+ let list=std.mem.replace(mut c.queue,[])
+ for r in list {if r.kind!=kind {c.queue.push(r.clone())}}
+}
+pub fn cdRing(mut p:Psx,now:u64) {
+ let guard:u64=0
+ while p.cd.next<=now && guard<8 {
+  guard+=1
+  if p.cd.sectorAt<=now {cdSector(mut p)}
+  if p.cd.flags==0 && now>=p.cd.quiet {
+   if p.cd.queue.len()>0 && p.cd.queue[0].at<=now {
+    let r=p.cd.queue[0].clone()
+    p.cd.queue=p.cd.queue.slice(1,p.cd.queue.len())
+    if r.kind==1 && p.cd.reading {p.cd.ready=p.cd.fresh.clone()}
+    p.cd.result=r.data.clone()
+    p.cd.resultAt=0
+    p.cd.flags=r.kind
+    if (p.cd.flags&p.cd.mask)!=0 {raisePs(mut p,2)}
+   } else if p.cd.cmd!=NONE_CMD && p.cd.cmdAt<=now {
+    let c=p.cd.cmd
+    p.cd.cmd=NONE_CMD
+    cdCommand(mut p,c)
+    p.cd.params.clear()
+   }
+  }
+  planCd(mut p)
+ }
+}
+priv fn status(p:Psx)->u8 {
+ let s=p.cd.stat&2
+ if p.disc.tracks.len()==0 {s=0}
+ if p.cd.opened {s|=16}
+ if p.cd.arrived==false && (p.cd.reading || p.cd.playing) {s|=0x40}
+ else if p.cd.reading {s|=0x20} else if p.cd.playing {s|=0x80}
+ s.to_u8()
+}
+priv fn twoTens(v:u64)->u8 {(((v/10)<<4)|(v%10)).to_u8()}
+priv fn fromTens(v:u8)->u64 {(v.to_u64()>>4)*10+(v.to_u64()&15)}
+priv fn part(p:Psx,i:u64)->u8 {if i<p.cd.params.len() {p.cd.params[i]} else {0}}
+priv fn ok(mut p:Psx) {let s=status(p);let t=p.ticks;answer(mut p.cd,t,3,[s])}
+priv fn wrong(mut p:Psx,why:u8) {let s=status(p);let t=p.ticks;answer(mut p.cd,t,5,[s|1,why])}
+priv fn later(mut p:Psx,after:u64) {let s=status(p);let t=p.ticks+after;answer(mut p.cd,t,2,[s])}
+priv fn halt(mut c:PsCd) {
+ c.reading=false
+ c.playing=false
+ c.sectorAt=NEVER
+ c.xaOn=false
+ drop(mut c,1)
+}
+priv fn begin(mut p:Psx,sound:bool) {
+ let go=p.cd.place
+ if p.cd.locSet {go=p.cd.loc}
+ let wait=if p.cd.locSet || !p.cd.arrived {seekTime(p,go)} else {0}
+ halt(mut p.cd)
+ p.cd.locSet=false
+ p.cd.place=go
+ p.cd.reading= !sound
+ p.cd.playing=sound
+ p.cd.arrived=wait==0
+ p.cd.report=0
+ p.cd.sectorAt=p.ticks+wait+cdSpan(p)
+}
+priv fn cdCommand(mut p:Psx,c:u64) {
+ let there=p.disc.tracks.len()>0
+ let need=c==3 || c==4 || c==5 || c==6 || c==0x1b || c==0x10 || c==0x11 || c==0x13 || c==0x14 || c==0x15 || c==0x16
+ if need && !there {wrong(mut p,0x80);return}
+ let now=p.ticks
+ match c {
+  1 => {ok(mut p);if there {p.cd.opened=false}},
+  2 => {
+   if (part(p,0)&15)>9 || part(p,1)>0x59 || part(p,2)>0x74 {wrong(mut p,0x10);return}
+   p.cd.loc=((fromTens(part(p,0))*60+fromTens(part(p,1)))*75+fromTens(part(p,2))).to_i64()-150
+   p.cd.locSet=true
+   ok(mut p)
+  },
+  3 => {
+   let t=fromTens(part(p,0))
+   if t>0 {
+    if t>p.disc.tracks.len() {t=p.disc.tracks.len()}
+    p.cd.loc=p.disc.tracks[t-1].start
+    p.cd.locSet=true
+   }
+   begin(mut p,true)
+   ok(mut p)
+  },
+  4 => {p.cd.place+=150;ok(mut p)},
+  5 => {p.cd.place=if p.cd.place>150 {p.cd.place-150} else {0};ok(mut p)},
+  6 => {begin(mut p,false);ok(mut p)},
+  0x1b => {begin(mut p,false);ok(mut p)},
+  7 => {p.cd.stat|=2;ok(mut p);later(mut p,30000)},
+  8 => {
+   ok(mut p)
+   halt(mut p.cd)
+   p.cd.stat=0
+   later(mut p,if p.quick {100000} else {8000000})
+  },
+  9 => {
+   ok(mut p)
+   let busy=p.cd.reading || p.cd.playing
+   let span=cdSpan(p)
+   halt(mut p.cd)
+   later(mut p,if busy {span*5} else {7666})
+  },
+  0xa => {
+   ok(mut p)
+   halt(mut p.cd)
+   p.cd.stat=2
+   p.cd.mode=0x20
+   p.cd.muted=false
+   later(mut p,if p.quick {100000} else {1000000})
+  },
+  0xb => {p.cd.muted=true;ok(mut p)},
+  0xc => {p.cd.muted=false;ok(mut p)},
+  0xd => {p.cd.file=part(p,0).to_u64();p.cd.chan=part(p,1).to_u64();ok(mut p)},
+  0xe => {
+   let was=p.cd.mode
+   p.cd.mode=part(p,0).to_u64()
+   if ((was^p.cd.mode)&0x80)!=0 && p.cd.sectorAt!=NEVER {p.cd.sectorAt+=cdSpan(p)}
+   ok(mut p)
+  },
+  0xf => {let s=status(p);let m=p.cd.mode.to_u8();let f=p.cd.file.to_u8();let k=p.cd.chan.to_u8();answer(mut p.cd,now,3,[s,m,0,f,k])},
+  0x10 => {if !p.cd.headed {wrong(mut p,0x80)} else {let h=p.cd.head.clone();answer(mut p.cd,now,3,move h)}},
+  0x11 => {let h=whereAt(p);answer(mut p.cd,now,3,move h)},
+  0x12 => {ok(mut p);later(mut p,1000000)},
+  0x13 => {let s=status(p);let n=twoTens(p.disc.tracks.len());answer(mut p.cd,now,3,[s,1,n])},
+  0x14 => {
+   let t=fromTens(part(p,0))
+   if t>p.disc.tracks.len() {wrong(mut p,0x10);return}
+   let at=((if t==0 {p.disc.last} else {p.disc.tracks[t-1].start})+150).to_u64()
+   let s=status(p)
+   answer(mut p.cd,now,3,[s,twoTens(at/4500),twoTens(at/75%60)])
+  },
+  0x15 => {seek(mut p)},
+  0x16 => {seek(mut p)},
+  0x19 => {
+   let k=part(p,0)
+   if k==0x20 {answer(mut p.cd,now,3,[0x96,0x09,0x12,0xc2])}
+   else if k==4 {ok(mut p)}
+   else if k==5 {answer(mut p.cd,now,3,[1,1])}
+   else {wrong(mut p,0x10)}
+  },
+  0x1a => {
+   ok(mut p)
+   if !there {answer(mut p.cd,now+18944,5,[8,0x40,0,0,0,0,0,0])}
+   else if !p.disc.tracks[0].data {answer(mut p.cd,now+18944,5,[0x0a,0x90,0,0,0,0,0,0])}
+   else {let last=p.letter;answer(mut p.cd,now+18944,2,[2,0,0x20,0,83,67,69,last])}
+  },
+  0x1c => {ok(mut p);halt(mut p.cd);p.cd.mode=0x20},
+  0x1e => {ok(mut p);halt(mut p.cd);later(mut p,if p.quick {100000} else {16000000})},
+  _ => {wrong(mut p,0x40)}
+ }
+}
+priv fn seek(mut p:Psx) {
+ let go=if p.cd.locSet {p.cd.loc} else {p.cd.place}
+ let wait=seekTime(p,go)
+ halt(mut p.cd)
+ p.cd.reading=true
+ p.cd.arrived=false
+ ok(mut p)
+ p.cd.reading=false
+ p.cd.arrived=true
+ p.cd.place=go
+ p.cd.locSet=false
+ if go<0-150 || go>=p.disc.last {
+  let t=p.ticks+wait
+  answer(mut p.cd,t,5,[6,4])
+  p.cd.fresh=[]
+  return
+ }
+ // The drive reads the place it lands on, so its header is known.
+ let a=(go+150).to_u64()
+ p.cd.head=[twoTens(a/4500),twoTens(a/75%60),twoTens(a%75),2,0,0,8,0]
+ p.cd.headed=true
+ later(mut p,wait)
+}
+// The place under the lens: track, index, time in the track and on the disc.
+priv fn whereAt(p:Psx)->Vec<u8> {
+ let at=p.cd.place
+ let i=p.disc.trackAt(at)
+ let start=p.disc.tracks[i].start
+ let index:u8=1
+ let far=at-start
+ if i+1<p.disc.tracks.len() && at>=p.disc.tracks[i+1].first {i+=1;index=0;far=p.disc.tracks[i].start-at}
+ if far<0 {far=0-far;index=0}
+ let r=far.to_u64()
+ let a=(if at<0-150 {0} else {at+150}).to_u64()
+ [twoTens(i+1),index,twoTens(r/4500),twoTens(r/75%60),twoTens(r%75),twoTens(a/4500),twoTens(a/75%60),twoTens(a%75)]
+}
+priv fn cdSector(mut p:Psx) {
+ let at=p.cd.place
+ let now=p.cd.sectorAt
+ if at>=p.disc.last {
+  let s=status(p)
+  halt(mut p.cd)
+  answer(mut p.cd,now,4,[s])
+  return
+ }
+ // The file has not been read that far yet, so try again soon.
+ if !p.disc.ready(at) {p.cd.sectorAt=p.ticks+20000;return}
+ p.cd.arrived=true
+ p.cd.sectorAt=now+cdSpan(p)
+ let from=if at<0 {65535} else {p.disc.view(at.to_u64())}
+ p.cd.place=at+1
+ if p.cd.playing {
+  let t=p.disc.trackAt(at)
+  if (p.cd.mode&2)!=0 && p.cd.report>0 && t+1!=p.cd.report {
+   halt(mut p.cd)
+   let s=status(p)
+   answer(mut p.cd,now,4,[s])
+   return
+  }
+  p.cd.report=t+1
+  if from!=65535 && !p.disc.tracks[t].data {
+   for i in 0..588 {
+    let k=from+i*4
+    let l=signed16(p.disc.near[k].to_u64()|(p.disc.near[k+1].to_u64()<<8))
+    let r=signed16(p.disc.near[k+2].to_u64()|(p.disc.near[k+3].to_u64()<<8))
+    toTape(mut p.cd,l,r)
+   }
+  }
+  if (p.cd.mode&4)!=0 {
+   let a=(at+150).to_u64()
+   if a%75%10==0 {
+    let w=whereAt(p)
+    let s=status(p)
+    let short=(a%75/10&1)!=0
+    let r:Vec<u8> = if short {[s,w[0],w[1],w[2],w[3]|0x80,w[4],0,0]} else {[s,w[0],w[1],w[5],w[6],w[7],0,0]}
+    drop(mut p.cd,1)
+    answer(mut p.cd,now,1,move r)
+   }
+  }
+  return
+ }
+ let sector=if from==65535 {Vec.filled<u8>(2352,0)} else {p.disc.near.slice(from,from+2352)}
+ for i in 0..8 {p.cd.head[i]=sector[12+i]}
+ p.cd.headed=true
+ if (p.cd.mode&0x40)!=0 && sector[15]==2 && (sector[18]&0x44)==0x44 {
+  let file=sector[16].to_u64()
+  let chan=sector[17].to_u64()
+  if (p.cd.mode&8)!=0 && (file!=p.cd.file || chan!=p.cd.chan) {return}
+  if !p.cd.xaOn || p.cd.xaFile!=file || p.cd.xaChan!=chan {
+   if (p.cd.mode&8)==0 && p.cd.xaOn {return}
+   for i in 0..4 {p.cd.old[i]=0}
+   p.cd.xaOn=true
+   p.cd.xaFile=file
+   p.cd.xaChan=chan
+  }
+  xaSector(mut p.cd,sector)
+  if (sector[18]&0x80)!=0 {p.cd.xaOn=false}
+  return
+ }
+ p.cd.fresh=move sector
+ drop(mut p.cd,1)
+ let s=status(p)
+ answer(mut p.cd,now,1,[s])
+}
+priv fn signed16(v:u64)->i16 {(if v>32767 {v.to_i64()-65536} else {v.to_i64()}).to_i16()}
+priv fn toTape(mut c:PsCd,l:i16,r:i16) {
+ if c.tapePut==c.tapeTake {
+  // A little silence first keeps the sound from running dry.
+  for _ in 0..128 {c.tape[c.tapePut%TAPE]=0;c.tapePut+=1}
+ }
+ if c.tapePut+2>c.tapeTake+TAPE {return}
+ c.tape[c.tapePut%TAPE]=l
+ c.tape[(c.tapePut+1)%TAPE]=r
+ c.tapePut+=2
+}
+@derive(Copy)
+pub struct Stereo {l:i64=0, r:i64=0}
+// The next pair of sound from the disc, after the drive's own volume.
+pub fn cdSound(mut c:PsCd)->Stereo {
+ if c.tapeTake>=c.tapePut {return Stereo{}}
+ let l=c.tape[c.tapeTake%TAPE].to_i64()
+ let r=c.tape[(c.tapeTake+1)%TAPE].to_i64()
+ c.tapeTake+=2
+ if c.muted {return Stereo{}}
+ let a=(l*c.vol[0].to_i64()+r*c.vol[3].to_i64())>>7
+ let b=(l*c.vol[1].to_i64()+r*c.vol[2].to_i64())>>7
+ Stereo{l:clip16(a),r:clip16(b)}
+}
+pub fn clip16(v:i64)->i64 {if v>32767 {32767} else if v<0-32768 {0-32768} else {v}}
+// Compressed sound: 18 groups of 28 steps, for up to eight voices each.
+priv fn xaSector(mut c:PsCd,s:Vec<u8>) {
+ let how=s[19].to_u64()
+ let two=(how&1)!=0
+ let slow=(how&4)!=0
+ let wide=(how&16)!=0
+ let units:u64=if wide {4} else {8}
+ let block=Vec.filled<i64>(28*8,0)
+ for g in 0..18 {
+  let at=24+g*128
+  for u in 0..units {
+   let h=s[at+4+u].to_u64()
+   let shift=h&15
+   if shift>12 {shift=9}
+   let f=(h>>4)&3
+   let a:i64=if f==0 {0} else if f==1 {60} else if f==2 {115} else {98}
+   let b:i64=if f<2 {0} else if f==2 {0-52} else {0-55}
+   let side=if two {(u&1)*2} else {0}
+   let one=c.old[side]
+   let before=c.old[side+1]
+   for i in 0..28 {
+    let raw:u64=if wide {s[at+16+i*4+u].to_u64()<<8} else {((s[at+16+i*4+u/2].to_u64()>>((u&1)*4))&15)<<12}
+    let v=clip16((signed16(raw).to_i64()>>shift.to_i64())+((one*a+before*b+32)>>6))
+    before=one
+    one=v
+    block[u*28+i]=v
+   }
+   c.old[side]=one
+   c.old[side+1]=before
+  }
+  if c.xaOff {continue}
+  if two {for q in 0..units/2 {for i in 0..28 {let l=block[q*56+i];let r=block[q*56+28+i];xaStep(mut c,l,r,slow)}}}
+  else {for q in 0..units {for i in 0..28 {let l=block[q*28+i];xaStep(mut c,l,l,slow)}}}
+ }
+}
+// Turns 37.8 or 18.9 kHz into 44.1 kHz with a curve through four points.
+priv fn xaStep(mut c:PsCd,l:i64,r:i64,slow:bool) {
+ for i in 0..3 {c.past[i]=c.past[i+1];c.past[4+i]=c.past[5+i]}
+ c.past[3]=l
+ c.past[7]=r
+ let step:u64=if slow {3} else {6}
+ while c.phase<7 {
+  let t=c.phase.to_i64()
+  let a=curve(c.past[0],c.past[1],c.past[2],c.past[3],t)
+  let b=curve(c.past[4],c.past[5],c.past[6],c.past[7],t)
+  toTape(mut c,clip16(a).to_i16(),clip16(b).to_i16())
+  c.phase+=step
+ }
+ c.phase-=7
+}
+priv fn curve(a:i64,b:i64,c:i64,d:i64,t:i64)->i64 {
+ b+(t*((c-a)*49+t*((2*a-5*b+4*c-d)*7+t*(3*(b-c)+d-a))))/686
+}
+// Ports, by the low two bits of the address.
+pub fn cdRead(mut p:Psx,k:u64)->u64 {
+ if k==0 {
+  let v=p.cd.bank
+  if p.cd.tapePut>p.cd.tapeTake && p.cd.xaOn {v|=4}
+  if p.cd.params.len()==0 {v|=8}
+  if p.cd.params.len()<16 {v|=16}
+  if p.cd.resultAt<p.cd.result.len() {v|=32}
+  if p.cd.dataAt<p.cd.data.len() {v|=64}
+  if p.cd.cmd!=NONE_CMD {v|=128}
+  return v
+ }
+ if k==1 {
+  let i=p.cd.resultAt
+  p.cd.resultAt=(i+1)&255
+  return if i<p.cd.result.len() {p.cd.result[i].to_u64()} else {0}
+ }
+ if k==2 {return cdByte(mut p.cd)}
+ if (p.cd.bank&1)==0 {p.cd.mask|0xe0} else {p.cd.flags|0xe0}
+}
+pub fn cdByte(mut c:PsCd)->u64 {
+ if c.dataAt>=c.data.len() {return 0}
+ c.dataAt+=1
+ c.data[c.dataAt-1].to_u64()
+}
+pub fn cdWrite(mut p:Psx,k:u64,v:u64) {
+ let b=v.to_u8()
+ if k==0 {p.cd.bank=v&3;return}
+ match p.cd.bank*4+k {
+  1 => {
+   p.cd.cmd=v
+   p.cd.cmdAt=p.ticks+(if v==10 {80000} else {34000})
+  },
+  2 => {if p.cd.params.len()<16 {p.cd.params.push(b)}},
+  3 => {
+   if (v&128)==0 {p.cd.data.clear();p.cd.dataAt=0}
+   else if p.cd.dataAt>=p.cd.data.len() && p.cd.ready.len()==2352 {
+    p.cd.data=if (p.cd.mode&32)!=0 {p.cd.ready.slice(12,2352)} else if p.cd.ready[15]==1 {p.cd.ready.slice(16,2064)} else {p.cd.ready.slice(24,2072)}
+    p.cd.dataAt=0
+   }
+  },
+  6 => {p.cd.mask=v&31},
+  7 => {
+   let was=p.cd.flags
+   p.cd.flags&=(v^31)&31
+   if (v&64)!=0 {p.cd.params.clear()}
+   if was!=0 && p.cd.flags==0 {p.cd.quiet=p.ticks+1500}
+  },
+  10 => {p.cd.volNew[0]=v},
+  11 => {p.cd.volNew[1]=v},
+  13 => {p.cd.volNew[2]=v},
+  14 => {p.cd.volNew[3]=v},
+  15 => {p.cd.xaOff=(v&1)!=0;if (v&32)!=0 {p.cd.vol=p.cd.volNew.clone()}},
+  _ => {}
+ }
+ planCd(mut p)
+ plan(mut p)
+}
+// Puts in another disc, or none. The lid counts as opened.
+pub fn changePsDisc(mut p:Psx,move d:Disc) {
+ halt(mut p.cd)
+ p.mark=d.key.clone()
+ p.disc=move d
+ p.cd.opened=true
+ p.cd.place=0
+ planCd(mut p)
+ plan(mut p)
+}

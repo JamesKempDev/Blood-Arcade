@@ -47,7 +47,7 @@ priv fn pickedPaths(v:Vec<u16>)->Vec<str> {
 priv fn pickFiles(h:u64)->Vec<str> needs {Win} {
  let none:Vec<u16> = [0]
  let names=Vec.filled<u16>(32768,0)
- let filter=utf16("Games|*.gb;*.gbc;*.nes;*.sms;*.gg;*.md;*.gen;*.smd;*.68k;*.32x;*.pce;*.bin;*.cue;*.chd;*.iso;*.zip|All files|*.*||")
+ let filter=utf16("Games|*.gb;*.gbc;*.nes;*.sms;*.gg;*.md;*.gen;*.smd;*.68k;*.32x;*.pce;*.bin;*.cue;*.chd;*.iso;*.zip;*.7z|All files|*.*||")
  let title=utf16("Add games to Blood Arcade")
  let first=filter[0]
  let head=title[0]
@@ -110,7 +110,11 @@ priv fn bringIn(path:str,home:str,mut why:str)->str needs {std.sys.Fs} {
   return "${stemOf(file)}/$file"
  }
  if !valid(file) {why="$file is not a game Blood Arcade can read.";return ""}
- if short.ends_with(".zip") && zipDiscs(zipList(path)).len()>0 {
+ if isSeven(short) {
+  let bad=sevenTrouble(openSeven(path))
+  if !bad.is_empty() {why="${clip(file,40)} $bad.";return ""}
+ }
+ if isSeven(short) || short.ends_with(".zip") && zipDiscs(zipList(path)).len()>0 {
   if sizeOf("Games/$file")!=sizeOf(path) && !(try std.sys.Fs.copy_file(path,"Games/$file")).is_ok() {why="Could not copy $file. Check disk space.";return ""}
   return file
  }
@@ -163,18 +167,23 @@ priv fn intakeStep(mut a:App,now:u64) needs {std.sys.Fs} fails {std.sys.IoError}
 priv fn readingStep(mut a:App,now:u64) needs {std.sys.Fs} fails {std.sys.IoError} {
  if !a.reading.busy() {
   if a.zips.len()==0 {return}
-  a.reading=startReading("Games/${a.zips[0]}")
-  toast(mut a,"Getting ${clip(a.reading.title,36)} ready. This happens once for each zip.")
+  if !isSeven(a.zips[0]) {a.reading=startReading("Games/${a.zips[0]}")}
+  if !a.unroll.busy {toast(mut a,"Getting ${clip(trimmedTitle(a.zips[0]),36)} ready. ${if a.launch.is_empty() {"This happens once for each archive."} else {"It starts by itself."}}")}
  }
- let state=stepReading(mut a.reading,2*SMALL)
+ let why="could not be read. It may be damaged, or the disk is full"
+ let packed=isSeven(a.zips[0])
+ let state=if packed {sevenStep(mut a,now,mut why)} else {stepReading(mut a.reading,2*SMALL)}
  if state==0 {return}
  let name=a.zips[0].clone()
- let title=clip(a.reading.title,36)
+ let title=clip(trimmedTitle(name),36)
  let rest=Vec.new<str>()
  for i in 1..a.zips.len() {rest.push(a.zips[i].clone())}
  a.zips=move rest
  a.reading=Reading{}
- if state==2 {a.tried.push(move name);toast(mut a,"Could not read $title. The zip may be damaged, or the disk is full.");return}
+ if state==2 {a.tried.push(name.clone());toast(mut a,"$title $why.");if a.zips.len()>0 || !a.stale {return}}
+ // A row of small archives is shown in one go at the end.
+ if packed && a.stale && a.zips.len()>0 {return}
+ a.stale=false
  let old=if a.sel>=0 && a.sel.to_u64()<a.names.len() {a.names[a.sel.to_u64()].clone()} else {""}
  scan(mut a,now)?
  let found=false
@@ -182,7 +191,8 @@ priv fn readingStep(mut a:App,now:u64) needs {std.sys.Fs} fails {std.sys.IoError
   if a.names[i]==old && !found {a.sel=i.to_i32()}
   if (a.names[i]==name || a.names[i].starts_with("$name>")) && !found {a.sel=i.to_i32();found=true}
  }
- toast(mut a,if found {"$title is ready to play under Mega-CD."} else {"$title is already in the library."})
+ if state==2 {return}
+ toast(mut a,if found {"$title is ready to play under ${a.systems[a.sel.to_u64()]}."} else {"$title is already in the library."})
 }
 test "picked files are found, copied and named" {
  let v:Vec<u16> = [67,58,92,71,0,97,46,103,98,0,233,46,105,115,111,0,0,0]
@@ -228,13 +238,13 @@ priv fn getDisc(mut a:App,n:u64) needs {Net,std.sys.Fs} fails {std.sys.IoError} 
 // Progress of a new zip or a download in the sidebar. A click cancels.
 priv fn fetchBox(mut a:App,p:Pen) needs {Net,Win,std.sys.Fs} {
  let d=p.dc
- let reading=a.reading.busy()
- let all=if reading {a.reading.whole} else {a.fetch.whole()}
- let got=if reading {a.reading.done} else {a.fetch.have()}
+ let reading=a.reading.busy() || a.unroll.busy
+ let all=if a.unroll.busy {a.unroll.whole} else if reading {a.reading.whole} else {a.fetch.whole()}
+ let got=if a.unroll.busy {a.unroll.done} else if reading {a.reading.done} else {a.fetch.have()}
  let over= !reading && hit(p,13,565,179,37)
  box(d,13,565,179,37,12,if over {0x39202d} else {0x20202c})
  let part=if all>0 {got*100/all} else {0}
- label(d,24,569,13,0xffffff,if over {"Cancel download"} else {clip(if reading {a.reading.title} else {a.fetch.title},18)})
+ label(d,24,569,13,0xffffff,if over {"Cancel download"} else {clip(if reading && a.zips.len()>0 {trimmedTitle(a.zips[0])} else {a.fetch.title},18)})
  label(d,155,569,13,0x86e9d1,"$part%")
  box(d,24,591,157,5,4,0x393945)
  if part>0 {box(d,24,591,(157*part/100).to_i32(),5,4,0xff5372)}

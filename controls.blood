@@ -28,8 +28,10 @@ pub fn reservedKey(k:i32)->str {
  else if k==71 {"Scaling"} else if k==67 {"Compare graphics"} else if k==82 {"Rewind"} else if k==77 {"Volume"}
  else if k>=112 && k<=123 {"F${k-111}"} else {""}
 }
-pub fn reservedPad(b:u32)->str {
- if b==PAD_LB {"Rewind"} else if b==PAD_RB {"Fast-forward"} else if b==PAD_Y {"Save slots"} else if b==PAD_R3 {"Pause"} else {""}
+// A PlayStation needs every button, so there the shortcuts wait for Back to be
+// held. The second controller has no shortcuts at all.
+pub fn reservedPad(b:u32,system:str)->str {
+ if system=="PlayStation" || system==secondPlayer() {""} else if b==PAD_LB {"Rewind"} else if b==PAD_RB {"Fast-forward"} else if b==PAD_Y {"Save slots"} else if b==PAD_R3 {"Pause"} else {""}
 }
 pub fn keyName(k:i32)->str {
  if (k>=65 && k<=90) || (k>=48 && k<=57) {
@@ -43,13 +45,13 @@ pub fn keyName(k:i32)->str {
  ""
 }
 pub fn padName(b:u32)->str {
- let bits:Vec<u32> = [1,2,4,8,PAD_START,PAD_BACK,PAD_L3,PAD_A,PAD_B,PAD_X,PAD_LT,PAD_RT]
- let names:Vec<str> = ["D-pad up","D-pad down","D-pad left","D-pad right","Start","Back","Left stick click","A","B","X","Left trigger","Right trigger"]
+ let bits:Vec<u32> = [1,2,4,8,PAD_START,PAD_BACK,PAD_L3,PAD_R3,PAD_LB,PAD_RB,PAD_Y,PAD_A,PAD_B,PAD_X,PAD_LT,PAD_RT]
+ let names:Vec<str> = ["D-pad up","D-pad down","D-pad left","D-pad right","Start","Back","Left stick click","Right stick click","Left bumper","Right bumper","Y","A","B","X","Left trigger","Right trigger"]
  for i in 0..bits.len() {if bits[i]==b {return names[i].clone()}}
  ""
 }
 pub fn bindableKey(k:i32)->bool {reservedKey(k).is_empty() && !keyName(k).is_empty()}
-pub fn bindablePad(b:u32)->bool {!padName(b).is_empty()}
+pub fn bindablePad(b:u32,system:str)->bool {!padName(b).is_empty() && reservedPad(b,system).is_empty()}
 pub fn lowestBit(b:u32)->u32 {
  for i in 0..18 {
   let bit:u32=1<<i.to_u32()
@@ -85,7 +87,7 @@ priv fn soundProfile(p:Profile,count:u64)->bool {
  for i in 0..count {
   let b=p.binds[i]
   if b.key!=0 && !bindableKey(b.key) {return false}
-  if b.pad!=0 && !bindablePad(b.pad) {return false}
+  if b.pad!=0 && !bindablePad(b.pad,p.system) {return false}
   for j in 0..i {
    if b.key!=0 && p.binds[j].key==b.key {return false}
    if b.pad!=0 && p.binds[j].pad==b.pad {return false}
@@ -212,8 +214,8 @@ test "taking a key from another button swaps the two" {
 test "shortcuts and unknown keys cannot be mapped" {
  for k in [27i32,32,9,70,71,67,82,77,112,117,123,0,18,91] {assert !bindableKey(k)}
  for k in [13i32,16,17,37,65,90,48,96,186,222] {assert bindableKey(k)}
- for b in [PAD_LB,PAD_RB,PAD_Y,PAD_R3,0] {assert !bindablePad(b)}
- for b in [1u32,8,PAD_START,PAD_A,PAD_X,PAD_LT,PAD_RT] {assert bindablePad(b)}
+ for b in [PAD_LB,PAD_RB,PAD_Y,PAD_R3,0] {assert !bindablePad(b,"NES") && (b==0 || bindablePad(b,"PlayStation"))}
+ for b in [1u32,8,PAD_START,PAD_A,PAD_X,PAD_LT,PAD_RT] {assert bindablePad(b,"NES")}
  assert lowestBit(PAD_X|PAD_RT)==PAD_X && lowestBit(0)==0
 }
 test "saved profiles round trip and damaged ones restore defaults" {

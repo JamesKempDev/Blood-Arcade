@@ -20,7 +20,7 @@ pub extern service Wave {
 }
 @derive(Copy)
 pub struct Stream {
- handle:u64=0, pool:u64=0, failed:bool=false,
+ handle:u64=0, pool:u64=0, failed:bool=false, rate:u32=0,
  // Blocks sent and blocks finished, and the mean number waiting in 1/256.
  sent:u64=0, done:u64=0, level:i64=1024, lastL:i64=0, lastR:i64=0
 }
@@ -32,14 +32,14 @@ pub fn seconds()->u64 needs {Wave} {
   Wave.time(mut t)
   t[0]/10000000
 }
-pub fn startAudio()->Stream needs {Wave} {
+pub fn startAudio(rate:u32)->Stream needs {Wave} {
   let id:Vec<u64> = [0]
-  let format:Vec<u32> = [131073,32768,131072,1048580,0]
+  let format:Vec<u32> = [131073,rate,rate*4,1048580,0]
   let _=Wave.begin(1)
-  if Wave.open(mut id,4294967295,format,0,0,0)!=0 {return Stream{failed:true}}
+  if Wave.open(mut id,4294967295,format,0,0,0)!=0 {return Stream{failed:true,rate}}
   let pool=Wave.allocate(64,4096*BLOCKS)
-  if pool==0 {Wave.close(id[0]);return Stream{failed:true}}
-  Stream{handle:id[0],pool:pool}
+  if pool==0 {Wave.close(id[0]);return Stream{failed:true,rate}}
+  Stream{handle:id[0],pool:pool,rate}
 }
 // The sound card and the picture run on different clocks. A block may gain or
 // lose up to three samples in about 550, which keeps the queue level and is too
