@@ -343,7 +343,7 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce, a Psx and a Snes
 
 - Super Mario World and Star Fox closed the player as they started. While a game loads its sound program, bootSpc compared two numbers with an unsigned subtraction that went below zero whenever the game paused for more than 16 cycles between bytes. The demo and the public programs never paused there. Blood stops the program on such an overflow, so write (a+256-b), not (a-b+256).
 - Random stress runs (snStorm in snestest.blood) reproduced it. They also found a frame that never ended when a game changes the picture height on every line, now covered by s.ended. Run snStorm with other seeds after changing the core.
-- Neither game was at hand here, so only the cause is confirmed.
+- Neither game was at hand here. The fault is real and fits both games, but it is not confirmed as the only reason they stopped.
 
 ## Local data and releases
 
