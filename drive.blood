@@ -259,16 +259,17 @@ pub fn driveSpots()->Vec<Spot> {
   Spot{left:13,top:160,wide:126,name:"Game Boy"},
   Spot{left:149,top:160,wide:126,name:"GB Color"},
   Spot{left:285,top:160,wide:92,name:"NES"},
-  Spot{left:13,top:208,wide:146,name:"Master System"},
-  Spot{left:169,top:208,wide:118,name:"Game Gear"},
-  Spot{left:297,top:208,wide:134,name:"Mega Drive"},
+  Spot{left:13,top:208,wide:140,name:"Master System"},
+  Spot{left:161,top:208,wide:112,name:"Game Gear"},
+  Spot{left:281,top:208,wide:118,name:"Mega Drive"},
   Spot{left:387,top:160,wide:92,name:"32X"},
-  Spot{left:441,top:208,wide:118,name:"Mega-CD"},
+  Spot{left:407,top:208,wide:104,name:"Mega-CD"},
   Spot{left:489,top:160,wide:96,name:"PCE"},
-  Spot{left:569,top:208,wide:96,name:"PS1"},
+  Spot{left:519,top:208,wide:70,name:"PS1"},
   Spot{left:595,top:160,wide:102,name:"SNES"},
   Spot{left:707,top:160,wide:102,name:"GBA"},
-  Spot{left:675,top:208,wide:134,name:"Neo Geo"},
+  Spot{left:597,top:208,wide:104,name:"Neo Geo"},
+  Spot{left:709,top:208,wide:100,name:"PCE CD"},
  ]
 }
 pub fn linked(c:Cloud,i:u64)->bool {

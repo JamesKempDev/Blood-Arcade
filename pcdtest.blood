@@ -1,0 +1,274 @@
+namespace orbit
+
+// Tests for the PC Engine CD, run with our own demo disc and damaged ones.
+priv fn quickCard()->Session {
+ let s=Session{}
+ assert bootTurbo(mut s,[],harbourDisc())
+ s.pce.cd.bios.brief=true
+ s
+}
+test "the demo disc starts, plays and scores on our own System Card" {
+ let s=Session{}
+ assert bootTurbo(mut s,[],harbourDisc()) && s.system=="PC Engine CD" && s.width==320 && s.height==240 && television(s) && hasBattery(s)==false
+ let loud:i64=0
+ for _ in 0..190 {
+  advance(mut s,0,0,1)
+  assert s.picture().len()==76800
+  for v in s.sound() {if v.to_i64()>loud {loud=v.to_i64()}}
+ }
+ // The show has a tune of its own and a button ends it.
+ assert pcStarting(s.pce) && loud>2000
+ let t=Session{}
+ assert bootTurbo(mut t,[],harbourDisc())
+ for i in 0..90 {advance(mut t,if i==40 {16} else {0},0,1)}
+ assert !pcStarting(t.pce) && t.width==256 && t.picture().len()==61440
+ // The lanterns fall, the boat follows the pad and the music plays.
+ let x=t.pce.ram[0x10]
+ for _ in 0..12 {advance(mut t,1,0,1)}
+ assert t.pce.ram[0x10]>x && t.pce.cd.bios.unknown==0 && t.pce.cd.bios.music.on && t.pce.cd.bios.music.voices[0].on
+ // Put a lantern over the boat: it counts, rings the bell and is kept.
+ t.pce.ram[0x1c]=t.pce.ram[0x10]
+ t.pce.ram[0x18]=180
+ t.pce.ram[0x19]=20
+ t.pce.ram[0x1a]=60
+ for _ in 0..12 {advance(mut t,0,0,1)}
+ assert t.pce.ram[0x12]==1 && t.pce.ram[0x13]==1 && t.pce.cd.voice
+ t.pce.ram[0x18]=100
+ t.pce.ram[0x19]=202
+ for _ in 0..12 {advance(mut t,0,0,1)}
+ assert t.pce.ram[0x12]==0 && t.pce.battery && t.pce.save[32]==1
+}
+test "PC Engine CD saves, snapshots and rewind survive a restart" {
+ provide {std.sys.MemFs} {
+  let s=quickCard()
+  assert openBattery(mut s,"disc",0)?
+  for _ in 0..150 {advance(mut s,0,0,1)}
+  s.pce.ram[0x13]=9
+  s.pce.ram[0x14]=1
+  s.pce.ram[0x18]=206
+  for _ in 0..4 {advance(mut s,0,0,1)}
+  keepBattery(mut s)?
+  storeQuick(mut s)?
+  suspend(mut s)?
+  assert stageSlot(mut s,slotPath("disc",2),5) && previewSlot(s,2).pixels.len()==61440
+  let at=s.pce.ticks
+  let x=s.pce.ram[0x18]
+  for _ in 0..30 {advance(mut s,1,0,1)}
+  assert recallQuick(mut s,0) && s.pce.ticks==at && s.pce.ram[0x18]==x
+  setDuration(mut s,10)
+  for _ in 0..40 {advance(mut s,1,0,1)}
+  let late=s.pce.ticks
+  assert rewindFrame(mut s) && rewindFrame(mut s) && s.pce.ticks<late
+  advance(mut s,0,0,3)
+  let t=quickCard()
+  assert openBattery(mut t,"disc",0)? && t.pce.save[32]==9
+  resumeSuspended(mut t,0)
+  assert t.pce.ticks==at && t.width==256
+  advance(mut t,0,0,20)
+  // The best score comes back from the save memory.
+  let u=quickCard()
+  assert openBattery(mut u,"disc",0)?
+  for _ in 0..90 {advance(mut u,0,0,1)}
+  assert u.pce.ram[0x13]==9
+  std.sys.Fs.write("disc.orbit",std.bytes.of_str("damaged"))?
+  assert !recallQuick(mut u,0)
+ }
+}
+test "PC Engine discs are told apart and their choices kept" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Games/Set")?
+  std.sys.Fs.make_dir_all("BIOS")?
+  let game=harbourGame()
+  game[10]=1
+  std.sys.Fs.write("Games/One.iso",game)?
+  // Most discs begin with a spoken warning, so the program is on track 2.
+  game[10]=2
+  std.sys.Fs.write("Games/Set/b.bin",game)?
+  std.sys.Fs.write("Games/Set/a.bin",Vec.filled<u8>(2352*200,0))?
+  std.sys.write_text("Games/Set/Two.cue","FILE \"a.bin\" BINARY\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\nFILE \"b.bin\" BINARY\n TRACK 02 MODE1/2048\n  INDEX 01 00:00:00\n")?
+  std.sys.write_text("Games/Set/Zed.cue","FILE \"a.bin\" BINARY\n TRACK 01 AUDIO\n  INDEX 01 00:00:00\n")?
+  std.sys.Fs.write("BIOS/card.pce",Vec.filled<u8>(262656,0))?
+  let a=App{names:[],quickStart:true}
+  scan(mut a,5)?
+  assert a.names.len()==DEMOS+3
+  // Both games, whatever order the folder has, and the music disc.
+  let mine=Vec.new<u64>()
+  for i in DEMOS..a.names.len() {if a.systems[i]=="PC Engine CD" {mine.push(i)}}
+  assert mine.len()==2 && a.keys[mine[0]]!=a.keys[mine[1]]
+  assert a.systems[DEMOS-1]=="PC Engine CD" && onDisc(a,DEMOS-1)
+  mine.push(DEMOS-1)
+  for i in mine {
+   let s=Session{}
+   assert startDisc(mut a,mut s,i) && s.pce.cd.bios.brief && !s.pce.cd.fast && s.pce.cd.mark==(if i<DEMOS {s.pce.fixed.disc.key.clone()} else {a.keys[i].clone()})
+   for _ in 0..120 {feedSession(mut s);advance(mut s,0,0,1)}
+   assert !pcStarting(s.pce) && s.pce.cd.bios.trouble.is_empty() && s.pce.cd.bios.music.on
+   s.pce.cd.mark=a.keys[mine[1]].clone()
+   matchDisc(a,mut s)
+   assert s.pce.fixed.disc.key==a.keys[mine[1]]
+  }
+  a.active=mine[0].to_i32()
+  assert discChoices(a).len()==3
+  hurry(mut a,a.keys[mine[0]].clone())
+  nextBios(mut a,CARD_SIZE)
+  assert a.cardBios=="card.pce" && a.discBios.is_empty()
+  let b=App{names:[]}
+  discSettings(prefs(a).lines(),mut b)
+  assert b.cardBios=="card.pce"
+  let s=Session{}
+  assert startDisc(mut a,mut s,mine[0]) && !s.pce.cd.own && s.pce.cd.fast
+  nextBios(mut a,CARD_SIZE)
+  assert a.cardBios.is_empty()
+ }
+}
+test "a music disc opens the player and a strange one says why" {
+ let d=Disc{tracks:[Track{size:2352},Track{start:10,first:10,size:2352}],last:20}
+ feedDisc(mut d,Reach{bytes:47040,count:20,size:2352},Vec.filled<u8>(47040,40))
+ let s=Session{}
+ assert bootTurbo(mut s,[],move d)
+ s.pce.cd.bios.brief=true
+ for i in 0..55 {advance(mut s,if i==40 {128} else {0},0,1)}
+ assert pcStarting(s.pce) && s.pce.cd.play==1 && s.pce.cd.bios.trouble.is_empty() && s.pce.cd.heardL>9000 && s.pce.cd.bios.bars.len()==9
+ // Left and Right choose the track. Afterwards another disc goes in.
+ for i in 0..4 {advance(mut s,if i==1 {1} else {0},0,1)}
+ assert s.pce.cd.place>=10
+ changeCardDisc(mut s.pce,harbourDisc())
+ for _ in 0..90 {advance(mut s,0,0,1)}
+ assert !pcStarting(s.pce) && s.pce.cd.bios.music.on
+ let e=harbourDisc()
+ e.near[2352+16+32]=0
+ let t=Session{}
+ assert bootTurbo(mut t,[],move e)
+ t.pce.cd.bios.brief=true
+ for _ in 0..80 {advance(mut t,0,0,1)}
+ assert t.pce.cd.bios.phase==9 && t.pce.cd.bios.trouble.len()>0
+ assert bootTurbo(mut t,[],Disc{}) && !bootTurbo(mut t,[1,2,3],Disc{})
+ for _ in 0..250 {advance(mut t,0,0,1)}
+ assert t.pce.cd.bios.trouble=="No disc"
+}
+// Sends a command the way a program does, one byte at a time.
+priv fn overBus(mut e:Pce,c:Vec<u64>)->Vec<u64> {
+ e.mpr[0]=255
+ pceWrite(mut e,0x1800,1)
+ for v in c {
+  assert (pceRead(mut e,0x1800)&0xf8)==0xd0
+  pceWrite(mut e,0x1801,v)
+  pceWrite(mut e,0x1802,128)
+  assert (pceRead(mut e,0x1800)&64)==0
+  pceWrite(mut e,0x1802,0)
+ }
+ let got=Vec.new<u64>()
+ for _ in 0..200000 {
+  let p=pceRead(mut e,0x1800)&0xf8
+  if p==0 {break}
+  if (p&64)==0 {pceSpend(mut e,50);continue}
+  got.push(pceRead(mut e,0x1801))
+  pceWrite(mut e,0x1802,128)
+  pceWrite(mut e,0x1802,0)
+ }
+ got
+}
+test "the PC Engine drive answers over its command bus" {
+ let s=quickCard()
+ let e=s.pce
+ assert overBus(mut e,[0xde,0,0,0,0,0,0,0,0,0])==[1,1,0,0,0,0]
+ assert overBus(mut e,[0xde,2,1,0,0,0,0,0,0,0])==[0,2,0,4,0,0]
+ let b=overBus(mut e,[8,0,0,1,2,0])
+ let game=harbourGame()
+ assert b.len()==4098
+ for i in 0..4096 {assert b[i]==game[2048+i].to_u64()}
+ // Past the end it refuses, and says why when asked.
+ assert overBus(mut e,[8,0,1,0,1,0])==[2,0]
+ let why=overBus(mut e,[3,0,0,0,18,0])
+ assert why.len()==20 && why[2]==5 && why[12]==0x21
+ assert overBus(mut e,[0xd8,1,0,0,0,0,0,0,0,0])==[2,0]
+}
+test "samples and the windows of an Arcade Card work through their ports" {
+ let s=quickCard()
+ let e=s.pce
+ e.mpr[0]=255
+ pceWrite(mut e,0x180d,128)
+ pceWrite(mut e,0x180d,0)
+ pceWrite(mut e,0x1808,0x34)
+ pceWrite(mut e,0x1809,0x12)
+ pceWrite(mut e,0x180d,2)
+ pceWrite(mut e,0x180d,0)
+ for v in [7u64,8,9] {pceWrite(mut e,0x180a,v);pceSpend(mut e,100)}
+ assert e.cd.sample[0x1233]==7 && e.cd.sample[0x1235]==9
+ // An address, a step of two and a page of memory that walks along.
+ for i in 0..8 {pceWrite(mut e,0x1a02+i,if i==0 {0} else if i==1 {0x10} else if i==2 {1} else if i==5 {2} else if i==7 {0x11} else {0})}
+ e.mpr[2]=0x40
+ pceWrite(mut e,0x4000,77)
+ pceWrite(mut e,0x4000,78)
+ assert e.cd.arc.ram.len()==2097152 && e.cd.arc.ram[0x11000]==77 && e.cd.arc.ram[0x11002]==78
+ assert pceRead(mut e,0x18c1)==0xaa && pceRead(mut e,0x18c3)==3
+}
+test "songs keep their pitch and damaged ones stop" {
+ let s=quickCard()
+ let e=s.pce
+ for i in 0..200 {e.ram[0x800+i]=0}
+ let song:Vec<u8> = [2,0x29,1,5,0x29,0xd0,2,0xd4,0xa8,0xe3,2,0xc4,0xe4,0xff]
+ // The table and one voice that plays an A of 440 Hz.
+ for i in 0..song.len() {e.ram[0x900+i]=song[i]}
+ let table=0x2900u64
+ e.ram[0x900]=2
+ e.ram[0x901]=0x29
+ e.ram[0x902]=1
+ e.ram[0x903]=5
+ e.ram[0x904]=0x29
+ e.mpr[1]=0xf8
+ e.cd.bios.music=freshTune()
+ e.cd.bios.music.table=table
+ bPut(mut e,DX+1,11)
+ bPut(mut e,AX,0)
+ tuneCall(mut e)
+ e.cd.bios.music.on=true
+ tuneBeat(mut e)
+ let v=e.cd.bios.music.voices[0]
+ assert v.on && v.pitch==254 && v.left==15
+ for _ in 0..23 {tuneBeat(mut e)}
+ assert e.cd.bios.music.voices[0].on
+ for _ in 0..12 {tuneBeat(mut e)}
+ assert !e.cd.bios.music.voices[0].on
+ // A song that only jumps in circles.
+ let bad:Vec<u8> = [2,0x29,1,5,0x29,0xef,5,0x29]
+ for i in 0..bad.len() {e.ram[0x900+i]=bad[i]}
+ tuneCall(mut e)
+ tuneBeat(mut e)
+ assert !e.cd.bios.music.voices[0].on
+}
+// Programs of random bytes, many of them calls into the card.
+priv fn cardStorm(seed:u64) {
+ let r=seed*7919+3
+ for round in 0..3 {
+  let s=quickCard()
+  for _ in 0..70 {advance(mut s,0,0,1)}
+  assert s.pce.cd.bios.phase==0
+  for f in 0..30 {
+   for i in 0..65536 {if f==0 {s.pce.cd.ram[i]=(anyNumber(mut r)&255).to_u8()}}
+   for k in 0..400 {
+    let at=(anyNumber(mut r)%8000)
+    let n=anyNumber(mut r)%0x51
+    s.pce.cd.ram[at]=0x20
+    s.pce.cd.ram[at+1]=(n*3).to_u8()
+    s.pce.cd.ram[at+2]=0xe0
+   }
+   for i in 0xf8..0x100 {s.pce.ram[i]=(anyNumber(mut r)&255).to_u8()}
+   for i in 0x200..0x300 {if anyNumber(mut r)%4==0 {s.pce.ram[i]=(anyNumber(mut r)&255).to_u8()}}
+   for i in 2..7 {s.pce.mpr[i]=0x80+(anyNumber(mut r)&3)}
+   s.pce.mpr[0]=0xff
+   s.pce.mpr[1]=0xf8
+   s.pce.mpr[7]=0
+   s.pce.cpu.pc=0x4000+anyNumber(mut r)%0x6000
+   for _ in 0..200 {
+    pceWrite(mut s.pce,(if anyNumber(mut r)%2==0 {0x1800} else {0x1a00})+(anyNumber(mut r)&255),anyNumber(mut r)&255)
+    let _=pceRead(mut s.pce,0x1800+(anyNumber(mut r)&15))
+   }
+   advance(mut s,anyNumber(mut r)&0xfff,0,2)
+   assert s.picture().len()==(s.width*s.height).to_u64()
+  }
+ }
+}
+test "random programs never stop our System Card" {
+ cardStorm(1)
+ cardStorm(2)
+}

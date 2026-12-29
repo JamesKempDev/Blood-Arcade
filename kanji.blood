@@ -1,0 +1,51 @@
+namespace orbit
+
+// Large Japanese letters for PC Engine CD games that ask the System Card for
+// them. They come from the fonts of the computer the player runs on, drawn
+// once in the two sizes of the console, so none are part of the program.
+priv fn loadKanji(out:u64)->Vec<u8> needs {Win,Gl} {
+ let all=Vec.with_capacity<u8>(GLYPHS*64)
+ for size in [16i32,12] {
+  let w:i32=188*16
+  let h:i32=47*16
+  let d=Win.mem(out)
+  let b=Win.bitmap(out,w,h)
+  let old=Win.select(d,b)
+  Win.mode(d,1)
+  let _=Win.fill(d,0,0,w,h,0x42)
+  let f=Win.font(size,0,0,0,400,0,0,0,128,0,0,3,0,c"MS Gothic")
+  let was=Win.select(d,f)
+  Win.ink(d,0xffffff)
+  for row in 0..47 {
+   let lead=if row<31 {row+0x81} else {row+0xc1}
+   for col in 0..188 {
+    let text:Vec<u8> = [lead.to_u8(),(col+0x40+(if col>=63 {1} else {0})).to_u8()]
+    let wide=Vec.filled<u16>(4,0)
+    if Win.wide(932,8,text,2,mut wide,4)==1 {Win.glyph(d,(col*16).to_i32(),(row*16).to_i32(),wide,1)}
+   }
+  }
+  Win.select(d,was)
+  let _=Win.remove(f)
+  let _=Win.select(d,old)
+  let pixels=Vec.filled<u32>((w*h).to_u64(),0)
+  let info:Vec<u32> = [40,w.to_u32(),4294967295-h.to_u32()+1,2097153,0,0,0,0,0,0]
+  let _=Gl.bits(out,b,0,h.to_u32(),mut pixels,info,0)
+  let _=Win.remove(b)
+  let _=Win.dropDc(d)
+  for i in 0..GLYPHS {
+   let at=(i/188)*16*w.to_u64()+(i%188)*16
+   for y in 0..16 {
+    let v:u64=0
+    for x in 0..16 {if (pixels[at+y*w.to_u64()+x]&0x808080)!=0 {v|=0x8000>>x}}
+    all.push((v>>8).to_u8())
+    all.push((v&255).to_u8())
+   }
+  }
+ }
+ // Without Japanese fonts every letter is the same box.
+ if sameGlyph(all,1410,1500) && sameGlyph(all,1410,1600) {[]} else {all}
+}
+priv fn sameGlyph(b:Vec<u8>,i:u64,j:u64)->bool {
+ for k in 0..32 {if b[i*32+k]!=b[j*32+k] {return false}}
+ true
+}

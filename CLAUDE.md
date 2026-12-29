@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance and Neo Geo. The current version is **0.17.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo and PC Engine CD. The current version is **0.18.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. The 0.16.0 GBA work and 0.16.1 keypad fix are on `feature/gba-0.16.0` based on 0.15.5. The 0.17.0 Neo Geo branch is `feature/neo-geo-0.17.0`, based on 0.16.1. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -25,7 +25,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161, 0.14.1 162, 0.15.0 170, 0.15.1 174, 0.15.2 177, 0.15.3 177, 0.15.4 178 and 0.15.5 178, with the same exception. All 187 tests for 0.16.0 and 188 for 0.16.1 and 196 for 0.17.0 passed on Windows. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161, 0.14.1 162, 0.15.0 170, 0.15.1 174, 0.15.2 177, 0.15.3 177, 0.15.4 178 and 0.15.5 178, with the same exception. All 187 tests for 0.16.0 and 188 for 0.16.1 and 196 for 0.17.0 passed on Windows. Of the 210 in 0.18.0, 209 passed on Linux, with the same exception. They have not run on Windows. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -79,6 +79,10 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | serial.blood | Save memory chip of some Mega Drive cartridges, and which games have one |
 | opll.blood, opllt.blood | FM chip of the Master System sound unit and of VRC7, tests |
 | guns.blood | Light Phaser, Menacer and Justifier |
+| pcd.blood, pccard.blood | PC Engine CD drive, music, samples, Arcade Card, starting discs |
+| pcbios.blood, pctune.blood | Our own System Card: calls, starting games, music part |
+| pcshow.blood, kanji.blood | Its show, CD player and letters, large letters from Windows fonts |
+| pcddemo.blood, pcdtest.blood | The Paper Harbour disc and tests |
 | pce.blood, huc.blood | PC Engine memory, ports, pads, boards, and its processor |
 | vdc.blood, wsg.blood | PC Engine picture, event timing, frame loop, and sound |
 | pcestate.blood, pcedemo.blood, pcetest.blood | PC Engine snapshots and save files, the Neon Orchard demo, tests |
@@ -411,6 +415,20 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - Run headless for about 900 frames at home and in arcade mode: Metal Slug X, Neo Drift Out, Pulstar and Alpha Mission II reached their games, and Metal Slug X ran through part of the first mission with music and speech playing. Sound was only checked for level. Bootleg sets such as lans2004 are refused.
 - States saved on the warning screen keep it. Use Restart.
 
+### 0.18.0 PC Engine CD
+
+- System fourteen, demo fifteen, last in systemNames because Drive shortcuts are stored by position. It uses Core.Pce. e.cd (Pcd) is everything the add-on brings, board 3 is a System Card 3 with 192 KB at banks 68 to 7F and the Arcade Card at 40 to 43. Its 2 MB are only made on the first write.
+- The disc belongs to the player (e.fixed.disc) and is left out of snapshots. cd.mark names it, and matchDisc puts the right one back. Disc.pce is set in openDisc from the second sector of the first data track, and only then is that sector part of the disc's key.
+- Our System Card is an image of stubs. Each entry at E000+3n holds the opcode 0x63 with a number, which huc.blood hands to pcBios. It must never contain NEC or Hudson code, letters, waves or volume curves. Do not read disassemblies of the card. ownWave and ownCurve are our own design.
+- Long calls (reading a disc) run again and again until done: waitCall moves the program counter back, so interrupts carry on. bios.phase: 1 to 5 start a disc, 0 is the game, 9 the CD player. pcStarting tells the shell to draw our own 320 by 240 picture.
+- The interrupt stubs follow the switches at 20F5 and the hooks at 2200. The card's work memory (20DC to 20FF and 2200 to 2284) has the places games know.
+- cd.bios.unknown keeps the last call that is not written, plus 0x100 for the music part and 0x200 for the drawing part. Look there first if a game stops. Then look at the bus phase, cd.req, the interrupt mask and bios.phase.
+- Not known for certain: which pages the two music banks go to (4000 and 6000 are assumed), and the shape of the built-in volume curves.
+- The drive is 1x: 75 sectors a second with a guessed seek time (headTime). Snapshot files begin with a sum of their text (pceSealed), those of cartridges do not.
+- kanji.blood draws 8836 letters in two sizes with MS Gothic when the first disc starts. The list belongs to the player. It is empty under Wine without Japanese fonts.
+- Checked on Linux with eleven discs built from the public HuC tools and one that wants a SuperGrafx: the drive's bus test, loading by the card and by the program's own fast reader, streamed samples, overlays and a small shooter. Under Wine a disc was started from the library. Random programs with calls into the card run in the tests. No commercial game and no original System Card was tested. None of the discs are bundled.
+- The demo calls only the card, never a port of sound or disc. harbourDisc keeps all of its 20 sectors in memory.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. The new portable archive is `Blood-Arcade-0.17.0-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -421,6 +439,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Start with a user-approved early unencrypted Neo Geo cartridge. Check AES and MVS startup, coin and Start, graphics, sound and card saves. Return to GBA when requested. Check gameplay, audio, battery saves, rewind and restart. Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and above all Super Nintendo games on the user's PC and fix what turns up. Then the rarer Super Nintendo chips (CX4, S-DD1, SPC7110, DSP-2 to DSP-4), if the user has such games.
+Start with PC Engine CD games the user can try: which start, which stop, music, speech and saves. Then more Neo Geo games. Return to GBA when requested. Check gameplay, audio, battery saves, rewind and restart. Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and above all Super Nintendo games on the user's PC and fix what turns up. Then the rarer Super Nintendo chips (CX4, S-DD1, SPC7110, DSP-2 to DSP-4), if the user has such games.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

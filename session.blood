@@ -19,11 +19,13 @@ pub fn television(s:Session)->bool {s.kind==.Neo || s.kind==.Nes || s.kind==.Meg
 
 // Input adapter. Name each button and the bits it sets. The first row is
 // the top of the remapping screen. Turbo rows repeat an ordinary button.
-pub const SYSTEMS:u64=13
-pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD","PC Engine","PlayStation","Super Nintendo","Game Boy Advance","Neo Geo",secondPlayer()]}
+pub const SYSTEMS:u64=14
+pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD","PC Engine","PlayStation","Super Nintendo","Game Boy Advance","Neo Geo","PC Engine CD",secondPlayer()]}
 pub fn secondPlayer()->str {"Player 2"}
 // The add-ons share the console they plug into.
 pub fn megaFamily(system:str)->bool {system=="Mega Drive" || system=="32X" || system=="Mega-CD"}
+// Cards and discs of the PC Engine play on the same console.
+pub fn turboFamily(system:str)->bool {system=="PC Engine" || system=="PC Engine CD"}
 pub fn controlsFor(system:str)->Vec<Control> {
  if system==secondPlayer() {
   return [
@@ -113,7 +115,7 @@ pub fn controlsFor(system:str)->Vec<Control> {
   list.push(Control{name:"Turbo Y",mask:256,turbo:true,key:69,pad:PAD_RT})
   return list
  }
- if system=="PC Engine" {
+ if turboFamily(system) {
   list.push(Control{name:"Button I",mask:16,key:88,pad:PAD_A})
   list.push(Control{name:"Button II",mask:32,key:90,pad:PAD_B})
   list.push(Control{name:"Select",mask:64,key:16,pad:PAD_BACK})
@@ -149,7 +151,7 @@ pub fn controlsFor(system:str)->Vec<Control> {
 // Everything the shell needs from a machine, so main.blood never looks inside
 // one. A second core gives its own answers here.
 pub fn screenOf(system:str)->Viewport {
- if system=="Neo Geo" {Viewport{x:0,y:0,w:320,h:224}} else if system=="Game Boy Advance" {Viewport{x:0,y:0,w:240,h:160}} else if system=="PlayStation" {Viewport{x:0,y:0,w:320,h:240}} else if system=="NES" || system=="PC Engine" {Viewport{x:0,y:0,w:256,h:240}} else if megaFamily(system) {Viewport{x:0,y:0,w:320,h:224}} else if system=="Super Nintendo" {Viewport{x:0,y:0,w:256,h:224}} else if system=="Master System" {Viewport{x:0,y:0,w:256,h:192}} else {Viewport{x:0,y:0,w:160,h:144}}
+ if system=="Neo Geo" {Viewport{x:0,y:0,w:320,h:224}} else if system=="Game Boy Advance" {Viewport{x:0,y:0,w:240,h:160}} else if system=="PlayStation" {Viewport{x:0,y:0,w:320,h:240}} else if system=="NES" || turboFamily(system) {Viewport{x:0,y:0,w:256,h:240}} else if megaFamily(system) {Viewport{x:0,y:0,w:320,h:224}} else if system=="Super Nintendo" {Viewport{x:0,y:0,w:256,h:224}} else if system=="Master System" {Viewport{x:0,y:0,w:256,h:192}} else {Viewport{x:0,y:0,w:160,h:144}}
 }
 // Some games change their picture size, so a stored frame says what shape it
 // has by how many pixels it holds.
@@ -162,7 +164,7 @@ pub fn shotArea(system:str,count:u64)->Viewport {
   let tall=if wide {count/512} else {count/256}
   if tall==224 || tall==239 || tall==448 || tall==478 {area.w=if wide {512} else {256};area.h=tall.to_i32()}
  }
- if system=="PC Engine" && count>=61440 {
+ if turboFamily(system) && count>=61440 {
   // Lines of more than 400 dots are shown twice.
   if count>=192000 {area.h=480}
   area.w=(count/area.h.to_u64()).to_i32()
@@ -196,7 +198,7 @@ pub fn systemOf(rom:Vec<u8>,name:str)->str {
 }
 priv fn superName(name:str)->bool {let n=lower(name);n.ends_with(".sfc") || n.ends_with(".smc")}
 priv fn handheldName(name:str)->bool {let n=lower(name);n.ends_with(".gb") || n.ends_with(".gbc")}
-priv fn coreOf(system:str)->Core {if system=="NES" {.Nes} else if system=="Master System" || system=="Game Gear" {.Sega} else if megaFamily(system) {.Mega} else if system=="PC Engine" {.Pce} else if system=="PlayStation" {.Psx} else if system=="Super Nintendo" {.Snes} else if system=="Game Boy Advance" {.Gba} else if system=="Neo Geo" {.Neo} else {.Handheld}}
+priv fn coreOf(system:str)->Core {if system=="NES" {.Nes} else if system=="Master System" || system=="Game Gear" {.Sega} else if megaFamily(system) {.Mega} else if turboFamily(system) {.Pce} else if system=="PlayStation" {.Psx} else if system=="Super Nintendo" {.Snes} else if system=="Game Boy Advance" {.Gba} else if system=="Neo Geo" {.Neo} else {.Handheld}}
 pub fn supported(rom:Vec<u8>,name:str)->bool {
  let kind=coreOf(systemOf(rom,name))
  if kind==.Sega {return segaFits(rom)}
@@ -287,6 +289,14 @@ pub fn bootStation(mut session:Session,bios:Vec<u8>,move disc:Disc)->bool {
  fitPicture(mut session)
  true
 }
+// Starts a PC Engine disc, or the card's own player without one. bios is empty
+// for our own System Card.
+pub fn bootTurbo(mut session:Session,bios:Vec<u8>,move disc:Disc)->bool {
+ if !bootCard(mut session.pce,bios,move disc) {return false}
+ ready(mut session,.Pce,"PC Engine CD")
+ fitPicture(mut session)
+ true
+}
 // Samples of sound for each second.
 pub fn soundRate(s:Session)->u32 {if s.kind==.Psx {44100} else if s.kind==.Snes {32000} else {32768}}
 pub fn bootAs(mut session:Session,rom:Vec<u8>,system:str)->bool {
@@ -300,7 +310,7 @@ pub fn bootAs(mut session:Session,rom:Vec<u8>,system:str)->bool {
 priv fn ready(mut session:Session,kind:Core,system:str) {
  session.kind=kind
  // The add-ons have about five times the memory, so rewind keeps fewer steps.
- session.history=if kind==.Mega && (session.mega.cd.there || session.mega.mars.there) {Timeline<Point>{stride:12,capacity:100}} else if kind==.Psx {Timeline<Point>{stride:24,capacity:50}} else if kind==.Snes || kind==.Gba || kind==.Neo {Timeline<Point>{stride:6,capacity:200}} else {Timeline<Point>{}}
+ session.history=if kind==.Mega && (session.mega.cd.there || session.mega.mars.there) || (kind==.Pce && session.pce.cd.there) {Timeline<Point>{stride:12,capacity:100}} else if kind==.Psx {Timeline<Point>{stride:24,capacity:50}} else if kind==.Snes || kind==.Gba || kind==.Neo {Timeline<Point>{stride:6,capacity:200}} else {Timeline<Point>{}}
  session.frames=0
  session.system=system.clone()
  let area=screenOf(session.system)
@@ -323,6 +333,13 @@ priv fn fitPicture(mut s:Session) {
   s.height=area.h
   if s.psx.fixed.pixels.len()!=(area.w*area.h).to_u64() {s.psx.fixed.pixels=Vec.filled<u32>((area.w*area.h).to_u64(),0xff000000)}
   if !psStarting(s.psx) {psPicture(s.psx.gpu,mut s.psx.fixed.pixels)}
+ }
+ if s.kind==.Pce && pcStarting(s.pce) {
+  s.width=320
+  s.height=240
+  s.period=358995
+  if s.pce.fixed.pixels.len()!=76800 {s.pce.fixed.pixels=Vec.filled<u32>(76800,0xff000000)}
+  return
  }
  if s.kind==.Pce {
   let w=pceWide(s.pce.vdc)
@@ -414,6 +431,7 @@ pub fn firing(s:Session)->bool {s.nes.trigger>0 || s.sega.gun.trigger>0 || s.meg
 // Call before every frame so the drive finds its sectors ready.
 pub fn feedSession(mut s:Session) needs {std.sys.Fs} {
  if s.kind==.Mega && s.mega.cd.there {fillDisc(mut s.mega.disc,s.mega.cd.place)}
+ if s.kind==.Pce && s.pce.cd.there {fillDisc(mut s.pce.fixed.disc,s.pce.cd.place)}
  if s.kind==.Psx {
   let place=if s.psx.kern.want!=0 {s.psx.kern.want} else {s.psx.cd.place}
   fillDisc(mut s.psx.disc,place)
@@ -462,6 +480,7 @@ pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {
   if session.kind==.Pce {
    session.pce.pad=buttons
    pceFrame(mut session.pce)
+   if pcStarting(session.pce) {drawPcShow(mut session.pce)}
    fitPicture(mut session)
    session.frames+=1
    continue
@@ -632,7 +651,7 @@ pub fn stageSlot(mut s:Session,path:str,now:u64)->bool needs {std.sys.Fs} {
  if s.kind==.Pce {
   let point=pcePoint(mut s.pce)
   let file=SlotFile<Pce>{system:s.system.clone(),saved:now,point:move point}
-  return (try std.sys.write_text(path,std.json.encode(file))).is_ok()
+  return (try std.sys.write_text(path,pceSealed(s.pce,std.json.encode(file)))).is_ok()
  }
  if s.kind==.Mega {
   let point=megaPoint(mut s.mega)
@@ -679,7 +698,7 @@ priv fn readMegaSlot(s:Session,path:str)->Option<SlotFile<Mega>> needs {std.sys.
  .Some(move file)
 }
 priv fn readPceSlot(s:Session,path:str)->Option<SlotFile<Pce>> needs {std.sys.Fs} {
- let data=std.sys.Fs.read_text(path) ?? ""
+ let data=pceText(s.pce,std.sys.Fs.read_text(path) ?? "")
  let .Ok(file)=(try std.json.decode<SlotFile<Pce>>(data)) else {return .None}
  if file.system!=s.system || !validPce(s.pce,file.point) {return .None}
  .Some(move file)

@@ -1,10 +1,10 @@
-# Blood Arcade 0.17.2 for Windows x64
+# Blood Arcade 0.18.0 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
 ## Play
 
-Blood Arcade plays Game Boy, Game Boy Color, Game Boy Advance, NES, Master System, Game Gear, Mega Drive, 32X, PC Engine, Super Nintendo and Neo Geo cartridges, and Mega-CD and PlayStation discs. Drop a .gb, .gbc, .gba, .neo, .nes, .sms, .gg, .md, .32x, .pce, .sfc, .smc, .cue, .chd, .iso, .zip or .7z onto the library, or click **Add games** and pick files. They are copied into Games. You can also copy files there yourself and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. A ZIP must contain exactly one cartridge game (including a self-contained Neo Geo chip set), or one or more discs, stored or DEFLATE compressed, without encryption. A 7z archive can hold any number of cartridge games, and each is listed on its own. It can be packed with LZMA, LZMA2 or not at all, which is what 7-Zip does unless told otherwise. Archives with a password, or packed with PPMd, BZip2 or Deflate, are refused with a message. Archive contents are checked against CRC32. Files that hold no game are not listed. File imports skip identical filenames. Use simple ASCII filenames.
+Blood Arcade plays Game Boy, Game Boy Color, Game Boy Advance, NES, Master System, Game Gear, Mega Drive, 32X, PC Engine, Super Nintendo and Neo Geo cartridges, and Mega-CD, PC Engine CD and PlayStation discs. Drop a .gb, .gbc, .gba, .neo, .nes, .sms, .gg, .md, .32x, .pce, .sfc, .smc, .cue, .chd, .iso, .zip or .7z onto the library, or click **Add games** and pick files. They are copied into Games. You can also copy files there yourself and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. A ZIP must contain exactly one cartridge game (including a self-contained Neo Geo chip set), or one or more discs, stored or DEFLATE compressed, without encryption. A 7z archive can hold any number of cartridge games, and each is listed on its own. It can be packed with LZMA, LZMA2 or not at all, which is what 7-Zip does unless told otherwise. Archives with a password, or packed with PPMd, BZip2 or Deflate, are refused with a message. Archive contents are checked against CRC32. Files that hold no game are not listed. File imports skip identical filenames. Use simple ASCII filenames.
 
 Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Comet Cove is the Game Boy Advance demo. Use Left and Right to catch falling stars. Jade Valley is a built-in Game Boy Color demo, Nova Drop is for the NES, Coral Dive for the Master System, Ember Run for the Game Gear, Aurora Reef for the Mega Drive, Solar Drift for the 32X Neon Orchard for the PC Engine and Crystal Run for the PlayStation. Disc Player starts the Mega-CD without a disc.
 
@@ -29,6 +29,7 @@ Press **F6** in the library or during a game, or choose Settings then Controls. 
 - On the Sega systems Z is button 1 and X is button 2. A controller uses B for button 1 and A for button 2. Enter is Pause on the Master System and Start on the Game Gear. The console's Reset button has no key until you set one.
 - On the Mega Drive, 32X and Mega-CD A, S and D are the buttons A, B and C, and Q, W and E are X, Y and Z. Shift is Mode. A controller uses X, A and B for A, B and C, with the triggers and left stick click for X, Z and Y. Turbo has no keys until you set them.
 - On the PC Engine X and Z are buttons I and II, Enter is Run and Shift is Select. S and D are turbo I and II, or the triggers on a controller. A, Q, W and E are buttons III to VI for six-button games. A controller has III on X and IV on left stick click, and V and VI are free to set.
+- The PC Engine CD uses the same buttons as the PC Engine, with a list of its own.
 - On Neo Geo the arrows move. Z, X, A and S are the four action buttons A, B, C and D. Enter starts and Shift selects or inserts a coin. On a controller use A, B, X, Y, Start and Back. Hold Back for player shortcuts.
 - On Game Boy Advance use the arrows, X for A, Z for B, Q for L, W for R, Shift for Select and Enter for Start. D repeats B. On a controller use the two bumpers for L and R. Hold Back for player shortcuts.
 - On the Super Nintendo X, Z, S and A are A, B, X and Y, and Q and W are L and R. D and E are turbo B and Y, or the triggers on a controller. A controller has the four buttons in the places they have on the console, so its lower button is B. As every button belongs to the game, the shortcuts need **Back** held down, as on the PlayStation.
@@ -89,6 +90,26 @@ Press **F7** during a Mega-CD game for these choices:
 - **Change disc** opens the tray and puts in another disc from your library. Discs named like the running game come first. A saved state remembers which disc was in.
 
 Each game has its own 8 KB of save memory, so it never fills up with other games' saves.
+
+## PC Engine CD discs
+
+Add PC Engine CD, Super CD-ROM and Arcade Card discs the same way as Mega-CD discs: **.zip**, **.7z**, **.chd**, **.cue** with its .bin files, or **.iso**. The disc itself says which console it is for. No System Card file is needed. Blood Arcade starts discs with its own System Card, written from scratch in Blood, with our own logo, opening show and tune. It contains nothing from NEC or Hudson.
+
+Open **PC Engine CD → Paper Harbour** for a playable demo. Steer the boat with Left and Right and catch the lanterns. The best score is kept.
+
+Press **F7** during a game for these choices:
+
+- **Faster loading** reads eight times as fast. Leave it off if a game breaks or its films lose their timing.
+- **Quick start** skips most of the opening show. Any button skips it too.
+- **Start-up** changes to an original System Card. Put the file (262144 bytes, or 262656 with a header) in the BIOS folder first. It is used the next time a disc starts.
+- **Change disc** puts in another disc from the library.
+- **Pad buttons** switches between two and six buttons.
+
+Each game has a save memory of its own, the 2 KB of the original add-on. **Change disc** also lists your music CDs, which play in a CD player with moving bars. Opened from the library they play in the Mega-CD's.
+
+Some games ask the System Card for large Japanese letters. These are drawn with the MS Gothic font that comes with Windows. Without that font there are only Latin letters, and boxes for the rest.
+
+This is a first release. It was checked with eleven discs of public test programs and our own demo, and with no commercial game yet. The drawing routines of the System Card (GRP_BIOS) are missing, and its built-in instruments are our own, so music that uses them sounds a little different. SuperGrafx programs do not run.
 
 ## PlayStation discs
 
@@ -280,6 +301,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - pce.blood holds the PC Engine memory, ports, cartridge boards and controllers. huc.blood, vdc.blood and wsg.blood hold its processor, picture and sound. pcestate.blood handles snapshots and save files. pcedemo.blood is the Neon Orchard cartridge, and pcetest.blood holds tests.
 - psx.blood holds the PlayStation memory, interrupts, timers, transfers and frame loop. mips.blood is its processor, gte.blood the 3D maths, psgpu.blood the graphics, psspu.blood the sound, psmdec.blood the films, pscd.blood the disc drive and psport.blood the controllers and memory cards. kernel.blood and kernfile.blood are the built-in start-up program, and psshow.blood its opening show. psstate.blood handles snapshots, memory card files and starting discs. psdemo.blood is Crystal Run, and psxtest.blood holds tests.
 - arm7.blood runs ARM and Thumb instructions. gba.blood contains the bus, frame loop and save devices. gbabios.blood is the firmware, gbavideo.blood draws the screen, gbaaudio.blood mixes sound and gbartc.blood handles cartridge time. gbastate.blood handles persistence, gbademo.blood builds Comet Cove and gbatest.blood exercises the player.
+- pcd.blood holds the PC Engine CD drive, disc music, sample chip and Arcade Card. pcbios.blood is our own System Card, pctune.blood its music part, pcshow.blood its opening show, CD player and letters. pccard.blood starts discs, kanji.blood draws the large letters, pcddemo.blood is the Paper Harbour disc and pcdtest.blood holds the tests.
 - neo.blood runs the Neo Geo board. neocart.blood reads cartridge regions and ZIP chips. neobios.blood handles firmware calls, neovideo.blood draws sprites and FIX, neosound.blood drives audio, and neostate.blood holds snapshots and persistence. neodemo.blood builds Sky Relay. neotest.blood checks the board and player.
 - snes.blood holds the Super Nintendo memory, ports, transfers, cartridge layouts and frame loop. w65.blood is its processor, sppu.blood its picture, spc.blood its sound processor and sdsp.blood its sound chip. snestate.blood handles snapshots and battery files. dsp.blood, gsu.blood and sa.blood are the DSP, Super FX and SA-1 chips of cartridges. floor.blood notes turned floors for the graphics card and tilt.blood draws them there. snesdemo.blood is the Lantern Run cartridge, and snestest.blood holds tests.
 - seven.blood unpacks 7z archives. sevens.blood lists the games in them and looks after the unpacked copies of discs. seventest.blood holds tests.

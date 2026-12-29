@@ -1,0 +1,521 @@
+namespace orbit
+
+// PC Engine CD: the drive behind its command bus, disc music, the sample chip
+// with its own 64 KB, and the memory of the System Card 3 and Arcade Card.
+// A command goes over one byte at a time, and so do most answers.
+@derive(std.Json)
+pub struct Pcd {
+ there:bool=false, own:bool=false, fast:bool=false, mark:str="",
+ ram:Vec<u8> = [], sample:Vec<u8> = [],
+ // The bus. phase: 0 free, 1 command, 2 data, 3 status, 4 message, 5 working.
+ phase:u64=0, req:bool=false, ack:bool=false, bus:u64=0, cmd:Vec<u64> = [], out:Vec<u8> = [], at:u64=0, mask:u64=0, status:u64=0, sense:u64=0, reset:u64=0,
+ // The drive. place is the next sector wanted, left how many are still to come.
+ place:i64=0, left:u64=0, reading:bool=false, due:u64=0, pace:u64=0,
+ // Music: 0 stopped, 1 playing, 2 paused. mode is what follows at the end.
+ play:u64=0, spot:u64=0, from:i64=0, to:i64=0, mode:u64=0, waits:bool=false, step:u64=0, quietUntil:u64=0, heardL:i64=0, heardR:i64=0, taken:u64=0, side:bool=false, mixed:u64=0,
+ // The sample chip.
+ addr:u64=0, rd:u64=0, wr:u64=0, len:u64=0, ctl:u64=0, dma:u64=0, rate:u64=0, buffer:u64=0, voice:bool=false, half:bool=false, end:bool=false, low:bool=false, index:u64=0, level:i64=0, beat:u64=0, busyR:u64=0, busyW:u64=0,
+ // Fading: the setting and the moment it began.
+ fade:u64=0, fadeAt:u64=0,
+ arc:Arcade=Arcade{}, bios:Pcb=Pcb{}
+}
+// Four windows into the two megabytes of an Arcade Card, and its shifter.
+@derive(std.Json)
+pub struct Arcade {ram:Vec<u8> = [], base:Vec<u64> = [], offset:Vec<u64> = [], step:Vec<u64> = [], control:Vec<u64> = [], shift:u64=0, by:u64=0, turn:u64=0}
+const SECTOR_TICKS:u64=286363
+const ARC:u64=0x200000000
+const OKI_STEPS:Vec<i64> = [16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,724,796,876,963,1060,1166,1282,1411,1552]
+const OKI_MOVE:Vec<u64> = [0,0,0,0,3,5,7,9]
+pub fn startPcd(mut c:Pcd) {
+ c=Pcd{there:true,ram:Vec.filled<u8>(65536,0),sample:Vec.filled<u8>(65536,0),arc:Arcade{base:Vec.filled<u64>(4,0),offset:Vec.filled<u64>(4,0),step:Vec.filled<u64>(4,0),control:Vec.filled<u64>(4,0)}}
+}
+pub fn unbcd(v:u64)->u64 {((v>>4)&15)*10+(v&15)}
+// The first data track, where every game of this console begins.
+pub fn dataStart(d:Disc)->i64 {
+ for t in d.tracks {if t.data {return t.start}}
+ 0-1
+}
+// Which interrupts are being asked for. The two of the sample chip are bits
+// 4 and 8, a finished transfer 32 and waiting data 64.
+pub fn pcdFlags(c:Pcd)->u64 {
+ flag(c.half && (c.voice || (c.ctl&0x60)!=0),4)|flag(c.end,8)|flag(c.phase==3,32)|flag(c.phase==2 && c.req,64)
+}
+pub fn pcdAsks(c:Pcd)->bool {c.there && (pcdFlags(c)&c.mask&0x7c)!=0}
+
+// The bus.
+priv fn busFree(mut c:Pcd) {c.phase=0;c.req=false;c.out.clear();c.at=0;c.cmd.clear()}
+priv fn giveStatus(mut c:Pcd,v:u64) {c.phase=3;c.status=v;c.bus=v;c.req=true;c.dma=0;c.reading=false}
+priv fn refuse(mut c:Pcd,why:u64) {c.sense=why;giveStatus(mut c,2)}
+priv fn giveData(mut c:Pcd,move b:Vec<u8>) {
+ c.out=move b
+ c.at=0
+ c.phase=2
+ c.req=true
+ c.bus=c.out[0].to_u64()
+}
+// One byte has been taken.
+priv fn nextByte(mut c:Pcd) {
+ c.at+=1
+ if c.at<c.out.len() {c.bus=c.out[c.at].to_u64();c.req=true;return}
+ c.req=false
+ if c.reading && c.left>0 {c.phase=5} else {giveStatus(mut c,0)}
+}
+priv fn setAck(mut e:Pce,on:bool) {
+ if on==e.cd.ack {return}
+ e.cd.ack=on
+ if on {
+  if e.cd.req {
+   if e.cd.phase==1 {e.cd.cmd.push(e.cd.bus)}
+   e.cd.req=false
+  }
+  return
+ }
+ let p=e.cd.phase
+ if p==1 {
+  let n:u64=if e.cd.cmd.len()>0 && e.cd.cmd[0]>=0xc0 {10} else {6}
+  if e.cd.cmd.len()>=n {let list=e.cd.cmd.clone();pcdCommand(mut e,list)} else {e.cd.req=true}
+ } else if p==2 {nextByte(mut e.cd)}
+ else if p==3 {e.cd.phase=4;e.cd.bus=0;e.cd.req=true}
+ else if p==4 {busFree(mut e.cd)}
+}
+priv fn frameAt(m:u64,s:u64,f:u64)->i64 {((unbcd(m)*60+unbcd(s))*75+unbcd(f)).to_i64()-150}
+priv fn msfOf(lba:i64)->Vec<u8> {
+ let n=(lba+150).to_u64()
+ [bcd(n/4500).to_u8(),bcd(n/75%60).to_u8(),bcd(n%75).to_u8()]
+}
+// The place a command names: a sector, a time or a track.
+priv fn placeOf(e:Pce,c:Vec<u64>)->i64 {
+ let kind=c[9]>>6
+ if kind==0 {return ((c[3]<<16)|(c[4]<<8)|c[5]).to_i64()}
+ if kind==1 {return frameAt(c[2],c[3],c[4])}
+ if kind==3 {return if e.cd.play==0 {e.cd.from} else {e.cd.place}}
+ let t=unbcd(c[2])
+ let d=e.fixed.disc
+ if t==0 {return 0}
+ if t>d.tracks.len() {d.last} else {d.tracks[t-1].start}
+}
+// How long the head needs to get there.
+priv fn headTime(c:Pcd,to:i64)->u64 {
+ let far=if to>c.place {to-c.place} else {c.place-to}
+ if far<2 {return 0}
+ if c.fast {return SECTOR_TICKS/8}
+ let n=far.to_u64()
+ let part=if n>300000 {300000} else {n}
+ SECTOR_TICKS*4+part*60
+}
+pub fn pcdCommand(mut e:Pce,c:Vec<u64>) {
+ let op=c[0]
+ e.cd.phase=5
+ e.cd.req=false
+ e.cd.cmd.clear()
+ e.cd.reading=false
+ e.cd.waits=false
+ e.cd.out.clear()
+ e.cd.at=0
+ if op==3 {
+  let v=Vec.filled<u8>(18,0)
+  v[0]=0xf0
+  let why=e.cd.sense
+  v[2]=(if why==0 {0u64} else if why==0x0b || why==4 {2u64} else if why==0x11 || why==0x15 {3u64} else {5u64}).to_u8()
+  v[7]=10
+  v[12]=why.to_u8()
+  e.cd.sense=0
+  let n=if c[4]==0 {4} else if c[4]>18 {18} else {c[4]}
+  giveData(mut e.cd,v.slice(0,n))
+  return
+ }
+ if e.fixed.disc.tracks.len()==0 {refuse(mut e.cd,0x0b);return}
+ if op==0 {giveStatus(mut e.cd,0);return}
+ if op==8 {
+  let lba=(((c[1]&31)<<16)|(c[2]<<8)|c[3]).to_i64()
+  let d=e.fixed.disc
+  if lba>=d.last {refuse(mut e.cd,0x21);return}
+  if !d.tracks[d.trackAt(lba)].data {refuse(mut e.cd,0x1d);return}
+  e.cd.play=0
+  e.cd.due=e.ticks+headTime(e.cd,lba)+sectorTime(e.cd)
+  e.cd.place=lba
+  e.cd.left=if c[4]==0 {256} else {c[4]}
+  e.cd.reading=true
+  return
+ }
+ if op==0xd8 {
+  let to=placeOf(e,c)
+  let d=e.fixed.disc
+  if to<0 || to>=d.last {refuse(mut e.cd,0x21);return}
+  if d.tracks[d.trackAt(to)].data {refuse(mut e.cd,0x1c);return}
+  e.cd.quietUntil=e.ticks+headTime(e.cd,to)
+  e.cd.from=to
+  e.cd.place=to
+  e.cd.spot=0
+  e.cd.to=d.last
+  e.cd.mode=3
+  e.cd.play=if (c[1]&1)!=0 {1} else {2}
+  giveStatus(mut e.cd,0)
+  return
+ }
+ if op==0xd9 {
+  let kind=c[9]>>6
+  let d=e.fixed.disc
+  e.cd.to=if kind==3 {d.last} else {placeOf(e,c)}
+  if e.cd.to>d.last {e.cd.to=d.last}
+  if (c[1]&7)!=4 {e.cd.mode=c[1]&7}
+  if e.cd.mode==0 {e.cd.play=0;giveStatus(mut e.cd,0);return}
+  if e.cd.to<=e.cd.place {refuse(mut e.cd,0x21);return}
+  e.cd.play=1
+  // This mode answers when the music is over.
+  if e.cd.mode==2 {e.cd.waits=true;return}
+  giveStatus(mut e.cd,0)
+  return
+ }
+ if op==0xda {
+  if e.cd.play==0 {refuse(mut e.cd,0x2c);return}
+  e.cd.play=2
+  giveStatus(mut e.cd,0)
+  return
+ }
+ if op==0xdd {
+  let n=if c[1]==0 || c[1]>10 {10} else {c[1]}
+  giveData(mut e.cd,subQ(e).slice(0,n))
+  return
+ }
+ if op==0xde {giveData(mut e.cd,discInfo(e,c[1],c[2]));return}
+ refuse(mut e.cd,0x20)
+}
+priv fn sectorTime(c:Pcd)->u64 {if c.fast {SECTOR_TICKS/8} else {SECTOR_TICKS}}
+// What the pickup reads beside the music: state, track and both times.
+pub fn subQ(e:Pce)->Vec<u8> {
+ let d=e.fixed.disc
+ let at=e.cd.place
+ let i=if d.tracks.len()>0 {d.trackAt(at)} else {0}
+ let start=if d.tracks.len()>0 {d.tracks[i].start} else {0}
+ let data=d.tracks.len()>0 && d.tracks[i].data
+ let state:u8=if e.cd.play==1 {0} else if e.cd.play==2 {2} else {3}
+ let v:Vec<u8> = [state,if data {0x41} else {1},bcd(i+1).to_u8(),1]
+ let rel=if at>start {at-start} else {0}
+ for b in msfOf(rel-150) {v.push(b)}
+ for b in msfOf(at) {v.push(b)}
+ v
+}
+// First and last track, the end of the disc, or where a track begins.
+pub fn discInfo(e:Pce,kind:u64,track:u64)->Vec<u8> {
+ let d=e.fixed.disc
+ if kind==0 {return [1,bcd(d.tracks.len()).to_u8(),0,0]}
+ if kind==1 {let v=msfOf(d.last);v.push(0);return v}
+ let t=unbcd(track)
+ if track==0xaa || t>d.tracks.len() {let v=msfOf(d.last);v.push(4);return v}
+ let i=if t==0 {0} else {t-1}
+ let v=msfOf(d.tracks[i].start)
+ v.push(if d.tracks[i].data {4} else {0})
+ v
+}
+// Once a line: brings the next sector and feeds the sample chip's transfer.
+pub fn pcdLine(mut e:Pce) {
+ if e.cd.reading && e.cd.phase==5 && e.ticks>=e.cd.due && e.cd.left>0 {
+  let at=e.fixed.disc.view(e.cd.place.to_u64())
+  if e.cd.place>=e.fixed.disc.last {refuse(mut e.cd,0x25)}
+  else if at!=65535 {
+   let b=e.fixed.disc.near.slice(at+16,at+16+2048)
+   giveData(mut e.cd,move b)
+   e.cd.place+=1
+   e.cd.left-=1
+   e.cd.due+=sectorTime(e.cd)
+   // The drive's own buffer covers a program that is a little late.
+   if e.cd.due+SECTOR_TICKS*4<e.ticks {e.cd.due=e.ticks-SECTOR_TICKS*4}
+  } else {e.cd.due=e.ticks+LINE_TICKS}
+ }
+ if e.cd.dma!=0 {moveSamples(mut e)}
+ if e.cd.own {pcBiosLine(mut e)}
+ wsgRun(mut e.psg,e.ticks,mut e.fixed.pcm)
+ mixDisc(mut e)
+}
+priv fn moveSamples(mut e:Pce) {
+ if e.cd.phase!=2 || !e.cd.req {return}
+ while e.cd.at<e.cd.out.len() {
+  sampleIn(mut e.cd,e.cd.out[e.cd.at])
+  e.cd.at+=1
+ }
+ e.cd.at-=1
+ nextByte(mut e.cd)
+}
+priv fn sampleIn(mut c:Pcd,v:u8) {
+ c.sample[c.wr]=v
+ c.wr=(c.wr+1)&65535
+ c.half=c.len<0x8000
+ if c.len<65535 {c.len+=1}
+}
+priv fn sampleOut(mut c:Pcd)->u64 {
+ let v=c.buffer
+ c.buffer=c.sample[c.rd].to_u64()
+ c.rd=(c.rd+1)&65535
+ c.half=c.len<0x8000
+ if c.len>0 {c.len-=1;if c.len==0 && (c.ctl&16)==0 {c.end=true;c.half=false}}
+ v
+}
+pub fn sampleControl(mut c:Pcd,v:u64) {
+ if (v&128)!=0 {
+  c.addr=0
+  c.rd=0
+  c.wr=0
+  c.len=0
+  c.voice=false
+  c.half=false
+  c.end=false
+  c.ctl=v
+  return
+ }
+ let new=v&(c.ctl^255)
+ if (new&2)!=0 {c.wr=(c.addr+65535+(v&1))&65535}
+ if (new&8)!=0 {c.rd=(c.addr+65535+((v>>2)&1))&65535}
+ if (v&16)!=0 {c.len=c.addr;c.end=false}
+ if (v&32)==0 {c.voice=false} else if (new&32)!=0 {
+  c.voice=true
+  c.low=false
+  c.index=0
+  c.level=0
+  c.beat=0
+  c.end=false
+  c.half=c.len<0x8000
+ }
+ c.ctl=v
+}
+// Four bits say how far the level moves and in which direction.
+pub fn okiStep(mut c:Pcd,n:u64) {
+ let s=OKI_STEPS[c.index]
+ let by=s/8+(if (n&1)!=0 {s/4} else {0})+(if (n&2)!=0 {s/2} else {0})+(if (n&4)!=0 {s} else {0})
+ let v=if (n&8)!=0 {c.level-by} else {c.level+by}
+ c.level=if v>2047 {2047} else if v<0-2048 {0-2048} else {v}
+ let k=OKI_MOVE[n&7]
+ c.index=if k==0 {if c.index>0 {c.index-1} else {0}} else if c.index+k-1>48 {48} else {c.index+k-1}
+}
+priv fn sampleBeat(mut c:Pcd) {
+ let b=c.sample[c.rd].to_u64()
+ if !c.low {okiStep(mut c,b>>4);c.low=true;return}
+ okiStep(mut c,b&15)
+ c.low=false
+ c.rd=(c.rd+1)&65535
+ if c.len>0 {c.len-=1}
+ c.half=c.len<0x8000
+ if c.len==0 && (c.ctl&16)==0 {
+  c.end=true
+  if (c.ctl&64)!=0 {c.voice=false;c.half=true}
+ }
+}
+// 256 is full, 0 silent. Bit 1 of the setting picks the samples.
+priv fn faded(e:Pce,samples:bool)->i64 {
+ let f=e.cd.fade
+ if (f&8)==0 || ((f&2)!=0)!=samples {return 256}
+ let whole=if (f&4)!=0 {PCE_CLOCK*5/2} else {PCE_CLOCK*6}
+ let t=if e.ticks>e.cd.fadeAt {e.ticks-e.cd.fadeAt} else {0}
+ if t>=whole {0} else {(256-t*256/whole).to_i64()}
+}
+priv fn musicAt(d:Disc,at:u64)->i64 {let v=d.near[at].to_i64()|(d.near[at+1].to_i64()<<8);if v>32767 {v-65536} else {v}}
+// Adds music and samples to the sound made since the last call.
+priv fn mixDisc(mut e:Pce) {
+ let n=e.fixed.pcm.len()/2
+ if e.cd.mixed>=n {return}
+ let loud=faded(e,false)
+ let near=faded(e,true)
+ let playing=e.cd.play==1 && e.ticks>=e.cd.quietUntil
+ let view=if playing {e.fixed.disc.view(e.cd.place.to_u64())} else {65535}
+ for i in e.cd.mixed..n {
+  let l:i64=0
+  let r:i64=0
+  if playing && e.cd.play==1 {
+   if view!=65535 {
+    let at=view+e.cd.spot*4
+    let music= !e.fixed.disc.tracks[e.fixed.disc.trackAt(e.cd.place)].data
+    let a=if music {musicAt(e.fixed.disc,at)} else {0}
+    let b=if music {musicAt(e.fixed.disc,at+2)} else {0}
+    // step is the place between two samples of the disc.
+    let k=e.cd.step.to_i64()
+    l=(e.cd.heardL*(32768-k)+a*k)/32768
+    r=(e.cd.heardR*(32768-k)+b*k)/32768
+    e.cd.step+=44100
+    while e.cd.step>=32768 {
+     e.cd.step-=32768
+     let p=view+e.cd.spot*4
+     e.cd.heardL=if view!=65535 && music {musicAt(e.fixed.disc,p)} else {0}
+     e.cd.heardR=if view!=65535 && music {musicAt(e.fixed.disc,p+2)} else {0}
+     e.cd.spot+=1
+     if e.cd.spot>=588 {
+      e.cd.spot=0
+      e.cd.place+=1
+      if e.cd.place>=e.cd.to {musicEnds(mut e)}
+      view=e.fixed.disc.view(e.cd.place.to_u64())
+     }
+    }
+    l=l*loud/256
+    r=r*loud/256
+   }
+  }
+  if e.cd.voice {
+   e.cd.beat+=32000
+   let need=(16-e.cd.rate)*32768
+   while e.cd.voice && e.cd.beat>=need {e.cd.beat-=need;sampleBeat(mut e.cd)}
+  } else {
+   // The level sinks back without a click.
+   let v=e.cd.level
+   e.cd.level=if v>8 {v-8} else if v<0-8 {v+8} else {0}
+  }
+  let s=e.cd.level*near/32
+  e.fixed.pcm[i*2]=clip16(e.fixed.pcm[i*2].to_i64()+l*13/16+s).to_i16()
+  e.fixed.pcm[i*2+1]=clip16(e.fixed.pcm[i*2+1].to_i64()+r*13/16+s).to_i16()
+ }
+ e.cd.mixed=n
+}
+priv fn musicEnds(mut e:Pce) {
+ if e.cd.mode==1 {e.cd.place=e.cd.from;return}
+ e.cd.play=0
+ if e.cd.waits {e.cd.waits=false;giveStatus(mut e.cd,0)}
+}
+pub fn pcdRead(mut e:Pce,a:u64)->u64 {
+ if a>=0x1a00 {return arcPort(mut e.cd,a&255)}
+ // The larger System Card names itself here.
+ if a>=0x18c0 && a<0x18d0 {
+  let r=a&7
+  return if r==1 {0xaa} else if r==2 {0x55} else if r==3 {3} else if r==5 {0xaa} else if r==6 {0x55} else if r==7 {3} else {0}
+ }
+ if a>=0x1810 {return 255}
+ let r=a&15
+ if r==0 {
+  let p=e.cd.phase
+  let s:u64=if p==0 {0} else if p==1 {0x90} else if p==2 {0x88} else if p==3 {0x98} else if p==4 {0xb8} else {0x80}
+  return s|flag(e.cd.req,64)
+ }
+ if r==1 {return e.cd.bus}
+ if r==2 {return e.cd.mask|flag(e.cd.ack,128)}
+ if r==3 {e.unlocked=false;e.cd.side= !e.cd.side;return pcdFlags(e.cd)|flag(e.cd.side,2)}
+ if r==4 {return e.cd.reset}
+ if r==5 {return e.cd.taken&255}
+ if r==6 {return e.cd.taken>>8}
+ if r==8 {
+  let v=e.cd.bus
+  if e.cd.phase==2 && e.cd.req {nextByte(mut e.cd)}
+  return v
+ }
+ if r==10 {e.cd.busyR=e.ticks+72;return sampleOut(mut e.cd)}
+ if r==11 {return e.cd.dma}
+ if r==12 {return flag(e.cd.end,1)|flag(e.ticks<e.cd.busyW,4)|flag(e.cd.voice,8)|flag(e.ticks<e.cd.busyR,128)}
+ if r==13 {return e.cd.ctl}
+ 0
+}
+pub fn pcdWrite(mut e:Pce,a:u64,v:u64) {
+ if a>=0x1a00 {arcSet(mut e.cd,a&255,v);return}
+ if a>=0x1810 {return}
+ let r=a&15
+ if r==0 {
+  // Any value calls the drive, which answers by asking for a command.
+  busFree(mut e.cd)
+  e.cd.reading=false
+  e.cd.waits=false
+  e.cd.phase=1
+  e.cd.req=true
+ } else if r==1 {if e.cd.phase<2 {e.cd.bus=v}}
+ else if r==2 {
+  e.cd.mask=v&0x7c
+  setAck(mut e,(v&128)!=0)
+ } else if r==4 {
+  if (v&2)!=0 {resetDrive(mut e.cd)}
+  e.cd.reset=v&15
+ } else if r==5 {
+  // Takes one sample of the music, each side in turn.
+  let s=if e.cd.side {e.cd.heardL} else {e.cd.heardR}
+  e.cd.taken=(s+65536).to_u64()&65535
+  e.cd.side= !e.cd.side
+ } else if r==7 {if (v&128)!=0 {e.unlocked=true}}
+ else if r==8 {e.cd.addr=(e.cd.addr&0xff00)|v}
+ else if r==9 {e.cd.addr=(e.cd.addr&255)|(v<<8)}
+ else if r==10 {e.cd.busyW=e.ticks+72;sampleIn(mut e.cd,v.to_u8())}
+ else if r==11 {e.cd.dma=v&3;if e.cd.dma!=0 {moveSamples(mut e)}}
+ else if r==13 {sampleControl(mut e.cd,v)}
+ else if r==14 {e.cd.rate=v&15}
+ else if r==15 {setFade(mut e,v)}
+}
+pub fn setFade(mut e:Pce,v:u64) {
+ if (v&15)!=e.cd.fade {e.cd.fade=v&15;e.cd.fadeAt=e.ticks}
+}
+pub fn resetDrive(mut c:Pcd) {
+ busFree(mut c)
+ c.reading=false
+ c.left=0
+ c.play=0
+ c.waits=false
+ c.ack=false
+ c.dma=0
+}
+
+// Arcade Card.
+priv fn arcMove(mut a:Arcade,i:u64) {
+ let v=a.offset[i]
+ if (a.control[i]&8)!=0 && v>=0x8000 {v+=0xff0000}
+ a.base[i]=(a.base[i]+v)&0xffffff
+}
+// The place a window looks at. Using it can move the window along.
+priv fn arcPlace(mut a:Arcade,i:u64)->u64 {
+ let c=a.control[i]
+ let at=a.base[i]
+ if (c&2)!=0 {at+=a.offset[i]+if (c&8)!=0 && a.offset[i]>=0x8000 {0xff0000} else {0}}
+ if (c&1)!=0 {
+  let s=a.step[i]
+  if (c&16)!=0 {
+   if (c&4)!=0 && s>=0x8000 {s+=0xff0000}
+   a.base[i]=(a.base[i]+s)&0xffffff
+  } else {a.offset[i]=(a.offset[i]+s)&65535}
+ }
+ at&0x1fffff
+}
+pub fn arcRead(mut c:Pcd,i:u64)->u64 {
+ let at=arcPlace(mut c.arc,i)
+ if c.arc.ram.len()==0 {0} else {c.arc.ram[at].to_u64()}
+}
+// The memory only exists once a game puts something in it.
+pub fn arcWrite(mut c:Pcd,i:u64,v:u64) {
+ if c.arc.ram.len()==0 {c.arc.ram=Vec.filled<u8>(2097152,0)}
+ let at=arcPlace(mut c.arc,i)
+ c.arc.ram[at]=v.to_u8()
+}
+priv fn arcPort(mut c:Pcd,a:u64)->u64 {
+ if a<0x80 {
+  let i=(a>>4)&3
+  let r=a&15
+  if r<2 {return arcRead(mut c,i)}
+  let b=c.arc.base[i]
+  return if r<5 {(b>>((r-2)*8))&255} else if r<7 {(c.arc.offset[i]>>((r-5)*8))&255} else if r<9 {(c.arc.step[i]>>((r-7)*8))&255} else if r==9 {c.arc.control[i]} else {0}
+ }
+ if a>=0xe0 && a<0xe4 {return (c.arc.shift>>((a&3)*8))&255}
+ if a==0xe4 {return c.arc.by}
+ if a==0xe5 {return c.arc.turn}
+ if a==0xfe {return 0x10}
+ if a==0xff {return 0x51}
+ if a>=0xe0 {0} else {255}
+}
+priv fn arcSet(mut c:Pcd,a:u64,v:u64) {
+ if a<0x80 {
+  let i=(a>>4)&3
+  let r=a&15
+  if r<2 {arcWrite(mut c,i,v);return}
+  if r<5 {let s=(r-2)*8;c.arc.base[i]=(c.arc.base[i]&(0xffffff^(255<<s)))|(v<<s);return}
+  if r<7 {
+   let s=(r-5)*8
+   c.arc.offset[i]=(c.arc.offset[i]&(0xffff^(255<<s)))|(v<<s)
+   let k=(c.arc.control[i]>>5)&3
+   if (r==5 && k==1) || (r==6 && k==2) {arcMove(mut c.arc,i)}
+   return
+  }
+  if r<9 {let s=(r-7)*8;c.arc.step[i]=(c.arc.step[i]&(0xffff^(255<<s)))|(v<<s);return}
+  if r==9 {c.arc.control[i]=v&127}
+  if r==10 && (c.arc.control[i]&0x60)==0x60 {arcMove(mut c.arc,i)}
+  return
+ }
+ if a>=0xe0 && a<0xe4 {let s=(a&3)*8;c.arc.shift=(c.arc.shift&(0xffffffff^(255<<s)))|(v<<s);return}
+ let n=v&15
+ let x=c.arc.shift
+ if a==0xe4 {
+  c.arc.by=v
+  if n!=0 {c.arc.shift=if n<8 {(x<<n)&0xffffffff} else {x>>(16-n)}}
+ }
+ if a==0xe5 {
+  c.arc.turn=v
+  if n!=0 {c.arc.shift=if n<8 {((x<<n)|(x>>(32-n)))&0xffffffff} else {let k=16-n;((x>>k)|(x<<(32-k)))&0xffffffff}}
+ }
+}

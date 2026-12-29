@@ -116,7 +116,7 @@ priv fn learnDiscs(mut a:App,archive:str,s:Seven,now:u64) needs {std.sys.Fs} {
   if openDisc("Games/$archive>$n") is .Some(d) {
    k.key=d.key.clone()
    k.meta=discMeta(d)
-   if psDisc(d.near) {k.system="PlayStation"}
+   k.system=discKind(d)
   }
   learn(mut a,move k)
  }

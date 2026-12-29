@@ -7,7 +7,7 @@ namespace orbit
 pub struct Disc {
  tracks:Vec<Track> = [], last:i64=0, files:Vec<DiscFile> = [],
  // A run of whole sectors around the place being read, 2352 bytes each.
- near:Vec<u8> = [], base:i64=0, have:i64=0, head:Vec<u8> = [], key:str="", chd:Chd=Chd{}, vault:Vault=Vault{}
+ near:Vec<u8> = [], pce:bool=false, base:i64=0, have:i64=0, head:Vec<u8> = [], key:str="", chd:Chd=Chd{}, vault:Vault=Vault{}
 }
 @derive(std.Json)
 pub struct DiscFile {path:str="", size:u64=0, wave:u64=0}
@@ -230,6 +230,8 @@ pub fn discMark(d:Disc)->str {
  // PlayStation discs all start alike and differ from the sixteenth on.
  let most:u64=if psDisc(d.near) {17*2352} else {16*2352}
  let b=if d.tracks.len()>0 && d.tracks[0].data {d.near.slice(0,if d.near.len()<most {d.near.len()} else {most})} else {Vec.new<u8>()}
+ // Those for the PC Engine often begin with the same spoken warning.
+ if d.pce {for v in d.head {b.push(v)}}
  for t in d.tracks {for i in 0..4 {b.push(((t.start.to_u64()>>(i*8))&255).to_u8())}}
  for i in 0..4 {b.push(((d.last.to_u64()>>(i*8))&255).to_u8())}
  slot(b)

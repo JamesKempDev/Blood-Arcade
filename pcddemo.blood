@@ -1,0 +1,220 @@
+namespace orbit
+
+// Paper Harbour, our own disc for the PC Engine CD. It has no ports or
+// interrupts of its own: everything goes through the System Card, so it also
+// shows that ours works. Its picture and bell are calculated.
+priv fn harbourCode()->Vec<u8> {
+ [
+  // Screen of 256 by 240 dots over a map of 64 by 32.
+  32,153,224,98,162,32,160,30,32,111,224,169,1,32,105,224,
+  // Read map, tiles and sprites from the disc straight into picture memory.
+  100,252,100,253,169,4,133,254,169,14,133,248,100,250,100,251,169,255,133,255,32,9,224,
+  // Two colour sets, taken over with the next picture.
+  169,25,141,32,34,169,67,141,33,34,169,2,141,34,34,169,89,141,35,34,169,67,141,36,34,169,1,141,37,34,
+  169,2,141,31,34,
+  // The bell goes into the memory of the sample chip.
+  100,252,100,253,169,18,133,254,169,2,133,248,100,250,100,251,100,255,32,51,224,
+  // Music in step with the picture.
+  98,162,2,32,249,64,169,115,133,248,169,66,133,249,162,4,134,255,32,216,224,169,1,130,32,249,64,98,162,
+  11,32,249,64,
+  // The best score of last time.
+  32,1,65,32,78,224,201,0,240,2,100,19,169,112,133,16,169,77,133,21,100,18,100,20,162,2,32,28,65,189,92,
+  66,149,24,202,16,245,
+  // The sea below line 168 scrolls on its own.
+  169,168,141,18,34,156,19,34,169,232,130,32,168,224,32,126,224,32,150,224,
+  // One pass per picture.
+  32,123,224,230,17,32,193,65,165,17,41,3,208,2,230,32,165,32,141,14,34,173,40,34,137,128,240,12,166,16,
+  224,4,144,6,198,16,198,16,198,16,173,40,34,137,32,240,12,166,16,224,221,176,6,230,16,230,16,230,16,32,
+  52,65,128,192,
+  // Sound service in X with a value in A.
+  133,248,134,255,32,216,224,96,
+  // Name, place and size of the save file.
+  169,103,133,248,169,66,133,249,169,19,133,250,169,32,133,251,169,1,133,252,100,253,100,254,100,255,96,
+  // A lantern starts above the picture at a new column.
+  169,240,149,24,165,21,10,144,2,73,29,105,1,133,21,201,232,144,2,233,40,149,28,96,
+  // Moves the lanterns. The boat catches them or the score starts again.
+  162,2,246,24,165,18,201,16,144,8,165,17,41,1,208,2,246,24,181,24,201,184,144,32,201,200,176,17,181,28,
+  24,105,24,56,229,16,201,48,176,16,32,112,65,128,11,201,212,176,7,201,208,144,3,32,173,65,202,16,199,96,
+  218,32,28,65,165,18,201,153,240,7,248,24,105,1,216,133,18,197,19,144,31,240,29,133,19,165,20,208,23,
+  // The first catch above the best score rings the bell.
+  230,20,100,250,100,251,100,248,169,16,133,249,169,14,133,255,100,254,32,60,224,250,96,169,1,162,11,32,
+  249,64,250,96,218,32,28,65,100,18,165,20,240,8,100,20,32,1,65,32,81,224,250,96,
+  // Sprite list: boat, lanterns, score, best and the moon.
+  169,0,162,127,32,174,224,165,17,74,74,74,41,7,168,185,95,66,56,164,16,162,128,134,23,162,1,32,53,66,
+  162,2,218,181,24,201,232,144,2,98,24,105,64,180,28,162,132,134,23,130,32,53,66,250,202,16,231,165,18,
+  162,8,32,22,66,165,19,162,216,32,22,66,169,160,133,23,160,172,169,90,24,162,17,
+  // The moon falls through to the last entry.
+  76,53,66,133,22,218,74,74,74,74,32,42,66,250,138,24,105,12,170,165,22,41,15,10,24,105,136,133,23,218,
+  122,169,72,130,
+  // Line in A, column in Y, picture in zt and width in X.
+  141,2,0,98,42,141,3,0,152,24,105,32,141,2,0,98,42,141,3,0,165,23,141,2,0,169,1,141,3,0,169,128,141,2,0,
+  142,3,0,96,20,90,150,8,8,9,10,10,10,9,8,66,65,80,65,80,69,82,72,65,82,66,32,
+  // Songs: a waltz for three voices and a short effect.
+  119,66,126,66,7,129,66,189,66,224,66,136,12,67,208,4,220,29,229,14,230,3,221,239,226,212,164,213,20,
+  100,88,20,52,100,164,136,84,100,52,212,180,213,24,212,164,132,164,180,213,28,212,164,213,20,100,136,
+  100,52,100,164,136,20,52,100,52,20,212,164,100,132,180,84,108,225,208,4,220,27,229,11,230,1,226,210,
+  108,211,28,60,28,210,188,108,211,28,28,210,108,211,28,60,28,210,188,108,211,28,210,108,225,208,4,220,
+  24,229,3,230,4,221,190,211,226,227,2,4,164,216,20,217,4,132,216,20,217,4,100,164,4,84,132,4,100,180,4,
+  100,164,4,84,180,4,84,132,228,225,208,1,220,31,229,0,230,2,214,20,84,138,255
+ ]
+}
+// A dot of the scene. It repeats every 128 dots. The sky ends at line 168.
+priv fn harbour(x:u64,y:u64)->u64 {
+ let grain=((x*5+y*11)^(x*3+y))&3
+ if y<168 {
+  // Stars, two ridges and lit houses at the water.
+  if (x*37+y*61+x*y%29)%331==0 && y<110 {return 15}
+  let far=128+hump(x+30,64)/3
+  let near=140+hump(x+90,128)/4
+  if y>=146 {
+   let cell=x/16
+   let top=146+(cell*5)%9
+   let in=x%16
+   if in>1 && in<14 && y>=top {
+    if y==top || y==top+1 {return 11}
+    if (in==4 || in==5 || in==9 || in==10) && (y-top)%7>2 && (y-top)%7<6 {return if (cell*3+(y-top)/7+in/6)%3==0 {9} else {12}}
+    return 8
+   }
+  }
+  if y>=near {return if grain==0 {9} else {8}}
+  if y>=far {return if y==far {10} else {9}}
+  let shade=(y*6+grain*42)/168
+  return shade+1
+ }
+ // Water: short dashes that grow towards the viewer, and the lights in it.
+ let d=y-168
+ if d<2 {return 5}
+ if d<26 && x%16>3 && x%16<11 && (y+x/32)%3==0 {return 7}
+ if y%3==0 && (x+y*37)%64<6+d/4 {return 6}
+ 1+(d*4+grain*18)/90%4
+}
+priv fn pairTo(mut b:Vec<u8>,at:u64,v:u64) {b[at]=(v&255).to_u8();b[at+1]=((v>>8)&255).to_u8()}
+priv fn harbourPicture()->Vec<u8> {
+ // Words 0 to 7FF are the map, tiles begin at 1000 and sprites at 3000 and 3400.
+ let b=Vec.filled<u8>(28672,0)
+ for r in 0..32 {
+  for c in 0..64 {
+   let y=if r<30 {r} else {29}
+   pairTo(mut b,(r*64+c)*2,(256+y*16+c%16)|(if y>=21 {0x1000} else {0}))
+  }
+ }
+ for r in 0..30 {
+  for c in 0..16 {
+   let at=0x2000+(r*16+c)*32
+   for y in 0..8 {
+    for x in 0..8 {
+     let v=harbour(c*8+x,r*8+y)
+     for k in 0..4 {if (v&(1<<k))!=0 {b[at+y*2+(k&1)+(k>>1)*16]|=128u8>>x.to_u8()}}
+    }
+   }
+  }
+ }
+ let boat:Vec<str> = [
+  "................",".......1........","......121.......",".....1221.......",
+  "....12231.......","...122331.......","..1223331.......",".12233331.......",
+  "1111111111111111","1222222222222222",".122222222222222","..12333333333333",
+  "...1333333333333","....133333333333",".....11111111111","................"]
+ let lamp:Vec<str> = [
+  "......11........",".....1551.......","....111111......","...14444441.....",
+  "..1444554441....","..1445555441....",".144555555441...",".144555555441...",
+  ".144555555441...","..1445555441....","..1444554441....","...14444441.....",
+  "....111111......","......11........",".....1..1.......","................"]
+ for y in 0..16 {
+  for x in 0..32 {
+   // The boat is drawn as one half, with the sail only on the left.
+   let c=if x<16 {boat[y].byte(x)} else if y<8 {46} else {boat[y].byte(31-x)}
+   shapeDot(mut b,0x6000+(x/16)*128,x%16,y,c)
+  }
+  for x in 0..16 {shapeDot(mut b,0x6100,x,y,lamp[y].byte(x))}
+ }
+ // The moon, with a few seas and a soft edge.
+ for y in 0..32 {
+  for x in 0..32 {
+   let dx=x.to_i64()*2-31
+   let dy=y.to_i64()*2-31
+   let r=dx*dx+dy*dy
+   let sea=(dx+12)*(dx+12)+(dy+6)*(dy+6)<90 || (dx-9)*(dx-9)+(dy-10)*(dy-10)<130 || (dx-4)*(dx-4)+(dy+16)*(dy+16)<40
+   if r<900 {shapeDot(mut b,0x6800+(x/16)*128+(y/16)*256,x%16,y%16,if r>780 {54} else if sea {55} else {56})}
+  }
+ }
+ let font=letters()
+ for n in 0..10 {
+  for y in 0..8 {
+   for x in 0..8 {
+    if (font[(16+n)*8+y]&(128u8>>x.to_u8()))!=0 {
+     shapeDot(mut b,0x6200+n*128,x+1,y*2+1,50)
+     shapeDot(mut b,0x6200+n*128,x+1,y*2,50)
+    }
+   }
+  }
+ }
+ b
+}
+priv fn shapeDot(mut b:Vec<u8>,at:u64,x:u64,y:u64,c:u8) {
+ if c<48 || c>57 {return}
+ let v=(c-48).to_u64()
+ let i=at+y*2+(if x<8 {1} else {0})
+ for k in 0..4 {if (v&(1<<k))!=0 {b[i+k*32]|=1u8<<(7-x%8).to_u8()}}
+}
+// Colours as the console wants them: three bits each for green, red and blue.
+priv fn harbourColors()->Vec<u8> {
+ let grb:Vec<u64> = [0,1,2,10,11,83,164,238,73,9,82,145,437,438,447,511,
+  0,2,3,11,75,157,301,428,0,0,0,0,0,0,0,0,
+  0,8,511,438,304,440,237,374,447,0,0,0,0,0,0,0]
+ let b=Vec.filled<u8>(96,0)
+ for i in 0..48 {pairTo(mut b,i*2,grb[i])}
+ b
+}
+// A small bell in the four-bit form of the sample chip.
+priv fn harbourBell()->Vec<u8> {
+ let c=Pcd{}
+ let out=Vec.filled<u8>(4096,0)
+ for i in 0..8192 {
+  let t=i.to_f64()/16000.0
+  let q=t*6.283185*1046.5
+  let v=std.f64.exp(0.0-t*7.0)*(std.f64.sin(q)+0.6*std.f64.sin(q*2.76)*std.f64.exp(0.0-t*9.0)+0.35*std.f64.sin(q*5.4)*std.f64.exp(0.0-t*16.0))
+  let want=(v*900.0*(if t<0.45 {1.0} else {(0.512-t)*16.0})).to_i64()
+  let best:u64=0
+  let least:i64=1000000
+  let level=c.level
+  let index=c.index
+  for n in 0..16 {
+   c.level=level
+   c.index=index
+   okiStep(mut c,n)
+   let off=if c.level>want {c.level-want} else {want-c.level}
+   if off<least {least=off;best=n}
+  }
+  c.level=level
+  c.index=index
+  okiStep(mut c,best)
+  out[i/2]|=(if (i&1)==0 {best<<4} else {best}).to_u8()
+ }
+ out
+}
+pub fn harbourGame()->Vec<u8> {
+ let b=Vec.filled<u8>(2048*20,0)
+ let code=harbourCode()
+ for v in harbourColors() {code.push(v)}
+ // The first sector is free. The second names the console and says what to
+ // load: sectors 2 and 3 to 4000, with banks 80 to 84 behind it.
+ let head:Vec<u8> = [0,0,2,2,0,0x40,0,0x40,0,1,2,3,4]
+ for i in 0..head.len() {b[2048+i]=head[i]}
+ let want=std.bytes.of_str("PC Engine CD-ROM SYSTEM")
+ for i in 0..want.len() {b[2048+32+i]=want[i]}
+ let title=std.bytes.of_str("Paper Harbour by Blood Arcade")
+ for i in 0..title.len() {b[i]=title[i];b[2048+128+i]=title[i]}
+ for i in 0..code.len() {b[4096+i]=code[i]}
+ let art=harbourPicture()
+ for i in 0..art.len() {b[8192+i]=art[i]}
+ let bell=harbourBell()
+ for i in 0..bell.len() {b[18*2048+i]=bell[i]}
+ b
+}
+// The whole disc stays in memory, as it is shorter than what is read ahead.
+pub fn harbourDisc()->Disc {
+ let d=Disc{tracks:[Track{data:true,size:2048}],last:20,pce:true}
+ feedDisc(mut d,Reach{bytes:40960,count:20,size:2048},harbourGame())
+ d.key=slot(harbourGame())
+ d
+}

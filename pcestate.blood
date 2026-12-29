@@ -9,7 +9,7 @@ pub fn pcePoint(mut e:Pce)->Pce {
  point
 }
 pub fn validPce(now:Pce,e:Pce)->bool {
- if e.fixed.rom.len()!=0 || e.fixed.flat.len()!=0 || e.bad || e.name!=now.name || e.board!=now.board || e.size!=now.size || e.ram.len()!=8192 || e.extra.len()!=now.extra.len() ||
+ if e.fixed.rom.len()!=0 || e.fixed.flat.len()!=0 || e.bad || e.name!=now.name || e.board!=now.board || !validCard(now,e) || e.size!=now.size || e.ram.len()!=8192 || e.extra.len()!=now.extra.len() ||
  e.save.len()!=2048 || !within(e.mpr,8,255) || e.held>255 || e.bank>3 || e.line>262 || e.phase>2 || e.reload>127 || e.count>127 || e.masked>7 || e.bus>255 ||
  e.turn>5 || e.lines>3 || e.ticks>1000000000000000 || e.start>e.ticks || e.ticks-e.start>100000 || e.due>e.ticks+LINE_TICKS || e.beat>e.ticks+3072 ||
  (e.running && e.beat+100000<e.ticks) {return false}
@@ -29,7 +29,11 @@ pub fn installPce(mut now:Pce,move e:Pce) {
  let abroad=now.abroad
  let six=now.six
  let tap=now.tap
+ let fast=now.cd.fast
+ let brief=now.cd.bios.brief
  now=move e
+ now.cd.fast=fast
+ now.cd.bios.brief=brief
  now.abroad=abroad
  now.six=six
  now.tap=tap
@@ -38,12 +42,21 @@ pub fn installPce(mut now:Pce,move e:Pce) {
  pceMap(mut now)
  paintPce(mut now)
 }
+// With a disc there is far more to a snapshot, so its file begins with a sum
+// of its text instead of having every number checked.
+pub fn pceSealed(e:Pce,text:str)->str {if e.cd.there {sealed(text)} else {text.clone()}}
+pub fn pceText(e:Pce,data:str)->str {if e.cd.there {unsealed(data)} else {data.clone()}}
+priv fn validCard(now:Pce,e:Pce)->bool {
+ let c=e.cd
+ if c.there!=now.cd.there || c.own!=now.cd.own {return false}
+ !c.there || (c.ram.len()==65536 && c.sample.len()==65536 && c.arc.base.len()==4 && (c.arc.ram.len()==0 || c.arc.ram.len()==2097152) && c.bios.music.voices.len()==12)
+}
 pub fn savePce(mut e:Pce,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
  let point=pcePoint(mut e)
- std.sys.Fs.write("${e.name}.$ext",std.bytes.of_str(std.json.encode(point)))?
+ std.sys.Fs.write("${e.name}.$ext",std.bytes.of_str(pceSealed(e,std.json.encode(point))))?
 }
 pub fn recallPce(mut e:Pce,ext:str)->bool needs {std.sys.Fs} {
- let data=std.sys.Fs.read_text("${e.name}.$ext") ?? ""
+ let data=pceText(e,std.sys.Fs.read_text("${e.name}.$ext") ?? "")
  let .Ok(state)=(try std.json.decode<Pce>(data)) else {return false}
  if !validPce(e,state) {return false}
  installPce(mut e,move state)
