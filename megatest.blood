@@ -296,3 +296,38 @@ test "every default button is free, and shorter lines from older versions still 
  copyProfile(freshProfile("Game Boy",controlsFor("Game Boy")),mut mega)
  assert soundProfile(mega,15) && mega.binds[5].key==90 && mega.binds[6].key==88 && mega.binds[8].key==81
 }
+test "a game on a serial chip saves through the bus and older files are kept" {
+ provide {std.sys.MemFs} {
+  let rom=megaDemo()
+  putAt(mut rom,0x180,std.bytes.of_str("GM MK-1215 -00"))
+  let g=Mega{}
+  assert loadMega(mut g,rom) && g.battery && g.serial.data.len()==128 && g.sram.len()==0
+  std.sys.Fs.write("k.sav",[1,2,3])?
+  assert restoreMega(mut g,"k")? && std.sys.Fs.read("k.sav.old")?.len()==3
+  // Address 5, then the byte 0x96, on the wires of the usual board.
+  for bits in [3u64,1,0] {megaWrite8(mut g,0x200001,if bits==1 {2} else {bits})}
+  for v in [10u64,0x96] {
+   for i in 0..9 {
+    let b=if i==8 {1} else {(v>>(7-i))&1}
+    megaWrite8(mut g,0x200001,b)
+    megaWrite8(mut g,0x200001,b|2)
+    if i==8 {assert (megaRead(mut g,0x200000)&1)==0}
+    megaWrite8(mut g,0x200001,b)
+   }
+  }
+  assert g.serial.data[5]==0x96 && g.changed
+  let point=megaPoint(mut g)
+  assert validMega(g,point)
+  persistMega(mut g)?
+  let next=Mega{}
+  assert loadMega(mut next,rom) && restoreMega(mut next,"k")? && next.serial.data[5]==0x96
+  // A session from an older version has no chip in it.
+  point.serial=Serial{}
+  point.sram=[1,2]
+  assert validMega(next,point)
+  installMega(mut next,point.clone())
+  assert next.serial.data[5]==0x96 && next.sram.len()==0
+  point.serial=Serial{wires:1,data:[1]}
+  assert !validMega(next,point)
+ }
+}

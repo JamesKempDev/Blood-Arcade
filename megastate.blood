@@ -29,7 +29,7 @@ priv fn validFm(f:Fm)->bool {
  true
 }
 pub fn validMega(now:Mega,g:Mega)->bool {
- if g.side.fixed.rom.len()!=0 || g.flat || g.bad || g.disc.tracks.len()!=0 || g.name!=now.name || g.ram.len()!=65536 || g.sram.len()!=now.sram.len() || g.from!=now.from ||
+ if g.side.fixed.rom.len()!=0 || g.flat || g.bad || g.disc.tracks.len()!=0 || g.name!=now.name || g.ram.len()!=65536 || (g.sram.len()!=now.sram.len() && now.serial.wires==0) || !validSerial(g.serial) || !validGun(g.gun) || (g.serial.wires!=0 && (g.serial.wires!=now.serial.wires || g.serial.data.len()!=now.serial.data.len())) || (g.from!=now.from && now.serial.wires==0) ||
  !within(g.banks,8,31) || g.banks[0]!=0 || g.ticks>1000000000000000 || g.pad>4095 || g.pad2>4095 || g.lines.len()!=3 {return false}
  for p in g.lines {if p.data>255 || p.drive>255 || p.turn>9 || p.last>g.ticks {return false}}
  let c=g.cpu
@@ -56,6 +56,9 @@ pub fn installMega(mut now:Mega,move g:Mega) {
  let abroad=now.abroad
  let clock=now.side.clock
  let battery=now.battery
+ let three=now.three
+ let gun=now.gun.kind
+ let chip=now.serial.clone()
  let disc=std.mem.replace(mut now.disc,Disc{})
  let quick=now.cd.bios.quick
  let fast=now.cd.fast
@@ -63,6 +66,14 @@ pub fn installMega(mut now:Mega,move g:Mega) {
  now=move g
  now.abroad=abroad
  now.battery=battery
+ now.three=three
+ trimGun(mut now.gun,gun)
+ if chip.wires!=0 {
+  // Sessions from before 0.9.4 do not know the chip.
+  if now.serial.wires==0 {now.serial=move chip}
+  now.sram.clear()
+  now.from=0
+ }
  now.side.clock=clock
  now.vdp.lines=lines
  if now.vdp.line>=lines {now.vdp.line=lines-1}
@@ -97,6 +108,14 @@ pub fn restoreMega(mut g:Mega,path:str)->bool needs {std.sys.Fs} fails {std.sys.
    if data.len()!=8192 {return false}
    g.cd.saved=move data
   }
+ } else if g.serial.wires!=0 {
+  if std.sys.Fs.exists("$path.sav")? {
+   let data=std.sys.Fs.read("$path.sav")?
+   if data.len()==g.serial.data.len() {g.serial.data=move data} else {
+    // Versions before 0.9.4 took the chip for plain memory. Keep the file.
+    std.sys.Fs.write_atomic("$path.sav.old",data)?
+   }
+  }
  } else if g.battery && std.sys.Fs.exists("$path.sav")? {
   let data=std.sys.Fs.read("$path.sav")?
   if data.len()!=g.sram.len() {return false}
@@ -107,12 +126,14 @@ pub fn restoreMega(mut g:Mega,path:str)->bool needs {std.sys.Fs} fails {std.sys.
 }
 pub fn persistMega(mut g:Mega) needs {std.sys.Fs} fails {std.sys.IoError} {
  if !g.battery || !g.changed || g.name.is_empty() {return}
- std.sys.Fs.write_atomic("${g.name}.sav",if g.cd.there {g.cd.saved.clone()} else {g.sram.clone()})?
+ std.sys.Fs.write_atomic("${g.name}.sav",if g.cd.there {g.cd.saved.clone()} else if g.serial.wires!=0 {g.serial.data.clone()} else {g.sram.clone()})?
  g.changed=false
 }
 // European consoles draw more lines and run a slightly slower clock.
 pub fn megaRegion(mut g:Mega,w:Wanted) {
  g.abroad= !w.home
+ g.three=w.three
+ trimGun(mut g.gun,if w.gun {if w.kind<2 {2} else {w.kind}} else {0})
  g.side.clock=if w.pal {3546893} else {3579545}
  g.vdp.lines=if w.pal {313} else {262}
  g.cd.ratio=w.pal

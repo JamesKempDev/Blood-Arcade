@@ -1,0 +1,201 @@
+namespace orbit
+
+priv fn cardWith(code:Vec<u8>)->Pce {
+ let rom=Vec.filled<u8>(32768,0xea)
+ for i in 0..code.len() {rom[i]=code[i]}
+ rom[0x1ffe]=0
+ rom[0x1fff]=0xe0
+ let e=Pce{}
+ let _=loadPce(mut e,rom)
+ e.mpr[0]=255
+ e.cpu.slow=false
+ e
+}
+priv fn poker(mut e:Pce,r:u64,v:u64) {
+ vdcWrite(mut e.vdc,0,r)
+ vdcWrite(mut e.vdc,2,v&255)
+ vdcWrite(mut e.vdc,3,v>>8)
+}
+test "the PC Engine processor adds in decimal, works on memory and moves blocks" {
+ // SED, SEC, LDA #$48, ADC #$27, then CLD, LDX #4, SET, ORA #$81.
+ let e=cardWith([0xf8,0x38,0xa9,0x48,0x69,0x27,0xd8,0xa2,4,0xf4,0x09,0x81,0x73,0,0x40,0,0x21,3,0])
+ e.mpr[2]=1
+ e.ram[4]=0x10
+ for i in 0..4 {stepHuc(mut e)}
+ assert e.cpu.a==0x76 && (e.cpu.p&1)==0
+ for i in 0..3 {stepHuc(mut e)}
+ let before=e.ticks
+ stepHuc(mut e)
+ assert e.ram[4]==0x91 && e.cpu.a==0x76 && e.ticks-before==15 && (e.cpu.p&32)==0
+ e.fixed.rom[8192]=1
+ e.fixed.rom[8193]=2
+ e.fixed.rom[8194]=3
+ let from=e.ticks
+ stepHuc(mut e)
+ assert e.ram[256]==1 && e.ram[257]==2 && e.ram[258]==3 && e.ticks-from==(17+18)*3 && e.cpu.a==0x76
+}
+test "the PC Engine timer and line interrupts arrive on time" {
+ let e=cardWith([0x80,0xfe])
+ portWrite(mut e,0xc00,3)
+ portWrite(mut e,0xc01,1)
+ let from=e.ticks
+ while !e.rang && e.ticks<from+100000 {pceSpend(mut e,1)}
+ // Four counts of 1024 fast cycles.
+ assert e.ticks-from>=12280 && e.ticks-from<=12300
+ portWrite(mut e,0x1403,0)
+ assert !e.rang
+ poker(mut e,5,4)
+ poker(mut e,6,64+50)
+ e.vdc.irq=false
+ while !e.vdc.irq && e.ticks<from+2000000 {pceSpend(mut e,1)}
+ // Raised at the end of the line before the one that was asked for.
+ assert e.line==firstLine(e.vdc)+49 && (vdcRead(mut e.vdc,0)&4)==4 && !e.vdc.irq
+}
+test "PC Engine tiles, sprites and their priorities" {
+ let e=cardWith([0x80,0xfe])
+ for i in 0..512 {e.vce.colors[i]=i.to_u16()}
+ // Tile 256 is solid colour 1 and fills the left half of the map.
+ for y in 0..32 {for x in 0..16 {e.vdc.ram[y*32+x]=0x2100}}
+ for y in 0..8 {e.vdc.ram[0x1000+y]=0xff}
+ // A solid sprite of colour 5, once in front and once behind.
+ for y in 0..16 {e.vdc.ram[0x2000+y]=0xffff;e.vdc.ram[0x2020+y]=0xffff}
+ let list:Vec<u16> = [64+8,32+8,0x100,0x83, 64+8,32+40,0x100,0x03, 64+8,32+200,0x100,0x03]
+ for i in 0..12 {e.vdc.ram[0x7f00+i]=list[i]}
+ poker(mut e,5,0xc0)
+ poker(mut e,19,0x7f00)
+ pceFrame(mut e)
+ pceFrame(mut e)
+ let v=e.vdc
+ assert v.screen[0]==33 && v.screen[200]==0
+ assert v.screen[ROW*8+8]==256+48+5 && v.screen[ROW*8+40]==33 && v.screen[ROW*8+200]==256+48+5
+ assert v.screen[ROW*7+8]==33 && v.screen[ROW*24+8]==33 && pceWide(v)==256
+}
+test "PC Engine pads answer in halves, take turns and grow to six buttons" {
+ let e=cardWith([0x80,0xfe])
+ e.pad=1|16
+ e.pad2=8|128
+ for v in [1u64,3,1] {portWrite(mut e,0x1000,v)}
+ assert (portRead(mut e,0x1000)&15)==13 && (portRead(mut e,0x1000)&64)!=0
+ portWrite(mut e,0x1000,0)
+ assert (portRead(mut e,0x1000)&15)==14
+ portWrite(mut e,0x1000,1)
+ assert (portRead(mut e,0x1000)&15)==11
+ portWrite(mut e,0x1000,0)
+ assert (portRead(mut e,0x1000)&15)==7
+ e.tap=false
+ assert (portRead(mut e,0x1000)&15)==14
+ e.six=true
+ e.pad=256
+ e.extended=false
+ for v in [1u64,3,1] {portWrite(mut e,0x1000,v)}
+ assert (portRead(mut e,0x1000)&15)==0
+ portWrite(mut e,0x1000,0)
+ assert (portRead(mut e,0x1000)&15)==14
+}
+test "PC Engine voices play in tune, hiss and take samples" {
+ let p=Wsg{}
+ startWsg(mut p)
+ let pcm=Vec.new<i16>()
+ wsgWrite(mut p,1,255)
+ for i in 0..32 {wsgWrite(mut p,6,if i<16 {31} else {0})}
+ wsgWrite(mut p,5,255)
+ wsgWrite(mut p,2,254)
+ wsgWrite(mut p,4,0x9f)
+ wsgRun(mut p,PCE_CLOCK,mut pcm)
+ let count:u64=0
+ for i in 1..pcm.len()/2 {if pcm[i*2]>0 && pcm[i*2-2]<=0 {count+=1}}
+ assert pcm.len()/2>32700 && pcm.len()/2<32800 && count>=439 && count<=442
+ wsgWrite(mut p,4,0)
+ wsgWrite(mut p,0,5)
+ wsgWrite(mut p,5,255)
+ wsgWrite(mut p,7,0x9c)
+ wsgWrite(mut p,4,0x9f)
+ pcm.clear()
+ wsgRun(mut p,PCE_CLOCK+600000,mut pcm)
+ let first=pcm[pcm.len()-2]
+ let differs=false
+ for i in 0..pcm.len()/2 {if pcm[i*2]!=first {differs=true}}
+ assert differs && validWsg(p)
+ wsgWrite(mut p,7,0)
+ wsgWrite(mut p,4,0xdf)
+ wsgWrite(mut p,6,31)
+ assert p.direct[5]==31
+ p.at[2]=32
+ assert !validWsg(p)
+}
+test "PC Engine cartridges map their pages and reversed ones are turned" {
+ let rom=Vec.filled<u8>(0x60000,0)
+ for i in 0..48 {rom[i*8192]=i.to_u8()}
+ rom[0x1fff]=0xe0
+ let e=Pce{}
+ assert loadPce(mut e,rom)
+ for t in [[0u64,0],[31,31],[32,0],[64,32],[79,47],[80,32]] {e.mpr[2]=t[0];assert pcePeek(e,0x4000)==t[1]}
+ let turned=Vec.new<u8>()
+ for i in 0..512 {turned.push(0)}
+ for b in rom {turned.push(backwards(b))}
+ assert loadPce(mut e,turned) && e.fixed.rom[8192*3]==3 && !loadPce(mut e,[1,2,3])
+ let large=Vec.filled<u8>(0x280000,0)
+ for i in 0..320 {large[i*8192]=(i&255).to_u8();large[i*8192+1]=(i>>8).to_u8()}
+ large[0x1fff]=0xe0
+ assert loadPce(mut e,large) && e.six
+ e.mpr[0]=0
+ e.mpr[2]=64
+ assert pcePeek(e,0x4000)==64
+ pceWrite(mut e,0x1ff3,0)
+ assert pcePeek(e,0x4000)==0 && pcePeek(e,0x4001)==1
+}
+test "the PC Engine plays its demo, rewinds, saves and refuses damaged files" {
+ provide {std.sys.MemFs} {
+  let s=Session{}
+  assert bootAs(mut s,pceDemo(),systemOf(pceDemo(),"Neon.pce")) && openBattery(mut s,"card",0)?
+  assert s.system=="PC Engine" && television(s) && !monochrome(s) && !hasGun(s)
+  setDuration(mut s,5)
+  advance(mut s,1,0,24)
+  assert s.width==256 && s.height==240 && s.sound().len()>1000 && s.picture().len()==61440 && s.history.count==6
+  let at=s.pce.ticks
+  let shown=s.picture().to_vec()
+  let colours:u64=0
+  for i in 1..shown.len() {if shown[i]!=shown[i-1] {colours+=1}}
+  assert colours>2000
+  assert stageSlot(mut s,slotPath("card",0),9)
+  storeQuick(mut s)?
+  suspend(mut s)?
+  advance(mut s,2,0,12)
+  let after=s.pce.ticks
+  assert rewindFrame(mut s) && s.pce.ticks>at
+  let card=previewSlot(s,0)
+  assert card.saved==9 && card.width==256 && card.height==240 && card.pixels.len()==shown.len()
+  assert loadSlot(mut s,0) && s.pce.ticks==at
+  for i in 0..shown.len() {assert shown[i]==s.picture()[i] && shown[i]==card.pixels[i]}
+  advance(mut s,2,0,12)
+  assert s.pce.ticks==after
+  assert recallQuick(mut s,0) && s.pce.ticks==at
+  // Save memory opens on request, and its file appears with the first change.
+  keepBattery(mut s)?
+  assert !std.sys.Fs.exists("card.sav")?
+  portWrite(mut s.pce,0x1807,128)
+  physWrite(mut s.pce,0xf7*8192+100,77)
+  keepBattery(mut s)?
+  let other=Session{}
+  assert bootAs(mut other,pceDemo(),"PC Engine") && openBattery(mut other,"card",0)? && other.pce.save[100]==77
+  resumeSuspended(mut other,0)
+  assert other.pce.ticks==at
+  let bad=pcePoint(mut s.pce)
+  assert validPce(s.pce,bad)
+  bad.vdc.screen[5]=5000
+  assert !validPce(s.pce,bad)
+  bad.vdc.screen[5]=0
+  bad.mpr[3]=256
+  assert !validPce(s.pce,bad)
+  bad.mpr[3]=0
+  bad.phase=3
+  assert !validPce(s.pce,bad)
+  bad.phase=0
+  bad.start=0
+  assert !validPce(s.pce,bad)
+  // The finest dots show every line twice, and a stored frame knows it.
+  s.pce.vdc.wides[100]=512
+  fitPicture(mut s)
+  assert s.width==512 && s.height==480 && shotArea("PC Engine",245760).w==512 && shotArea("PC Engine",84480).w==352
+ }
+}

@@ -17,7 +17,7 @@ pub fn validSega(now:Sega,s:Sega)->bool {
  if s.fixed.rom.len()!=0 || s.bad || s.name!=now.name || s.small!=now.small || s.board!=now.board || s.size!=now.size ||
  s.ram.len()!=8192 || s.sram.len()!=32768 || !within(s.banks,4,255) || !within(s.ports,7,255) ||
  s.pad>255 || s.pad2>255 || s.io>255 || s.ticks>1000000000000000 {return false}
- if !validZ80(s.cpu) || !validPsg(s.psg) {return false}
+ if !validZ80(s.cpu) || !validPsg(s.psg) || s.picked>3 || !validGun(s.gun) || (!s.opll.regs.is_empty() && !validOpll(s.opll)) {return false}
  let v=s.vdp
  if v.ram.len()!=16384 || v.colors.len()!=32 || !within(v.regs,16,255) || v.screen.len()!=61440 || v.small!=s.small ||
  v.a>16383 || v.code>3 || v.buffer>255 || v.low>255 || v.hold>255 || v.status>255 || v.count>255 || (v.lines!=262 && v.lines!=313) ||
@@ -46,7 +46,12 @@ pub fn installSega(mut now:Sega,move s:Sega) {
  let lines=now.vdp.lines
  let abroad=now.abroad
  let clock=now.clock
+ let unit=now.unit
+ let gun=now.gun.kind
  now=move s
+ now.unit=unit
+ trimGun(mut now.gun,gun)
+ if now.opll.regs.is_empty() {startOpll(mut now.opll,false)} else {now.opll.small=false;retune(mut now.opll)}
  now.abroad=abroad
  now.clock=clock
  now.vdp.lines=lines
@@ -88,6 +93,8 @@ pub fn persistSega(mut s:Sega) needs {std.sys.Fs} fails {std.sys.IoError} {
 // European consoles draw more lines and run a slightly slower clock.
 pub fn segaRegion(mut s:Sega,w:Wanted) {
  s.abroad= !w.home
+ trimGun(mut s.gun,if w.gun && !s.small {1} else {0})
+ s.unit=w.fm && !s.small
  s.clock=if w.pal {3546893} else {3579545}
  s.vdp.lines=if w.pal {313} else {262}
  if s.vdp.line>=s.vdp.lines {s.vdp.line=s.vdp.lines-1}

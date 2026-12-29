@@ -1,0 +1,206 @@
+namespace orbit
+
+// Neon Orchard for the PC Engine: an original cartridge with a scrolling night
+// scene, falling fruit and a tune. The program is assembled below. Its picture
+// is calculated when the cartridge is built.
+priv fn pceCode()->Vec<u8> {
+ [
+  // Fast processor, memory pages, then clear work memory.
+  120,216,212,169,255,83,1,169,248,83,2,162,255,154,169,1,83,4,169,2,83,8,169,3,83,16,156,0,32,115,0,32,
+  1,32,255,15,169,5,141,2,20,
+  // Picture registers from a table.
+  130,189,54,227,48,20,141,0,0,189,55,227,141,2,0,189,56,227,141,3,0,232,232,232,128,231,
+  // Colours, map, tiles, sprites and an empty sprite list.
+  156,0,4,156,2,4,156,3,4,227,0,154,4,4,0,4,169,0,32,244,224,227,0,128,2,0,0,16,169,16,32,244,224,227,0,
+  64,2,0,0,64,169,48,32,244,224,227,0,144,2,0,0,10,
+  // Sound: two tuned voices, one for catches and one that hisses.
+  156,0,8,169,255,141,1,8,130,142,0,8,156,4,8,211,0,158,6,8,32,0,169,255,141,5,8,232,224,3,208,233,169,1,
+  141,0,8,156,4,8,211,32,158,6,8,32,0,169,4,141,0,8,169,255,141,5,8,169,156,141,7,8,
+  // Starting places.
+  169,112,133,2,169,77,133,5,162,2,32,121,225,189,88,227,149,20,138,149,28,202,16,242,3,5,19,204,35,0,88,
+  // One pass per frame.
+  165,1,240,252,100,1,32,4,225,32,57,225,32,141,225,32,81,226,169,127,32,244,224,227,0,34,2,0,64,0,128,
+  224,
+  // Points the picture chip at a page of its memory, ready for data.
+  100,3,3,0,19,0,141,3,0,160,2,132,3,3,2,96,
+  // Reads the directions and moves the basket.
+  169,1,141,0,16,169,3,141,0,16,169,1,141,0,16,234,234,173,0,16,133,33,137,8,208,10,165,2,201,4,144,4,
+  233,3,133,2,165,33,137,2,208,10,165,2,201,221,176,4,105,3,133,2,96,
+  // Moves the three fruits. A catch scores and a miss starts again.
+  162,2,246,20,165,17,201,5,144,2,246,20,181,20,201,200,144,42,201,216,176,33,181,24,24,105,22,56,229,2,
+  201,44,176,26,169,16,133,12,218,162,2,246,16,181,16,201,10,144,5,116,16,202,16,243,250,32,121,225,116,
+  20,202,16,195,96,
+  // A new column from a small random number.
+  165,5,10,144,2,73,29,105,1,133,5,201,232,144,2,233,40,149,24,96,
+  // Builds the sprite list: score, basket, fruits and the moon.
+  162,0,194,169,80,153,0,34,169,0,153,1,34,138,10,10,10,10,24,105,44,153,2,34,169,0,153,3,34,181,16,10,9,
+  128,153,4,34,169,1,153,5,34,169,132,153,6,34,169,0,153,7,34,152,24,105,8,168,232,224,3,208,197,169,16,
+  141,24,34,169,1,141,25,34,165,2,24,105,32,141,26,34,98,105,0,141,27,34,169,148,141,28,34,169,1,141,29,
+  34,169,128,141,30,34,169,1,141,31,34,130,160,32,181,20,24,105,56,153,0,34,98,105,0,153,1,34,181,24,24,
+  105,32,153,2,34,98,105,0,153,3,34,169,160,153,4,34,169,1,153,5,34,181,28,26,9,128,153,6,34,169,0,153,7,
+  34,152,24,105,8,168,232,224,3,208,195,115,91,227,56,34,8,0,
+  // Scroll the hills slowly and the grass faster.
+  165,0,41,3,208,6,230,6,208,2,230,7,230,8,208,2,230,9,96,
+  // A bass note every sixteen frames, a tune on top and a soft hiss.
+  198,11,16,74,169,7,133,11,165,10,26,41,63,133,10,74,170,189,145,227,10,168,169,1,141,0,8,185,99,227,
+  141,2,8,185,100,227,141,3,8,169,151,141,4,8,166,10,189,177,227,240,27,10,168,156,0,8,185,99,227,141,2,
+  8,185,100,227,141,3,8,169,156,133,32,156,0,8,141,4,8,165,0,41,1,208,16,165,32,201,140,144,10,198,32,
+  156,0,8,165,32,141,4,8,169,4,141,0,8,165,10,41,1,240,9,165,11,10,9,128,105,6,128,2,169,0,141,4,8,169,2,
+  141,0,8,165,12,240,16,198,12,10,10,105,60,141,2,8,156,3,8,165,12,9,144,141,4,8,96,
+  // The picture interrupt: split the scroll twice and count frames.
+  72,173,0,0,137,32,240,20,100,4,230,0,230,1,3,7,19,0,35,0,3,6,19,160,35,0,128,40,137,4,240,36,3,7,165,4,
+  208,20,230,4,165,6,141,2,0,165,7,141,3,0,3,6,19,224,35,0,128,10,165,8,141,2,0,165,9,141,3,0,165,3,141,
+  0,0,104,64,
+  // Register, low and high byte.
+  5,0,0,9,16,0,7,0,0,8,0,0,10,2,2,11,31,3,12,2,15,13,239,0,14,3,0,15,16,0,19,0,127,255,0,64,128,96,0,216,
+  0,152,1,133,17,
+  // Clock divisions for the notes A1 to A5 of a minor scale.
+  0,0,242,7,174,6,244,5,77,5,1,5,117,4,249,3,87,3,250,2,167,2,129,2,59,2,252,1,172,1,125,1,83,1,64,1,29,
+  1,254,0,214,0,190,0,170,0,1,1,7,1,1,1,7,1,3,3,9,3,4,4,10,4,1,1,7,1,2,2,8,2,5,5,11,5,4,4,10,4,16,0,19,0,
+  18,0,16,0,14,0,13,0,14,0,0,0,15,0,17,0,19,0,17,0,16,0,14,0,12,0,0,0,16,0,19,0,20,0,19,0,18,0,16,0,18,0,
+  0,0,17,0,16,0,14,0,15,0,13,0,0,0,12,0,13,0
+ ]
+}
+// A dot of the scene in one of sixteen colours. The scene repeats every 128
+// dots. Rows 0 to 95 are sky, then come hills up to row 159, then grass.
+priv fn orchard(x:u64,y:u64)->u64 {
+ let grain=((x*7+y*13)^(x*3))&3
+ if y<96 {
+  let spark=(x*31+y*57+(x*y)%23)%211
+  if spark==0 && y<80 {return 14}
+  let shade=(y*4+grain*3)/32
+  return if shade>11 {12} else {shade+1}
+ }
+ if y<160 {
+  // Two ridges, then a row of round trees on short trunks.
+  let far=112+hump(x+20,64)/2
+  let near=126+hump(x+3,128)/3
+  let tx=x%32
+  let dx=if tx>16 {tx-16} else {16-tx}
+  let dy=if y>146 {y-146} else {146-y}
+  let r=dx*dx+dy*dy
+  if r<90 {return if r>70 {11} else if (x*5+y*3)%17==0 {13} else if y>150 {10} else {12}}
+  if dx<2 && y>150 {return 9}
+  if y>=near {return if y==near {8} else if grain==0 {6} else {7}}
+  if y>=far {return if y==far {5} else if grain==1 {3} else {4}}
+  return if (y+grain)%8<4 {1} else {2}
+ }
+ if y<164 {return 1+(x+y)%2}
+ if (x*11+y*5)%13==0 {return 9+(x%2)}
+ (((y-160)*(y-160)/160+x/16)%4)*2+3-(grain&1)
+}
+// A smooth rise and fall, up to half its length.
+priv fn hump(x:u64,size:u64)->u64 {
+ let a=x%size
+ let half=size/2
+ let d=if a>half {a-half} else {half-a}
+ d*d/half
+}
+priv fn paintCell(mut rom:Vec<u8>,cell:u64,rows:Vec<str>,col:u64) {
+ // Sixteen rows of four planes, each a sixteen-bit word.
+ let at=0x7000+cell*128
+ for y in 0..16 {
+  let planes:Vec<u64> = [0,0,0,0]
+  for x in 0..16 {
+   let c=rows[y].byte(col+x).to_u64()
+   let v=if c==46 {0} else {c-48}
+   for b in 0..4 {planes[b]=planes[b]*2+((v>>b)&1)}
+  }
+  for b in 0..4 {
+   rom[at+b*32+y*2]=(planes[b]&255).to_u8()
+   rom[at+b*32+y*2+1]=(planes[b]>>8).to_u8()
+  }
+ }
+}
+priv fn pceDigit(n:u64)->Vec<str> {
+ let shapes:Vec<u64> = [0x7b6f,0x2c97,0x73e7,0x73cf,0x5bc9,0x79cf,0x79ef,0x7249,0x7bef,0x7bcf]
+ let out=Vec.new<str>()
+ for y in 0..16 {
+  let line=""
+  for x in 0..16 {
+   let on=y<15 && x<12 && ((shapes[n]>>(14-(y/3*3+x/4)))&1)==1
+   line="$line${if on {if y%3==0 {"2"} else {"1"}} else {"."}}"
+  }
+  out.push(line)
+ }
+ out
+}
+// A quarter of the moon, with three craters.
+priv fn pceMoon(part:u64)->Vec<str> {
+ let rows=Vec.new<str>()
+ for y in 0..16 {
+  let line=""
+  for x in 0..16 {
+   let px=((part&1)*16+x).to_i64()*2-31
+   let py=((part>>1)*16+y).to_i64()*2-31
+   let r=px*px+py*py
+   let hole=(px+9)*(px+9)+(py+5)*(py+5)<40 || (px-10)*(px-10)+(py-8)*(py-8)<70 || (px-4)*(px-4)+(py+14)*(py+14)<24
+   line="$line${if r>900 {"."} else if r>780 {"3"} else if hole {"2"} else {"1"}}"
+  }
+  rows.push(line)
+ }
+ rows
+}
+pub fn pceDemo()->Vec<u8> {
+ let rom=Vec.filled<u8>(32768,0)
+ let code=pceCode()
+ for i in 0..code.len() {rom[i]=code[i]}
+ let vectors:Vec<u64> = [0xe335,0xe2eb,0xe335,0xe335,0xe000]
+ for i in 0..5 {rom[0x1ff6+i*2]=(vectors[i]&255).to_u8();rom[0x1ff7+i*2]=(vectors[i]>>8).to_u8()}
+ for cell in 0..512 {
+  for y in 0..8 {
+   let planes:Vec<u64> = [0,0,0,0]
+   for x in 0..8 {
+    let v=orchard((cell%16)*8+x,(cell/16)*8+y)
+    for b in 0..4 {planes[b]=planes[b]*2+((v>>b)&1)}
+   }
+   let at=0x2000+cell*32+y*2
+   rom[at]=planes[0].to_u8()
+   rom[at+1]=planes[1].to_u8()
+   rom[at+16]=planes[2].to_u8()
+   rom[at+17]=planes[3].to_u8()
+  }
+ }
+ for i in 0..2048 {
+  let row=i/64
+  let entry=256+(row*16+i%16)+(if row<12 {0} else if row<20 {1} else {2})*4096
+  rom[0x6000+i*2]=(entry&255).to_u8()
+  rom[0x6001+i*2]=(entry>>8).to_u8()
+ }
+ for n in 0..10 {paintCell(mut rom,n,pceDigit(n),0)}
+ let basket:Vec<str> = [
+  "................................","..11........................11..","..1311....................1131..","..1233111111111111111111113321..",
+  "..1223333333333333333333333221..","...12212212212211221221221221...","...12122122122122122122122121...","...12212212212211221221221221...",
+  "....121221221221122122122121....","....122122122122221221221221....",".....1221221221221221221221.....",".....1212212212222122122121.....",
+  "......12212212211221221221......","......14444444444444444441......",".......111111111111111111.......","................................"]
+ paintCell(mut rom,10,basket,0)
+ paintCell(mut rom,11,basket,16)
+ for part in 0..4 {paintCell(mut rom,12+part,pceMoon(part),0)}
+ paintCell(mut rom,16,[
+  ".........44.....","........445.....",".......44.......","....111.4.111...",
+  "..1122211221111.",".11233222222221.",".12333222222221.","1123322222222221",
+  "1122222222222221","1222222222222221","1222222222222211",".12222222222221.",
+  ".11222222222211.","..112222222211..","...1112222111...",".....111111....."],0)
+ // Sky, hills and grass, then the basket, three fruits, digits and the moon.
+ let looks:Vec<Vec<u32>> = [
+  [0,0x100830,0x180a40,0x240c50,0x340e60,0x481070,0x601478,0x781a80,0x942080,0xb02c80,0xc83c78,0xe05070,0xf07068,0xffffff,0xffe8c0],
+  [0,0xf07068,0xf89060,0x502868,0x682c70,0x8c3c80,0x302050,0x3c2460,0x5c3880,0x301020,0x107848,0x20e080,0x18a860,0xff4090],
+  [0,0x20c070,0x18a060,0x0c5040,0x106048,0x0e5844,0x147050,0x0a4838,0x0c5a40,0x48f090,0x30c878]]
+ for p in 0..3 {for i in 0..looks[p].len() {pceStore(mut rom,p*16+i,looks[p][i])}}
+ let figures:Vec<Vec<u32>> = [
+  [0,0x401808,0xc07030,0xf0b860,0x804020],[0,0x700020,0xf02048,0xffb0c0,0x20a040,0x70f080],[0,0x704000,0xf0b010,0xfff0a0,0x20a040,0x70f080],
+  [0,0x205000,0x70d020,0xe0ffa0,0x20a040,0x70f080],[0,0xffffff,0xff80b8],[0,0xf8f0d0,0xd8c8a0,0xb0a090]]
+ for p in 0..6 {for i in 0..figures[p].len() {pceStore(mut rom,256+p*16+i,figures[p][i])}}
+ // A mellow wave for the tune and bass, and a hollow one for catches.
+ for i in 0..32 {
+  let up=if i<16 {i} else {31-i}
+  rom[0x7e00+i]=(up*31/15).to_u8()
+  rom[0x7e20+i]=if i<8 {31} else if i<16 {20} else {0}
+ }
+ rom
+}
+priv fn pceStore(mut rom:Vec<u8>,at:u64,c:u32) {
+ let v=((c>>13)&7)<<6|((c>>21)&7)<<3|((c>>5)&7)
+ rom[0x7a00+at*2]=(v&255).to_u8()
+ rom[0x7a01+at*2]=(v>>8).to_u8()
+}

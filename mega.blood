@@ -5,7 +5,7 @@ namespace orbit
 @derive(std.Json)
 pub struct Mega {
  cpu:Cpu68=Cpu68{}, vdp:Mdp=Mdp{}, side:Sega=Sega{}, svp:Svp=Svp{}, mars:Mars=Mars{}, master:Sh2=Sh2{}, slave:Sh2=Sh2{}, cd:Cd=Cd{}, sub:bool=false, disc:Disc=Disc{}, fixed:MegaParts=MegaParts{},
- ram:Vec<u8> = [], sram:Vec<u8> = [], from:u64=0, sramOn:bool=false, banks:Vec<u64> = [], size:u64=0,
+ ram:Vec<u8> = [], sram:Vec<u8> = [], serial:Serial=Serial{}, three:bool=false, gun:Gun=Gun{}, from:u64=0, sramOn:bool=false, banks:Vec<u64> = [], size:u64=0,
  // Time in processor cycles. Everything else is timed from it.
  ticks:u64=0, flat:bool=false, held:bool=false, reset:bool=true,
  pad:u64=0, pad2:u64=0, lines:Vec<Port68> = [],
@@ -44,7 +44,7 @@ priv fn megaMark(rom:Vec<u8>)->bool {
 pub fn isMega(rom:Vec<u8>,name:str)->bool {
  let s=name.lower()
  if s.ends_with(".gen") || s.ends_with(".smd") || s.ends_with(".68k") {return true}
- for other in [".gb",".gbc",".nes",".sms",".gg"] {if s.ends_with(other) {return false}}
+ for other in [".gb",".gbc",".nes",".sms",".gg",".pce"] {if s.ends_with(other) {return false}}
  megaMark(rom)
 }
 pub fn megaFits(rom:Vec<u8>)->bool {
@@ -71,18 +71,24 @@ pub fn megaBoardName(rom:Vec<u8>)->str {
  if isSvp(rom) {return "Virtua processor"}
  if isMars(rom) {return "32X"}
  let head=plainMega(if copied(rom) {rom.slice(0,16896)} else {rom.slice(0,512)})
+ if fittedChip(if rom.len()<0x200000+512 {plainMega(rom)} else {head}).wires!=0 {return "Serial save chip"}
  if head[0x1b0]==82 && head[0x1b1]==65 {"Cartridge RAM"} else {"Plain board"}
 }
 pub fn loadMega(mut g:Mega,raw:Vec<u8>)->bool {
  if !megaFits(raw) {return false}
  let rom=plainMega(raw)
+ let chip=fittedChip(rom)
  // Small cartridges repeat through the space they leave empty.
  let full:u64=131072
  while full<rom.len() {full*=2}
  rom.resize_u8(full,255)
  g=Mega{ram:Vec.filled<u8>(65536,0),banks:[0,1,2,3,4,5,6,7],size:if full>0x400000 {0x400000} else {full},lines:[Port68{},Port68{},Port68{}]}
  // The header may ask for cartridge RAM.
- if rom[0x1b0]==82 && rom[0x1b1]==65 && !isSvp(rom) {
+ if chip.wires!=0 {
+  fitChip(mut g.serial,chip)
+  g.battery=true
+  g.sramOn=full<=0x200000
+ } else if rom[0x1b0]==82 && rom[0x1b1]==65 && !isSvp(rom) {
   let from=long(rom,0x1b4)&0xfffffe
   let to=long(rom,0x1b8)&0xffffff
   if from>=0x200000 && to>from && to-from<65536 && to<0x400000 {
@@ -161,6 +167,7 @@ pub fn megaRead(mut g:Mega,a:u64)->u64 {
  }
  if a<0x400000 {
   if g.svp.on && a>=0x200000 {return svpRead(g.svp,a)}
+  if g.sramOn && g.serial.wires!=0 && serialReads(g.serial,a) {return serialRead(g.serial)}
   if g.sramOn && a>=g.from && a<g.from+g.sram.len() {let i=a-g.from;return (g.sram[i].to_u64()<<8)|g.sram[i+1].to_u64()}
   let at=((g.banks[a>>19]<<19)|(a&0x7ffff))&(g.side.fixed.rom.len()-1)
   return (g.side.fixed.rom[at].to_u64()<<8)|g.side.fixed.rom[at+1].to_u64()
@@ -206,6 +213,7 @@ pub fn megaWrite8(mut g:Mega,a:u64,v:u64) {
  }
  if a<0x400000 {
   if g.svp.on {svpWrite8(mut g.svp,a,v);return}
+  if g.serial.wires!=0 {if serialWrite(mut g.serial,a,0,v) {g.changed=true};return}
   if g.sramOn && a>=g.from && a<g.from+g.sram.len() {
    if g.sram[a-g.from]!=v.to_u8() {g.sram[a-g.from]=v.to_u8();g.changed=true}
   }
@@ -228,7 +236,7 @@ pub fn megaWrite8(mut g:Mega,a:u64,v:u64) {
    startZ80(mut g.side.cpu)
    startFm(mut g.side.fm)
   }
- } else if a==0xa130f1 {if g.sram.len()>0 {g.sramOn=(v&1)!=0}}
+ } else if a==0xa130f1 {if g.sram.len()>0 || g.serial.wires!=0 {g.sramOn=(v&1)!=0}}
  else if a>0xa130f1 && a<=0xa130ff && (a&1)==1 {
   if g.side.fixed.rom.len()>0x400000 {
    g.banks[(a>>1)&7]=v&31
@@ -257,6 +265,7 @@ pub fn megaWrite(mut g:Mega,a:u64,v:u64) {
   if a>=0xa15000 && a<0xa15010 {svpTell(mut g.svp,a&15,v);return}
   if a<0x400000 {svpWrite(mut g.svp,a,v);return}
  }
+ if a<0x400000 && g.serial.wires!=0 {if serialWrite(mut g.serial,a,1,v) {g.changed=true};return}
  if a<0x400000 {megaWrite8(mut g,a,v>>8);megaWrite8(mut g,a+1,v&255);return}
  // Sound memory takes the upper half of a word. Other registers take either.
  if a>=0xa00000 && a<0xa10000 || a==0xa11100 || a==0xa11200 {megaWrite8(mut g,a,v>>8)} else {megaWrite8(mut g,a+1,v&255)}
@@ -265,18 +274,20 @@ pub fn megaLevel(g:Mega)->u64 {if g.flat {0} else if g.sub {cdLevel(g)} else {md
 pub fn megaTaken(mut g:Mega,level:u64) {if g.sub {cdTaken(mut g,level)} else {mdpTaken(mut g.vdp,level)}}
 
 // Bits from the shell: Right, Left, Up, Down, C, B, Mode, Start, A, X, Y, Z.
-priv fn megaPad(pad:u64,p:Port68)->u64 {
+priv fn megaPad(pad:u64,p:Port68,three:bool)->u64 {
  let k=pad
+ // The extra buttons only show on later turns.
+ let turn=if three {0} else {p.turn}
  if (k&3)==3 {k&=0xffc}
  if (k&12)==12 {k&=0xff3}
  let ud=flag((k&4)!=0,1)|flag((k&8)!=0,2)
  let lr=flag((k&2)!=0,4)|flag((k&1)!=0,8)
  let down=if p.high {
-  let low=if p.turn==6 {flag((k&2048)!=0,1)|flag((k&1024)!=0,2)|flag((k&512)!=0,4)|flag((k&64)!=0,8)} else {ud|lr}
+  let low=if turn==6 {flag((k&2048)!=0,1)|flag((k&1024)!=0,2)|flag((k&512)!=0,4)|flag((k&64)!=0,8)} else {ud|lr}
   low|flag((k&32)!=0,16)|flag((k&16)!=0,32)
  } else {
   // On the third turn all four lines drop, which marks a six-button pad.
-  let low=if p.turn==5 {15} else if p.turn==7 {0} else {ud|12}
+  let low=if turn==5 {15} else if turn==7 {0} else {ud|12}
   low|flag((k&256)!=0,16)|flag((k&128)!=0,32)
  }
  down^63
@@ -289,7 +300,11 @@ priv fn megaPort(mut g:Mega,r:u64)->u64 {
   let i=r-1
   rested(mut g.lines[i],g.ticks)
   let p=g.lines[i]
-  let seen=if i==2 {63} else {megaPad(if i==0 {g.pad} else {g.pad2},p)}
+  if i==1 && g.gun.kind!=0 {
+   let mine=p.drive&127
+   return (p.data&(mine|128))|(gunPort(g,p)&((mine|128)^255))
+  }
+  let seen=if i==2 {63} else {megaPad(if i==0 {g.pad} else {g.pad2},p,g.three)}
   let all=seen|64
   return (p.data&(p.drive|128))|(all&((p.drive|128)^255))
  }
@@ -428,6 +443,7 @@ pub fn megaFrame(mut g:Mega) {
  g.side.fixed.pcm.clear()
  trimTape(mut g.side)
  g.done=false
+ if g.gun.trigger>0 {g.gun.trigger-=1}
  let stop=g.ticks+400000
  while !g.done && g.ticks<stop {
   step68(mut g)

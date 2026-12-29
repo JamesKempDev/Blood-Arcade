@@ -1,0 +1,126 @@
+namespace orbit
+
+// Light guns for the Master System and the Mega Drive. Aim and trigger come
+// from the mouse, in pixels of the game's picture.
+@derive(Copy,std.Json)
+pub struct Gun {kind:u64=0, x:u64=999, y:u64=999, trigger:u64=0}
+// Kinds: 1 Light Phaser, 2 Menacer, 3 and 4 the Menacer games that expect the
+// beam elsewhere, 5 and 6 the Justifier with its two games.
+pub fn segaGun(name:str,system:str)->u64 {
+ let s=name.lower().replace("_"," ")
+ let groups:Vec<str> = if system=="Master System" {
+  ["1safari hunt","1shooting gallery","1marksman","1trap shooting","1gangster town","1rambo iii","1rescue mission","1missile defense","1space gun","1laser ghost","1operation wolf","1wanted","1assault city"]
+ } else if megaFamily(system) {["2menacer","3terminator 2","3t2 -","4body count","6lethal enforcers ii","5lethal enforcers","5snatcher"]} else {[]}
+ for g in groups {
+  if !s.contains(g[1..g.len()]) {continue}
+  for k in 1..7 {if g.starts_with("$k") {return k}}
+ }
+ 0
+}
+priv fn trimGun(mut g:Gun,kind:u64) {g=Gun{kind:kind}}
+
+// The Light Phaser sees the flash of the beam in a small circle. Each time it
+// does, the console notes how far along the line the beam was.
+priv fn phaserLight(mut s:Sega)->bool {
+ let g=s.gun
+ let v=s.vdp
+ if g.x>255 || g.y>=v.tall || v.line>=v.tall {return false}
+ let off=if v.line>g.y {v.line-g.y} else {g.y-v.line}
+ if off>5 {return false}
+ // The first pixel of a line leaves the console 16 cycles into it.
+ let now=if v.at>16 {(v.at-16)*3/2} else {0}
+ let reach=[6u64,6,6,5,4,3]
+ let left=if g.x>reach[off] {g.x-reach[off]} else {0}
+ if now<left || now>g.x+60 {return false}
+ let c=s.fixed.rgb[v.screen[v.line*256+g.x].to_u64()]
+ if ((c>>16)&255)*3+((c>>8)&255)*6+(c&255)<1000 {return false}
+ s.vdp.latched=(left+20)/2
+ true
+}
+
+// What the second port of a Mega Drive returns with a gun in it.
+priv fn gunPort(g:Mega,p:Port68)->u64 {
+ let fire=g.gun.trigger>0
+ let start=(g.pad&128)!=0 || (g.pad2&128)!=0
+ if g.gun.kind<5 {
+  // Menacer: B, trigger, C and Start read as one while held.
+  return 64|flag((g.pad&32)!=0,1)|flag(fire,2)|flag((g.pad&16)!=0,4)|flag(start,8)
+ }
+ // The Justifier names itself while the game drives the select line.
+ if (p.drive&64)!=0 {return if (p.data&64)!=0 {0x70} else {0x33}}
+ let second=(p.data&32)!=0
+ let asks=(p.data&16)==0
+ 0x70|if second || !asks {3} else {flag(!fire,1)|flag(!start,2)}
+}
+// Tells the console when the beam passes the spot the gun points at.
+priv fn gunBeam(mut g:Mega) {
+ let k=g.gun.kind
+ let up:u64=if k==3 {8} else if k==4 {16} else {0}
+ if g.gun.x>=g.vdp.wide || g.gun.y<up || g.vdp.line!=g.gun.y-up {return}
+ let p=g.lines[1]
+ if (p.drive&128)==0 || (k<5 && (p.data&32)!=0) || (k>=5 && (p.data&16)!=0) {return}
+ let ahead:u64=if k==2 {82} else if k==3 {132} else if k==4 {68} else if k==6 {24} else {0}
+ let h:u64=0
+ if g.vdp.wide==320 {h=(g.gun.x*290/640+ahead)%211;if h>0xb6 {h+=0xe4-0xb7}} else {h=(g.gun.x/2+ahead)%171;if h>0x93 {h+=0xe9-0x94}}
+ g.vdp.latched=((g.vdp.line&255)<<8)|h
+ g.vdp.shot=true
+ g.vdp.outside=true
+}
+priv fn validGun(g:Gun)->bool {g.kind<7 && g.x<1000 && g.y<1000 && g.trigger<10}
+test "known light gun games are recognised by name" {
+ assert segaGun("Operation Wolf (Europe).sms","Master System")==1 && segaGun("Operation Wolf.md","Mega Drive")==0
+ assert segaGun("Lethal_Enforcers II.md","Mega Drive")==6 && segaGun("Lethal Enforcers.md","Mega Drive")==5
+ assert segaGun("Menacer 6-Game Cartridge.md","Mega Drive")==2 && segaGun("Sonic.md","Mega Drive")==0
+}
+test "the Light Phaser sees bright spots and stores where the beam was" {
+ let s=Sega{}
+ assert loadSega(mut s,segaDemo(false),false)
+ s.gun=Gun{kind:1,x:100,y:50}
+ for i in 0..61440 {s.vdp.screen[i]=63}
+ let first:u64=999
+ let last:u64=0
+ for line in 0..192 {
+  s.vdp.line=line
+  let seen=false
+  for at in 0..228 {
+   s.vdp.at=at
+   if (segaIn(mut s,0xdd)&64)==0 {seen=true}
+  }
+  if seen {if first==999 {first=line};last=line}
+ }
+ assert first==45 && last==55 && s.vdp.latched>50 && s.vdp.latched<62
+ assert (segaIn(mut s,0xdc)&16)!=0
+ s.gun.trigger=3
+ assert (segaIn(mut s,0xdc)&16)==0
+ for i in 0..61440 {s.vdp.screen[i]=0}
+ s.vdp.line=50
+ s.vdp.at=90
+ assert (segaIn(mut s,0xdd)&64)!=0
+ s.gun.kind=0
+ for i in 0..61440 {s.vdp.screen[i]=63}
+ assert (segaIn(mut s,0xdd)&64)!=0
+}
+test "Mega Drive guns answer on the second port and interrupt at the beam" {
+ let g=Mega{}
+ assert loadMega(mut g,megaDemo())
+ megaFrame(mut g)
+ g.gun=Gun{kind:5,x:160,y:100,trigger:4}
+ megaWrite8(mut g,0xa1000b,0x40)
+ megaWrite8(mut g,0xa10005,0x40)
+ assert (megaRead8(mut g,0xa10005)&15)==0
+ megaWrite8(mut g,0xa10005,0)
+ assert (megaRead8(mut g,0xa10005)&15)==3
+ megaWrite8(mut g,0xa1000b,0xb0)
+ assert (megaRead8(mut g,0xa10005)&3)==2
+ g.vdp.regs[11]|=8
+ g.vdp.frame=false
+ g.vdp.lineIrq=false
+ g.vdp.line=100
+ gunBeam(mut g)
+ assert mdpLevel(g.vdp)==2 && (mdpBeam(g)>>8)==100
+ mdpTaken(mut g.vdp,2)
+ assert mdpLevel(g.vdp)==0
+ g.gun.kind=2
+ megaWrite8(mut g,0xa1000b,0x80)
+ assert (megaRead8(mut g,0xa10005)&15)==2
+}

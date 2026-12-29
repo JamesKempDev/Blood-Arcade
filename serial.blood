@@ -1,0 +1,295 @@
+namespace orbit
+
+// Serial memory chips that some Mega Drive cartridges save to. A game moves two
+// wires, one for data and one for the clock, and the chip answers on the data
+// wire. The way the wires reach the processor differs between publishers.
+@derive(std.Json)
+pub struct Serial {
+ // The chip: its contents, how it takes addresses and how much one write may
+ // hold. Style 7 has the address in the first byte, 8 one byte for it after a
+ // device byte and 16 two bytes.
+ data:Vec<u8> = [], style:u64=0, page:u64=0, wires:u64=0,
+ // The wires as the game left them, and the chip's own hold on the data wire.
+ clock:bool=true, line:bool=true, low:bool=false,
+ // What the chip is doing: 0 waits, 1 takes the first byte, 2 and 3 take the
+ // address, 4 takes data, 5 sends it and 6 is about to.
+ phase:u64=0, count:u64=0, shift:u64=0, at:u64=0, base:u64=0
+}
+// Product number, bytes, address style, bytes in one write, wiring.
+// Wiring 1 is Sega, 2 Electronic Arts, 3 NBA Jam, 4 later Acclaim games and 5
+// Codemasters.
+@derive(Copy)
+pub struct Fitted {bytes:u64=0,style:u64=0,page:u64=0,wires:u64=0}
+const SEGA_CHIP:str="T-12046 T-12053 MK-1215 MK-1228 G-5538 PR-1993 G-4060 G-4524 00001211 00004076 00054503"
+const ARTS_CHIP:str="T-50396 T-50176 T-50446 T-50516 T-50606"
+// Early games that read a six-button pad wrongly.
+const THREE:str="T-48036 T-103026 T-119106 T-113106 MK-1304 00004016 T-49116 T-49186"
+
+priv fn product(rom:Vec<u8>)->str {
+ if rom.len()<0x200 {return ""}
+ let out=""
+ for i in 0x182..0x18e {
+  let c=rom[i]
+  let wanted=c==45 || (c>=48 && c<=57) || (c>=65 && c<=90)
+  if !wanted {
+   if out.len()>4 {break}
+   out=""
+  } else {out.push(byteText(c))}
+ }
+ out
+}
+priv fn byteText(c:u8)->str {std.text.from_utf8([c]) ?? ""}
+// A number matches with or without the revision that follows it.
+priv fn listed(all:str,code:str)->bool {
+ if code.len()<6 {return false}
+ for one in all.split(" ") {
+  if code==one || code.starts_with("$one-") {return true}
+ }
+ false
+}
+pub fn threeButton(rom:Vec<u8>)->bool {listed(THREE,product(rom))}
+pub fn fittedChip(rom:Vec<u8>)->Fitted {
+ if rom.len()<0x200 {return Fitted{}}
+ let code=product(rom)
+ let ram=rom[0x1b0]==82 && rom[0x1b1]==65
+ let span=if ram {long(rom,0x1b8)&0xffffff} else {0}
+ let from=if ram {long(rom,0x1b4)&0xffffff} else {0}
+ let sega=Fitted{bytes:128,style:7,page:4,wires:1}
+ // One of these exists with ordinary cartridge RAM as well.
+ if listed("T-12053 T-12046",code) && ram && span>from+255 {return Fitted{}}
+ if listed(SEGA_CHIP,code) {return sega}
+ if listed(ARTS_CHIP,code) {return Fitted{bytes:128,style:7,page:4,wires:2}}
+ if listed("T-081326 T-81033",code) {return Fitted{bytes:256,style:8,page:8,wires:3}}
+ if listed("T-081276",code) {return Fitted{bytes:256,style:8,page:8,wires:4}}
+ if listed("T-81406",code) {return Fitted{bytes:512,style:8,page:16,wires:4}}
+ if listed("T-081586",code) {return Fitted{bytes:2048,style:8,page:16,wires:4}}
+ if listed("T-81576 T-81476",code) {return Fitted{bytes:8192,style:16,page:64,wires:4}}
+ if listed("T-120106 T-120096",code) {return Fitted{bytes:1024,style:8,page:16,wires:5}}
+ if listed("T-120146",code) {return Fitted{bytes:8192,style:16,page:64,wires:5}}
+ // Two Codemasters games have no number, only their contents tell them apart.
+ if code.starts_with("00000000") && rom.len()>=0x80000 && rom.len()<=0x200000 {
+  let sum=sha1(rom)
+  if sum=="6d3df64ab8bb0b559f216adca62d1cdd74704a26" {return Fitted{bytes:1024,style:8,page:16,wires:5}}
+  if sum=="e8ff759679a0df2b3f9ece37ef686f248d3cf37b" || sum=="9f47fcc7bb2f5921cb1c3beb06b668ffb292cb08" {return Fitted{bytes:2048,style:8,page:16,wires:5}}
+ }
+ // The header can ask for a chip in Sega's own wiring.
+ if ram && ((rom[0x1b2]==0xe8 && rom[0x1b3]==0x40) || (from==span && from==0x200001)) {return sega}
+ Fitted{}
+}
+pub fn fitChip(mut s:Serial,f:Fitted) {
+ s=Serial{data:Vec.filled<u8>(f.bytes,255),style:f.style,page:f.page,wires:f.wires}
+}
+pub fn Serial.fitted(s:Serial)->bool {s.wires!=0}
+
+priv fn takeByte(mut s:Serial,v:u64)->bool {
+ let last=s.data.len()-1
+ if s.phase==1 {
+  if s.style==7 {s.at=(v>>1)&last;s.phase=if (v&1)==1 {6} else {4};return true}
+  if (v>>4)!=10 {s.phase=0;return false}
+  s.base=if s.style==8 {(((v>>1)&7)<<8)&last} else {0}
+  if (v&1)==1 {
+   if s.style==8 {s.at=s.base|(s.at&255)}
+   s.phase=6
+  } else {s.phase=if s.style==8 {3} else {2}}
+  return true
+ }
+ if s.phase==2 {s.base=(v<<8)&last;s.phase=3;return true}
+ if s.phase==3 {s.at=(s.base|v)&last;s.phase=4;return true}
+ // Writing goes round inside one page.
+ s.data[s.at]=v.to_u8()
+ s.at=(s.at/s.page*s.page)|((s.at+1)%s.page)
+ true
+}
+priv fn nextBit(mut s:Serial) {s.low=(s.shift&128)==0;s.shift=(s.shift<<1)&255}
+priv fn fetchByte(mut s:Serial) {
+ s.shift=s.data[s.at].to_u64()
+ s.at=(s.at+1)%s.data.len()
+}
+// Both wires at once, as one write by the game can move both. Says whether the
+// contents changed.
+priv fn serialWires(mut s:Serial,line:bool,clock:bool)->bool {
+ let wrote=false
+ if s.clock && clock && line!=s.line {
+  // The data wire only moves under a high clock to start or to stop.
+  s.phase=if line {0} else {1}
+  s.count=0
+  s.shift=0
+  s.low=false
+ } else if !s.clock && clock && s.phase!=0 {
+  if s.phase<5 && s.count<8 {s.shift=((s.shift<<1)|flag(line,1))&255}
+  // After a byte from the chip, a high wire means the game wants no more.
+  if s.phase==5 && s.count==8 && line {s.phase=0}
+  s.count+=1
+ } else if s.clock && !clock && s.phase!=0 {
+  if s.count==8 {
+   // The ninth clock is for the other side to agree.
+   if s.phase==5 {s.low=false} else {wrote=s.phase==4;s.low=takeByte(mut s,s.shift)}
+  } else if s.count>=9 {
+   s.count=0
+   s.shift=0
+   s.low=false
+   if s.phase==6 {s.phase=5}
+   if s.phase==5 {fetchByte(mut s);nextBit(mut s)}
+  } else if s.phase==5 && s.count>0 {nextBit(mut s)}
+ }
+ s.line=line
+ s.clock=clock
+ wrote
+}
+// What the game reads. While the chip is not using the wire, the game sees
+// what it wrote itself.
+priv fn serialLine(s:Serial)->u64 {
+ let sends=s.phase==5 && (s.count<8 || (s.count==8 && s.clock))
+ flag(if sends || s.low {!s.low} else {s.line},1)
+}
+// size is 0 for a byte and 1 for a word.
+pub fn serialWrite(mut s:Serial,a:u64,size:u64,v:u64)->bool {
+ if a<0x200000 || a>=0x400000 {return false}
+ let line=s.line
+ let clock=s.clock
+ match s.wires {
+  1 => {line=(v&1)!=0;clock=(v&2)!=0},
+  2 => {line=(v&128)!=0;clock=(v&64)!=0},
+  3 => {line=(v&1)!=0;clock=(v&2)!=0},
+  4 => {
+   if size==1 {line=(v&1)!=0;clock=(v&256)!=0} else if (a&1)==0 {clock=(v&1)!=0} else {line=(v&1)!=0}
+  },
+  5 => {
+   if a<0x300000 || a>=0x380000 {return false}
+   line=(v&1)!=0
+   clock=(v&2)!=0
+  },
+  _ => {return false}
+ }
+ serialWires(mut s,line,clock)
+}
+pub fn serialReads(s:Serial,a:u64)->bool {
+ if s.wires==5 {a>=0x380000 && a<0x400000} else {s.wires!=0 && a>=0x200000 && a<0x300000}
+}
+pub fn serialRead(s:Serial)->u64 {
+ let v=serialLine(s)
+ let b=if s.wires==2 {v<<7} else if s.wires==3 {v<<1} else if s.wires==5 {(v<<7)|0x7f} else {v}
+ (b<<8)|b
+}
+pub fn validSerial(s:Serial)->bool {
+ let n=s.data.len()
+ if s.wires==0 {return n==0}
+ s.wires<6 && (n==128 || n==256 || n==512 || n==1024 || n==2048 || n==8192) && (s.style==7 || s.style==8 || s.style==16) &&
+ (s.page==4 || s.page==8 || s.page==16 || s.page==64) && s.phase<7 && s.count<10 && s.shift<256 && s.at<n && s.base<n
+}
+
+priv fn spun(x:u64,n:u64)->u64 {((x<<n)|(x>>(32-n)))&0xffffffff}
+const HEX:str="0123456789abcdef"
+priv fn sha1(data:Vec<u8>)->str {
+ let h:Vec<u64> = [0x67452301,0xefcdab89,0x98badcfe,0x10325476,0xc3d2e1f0]
+ let n=data.len()
+ let tail=data.slice(n/64*64,n)
+ tail.push(128)
+ while tail.len()%64!=56 {tail.push(0)}
+ for i in 0..8 {tail.push((((n*8)>>(56-i*8))&255).to_u8())}
+ let w=Vec.filled<u64>(80,0)
+ for block in 0..n/64+tail.len()/64 {
+  for i in 0..16 {
+   w[i]=if block<n/64 {long(data,block*64+i*4)} else {long(tail,(block-n/64)*64+i*4)}
+  }
+  for i in 16..80 {w[i]=spun(w[i-3]^w[i-8]^w[i-14]^w[i-16],1)}
+  let a=h[0]
+  let b=h[1]
+  let c=h[2]
+  let d=h[3]
+  let e=h[4]
+  for i in 0..80 {
+   let f=if i<20 {((b&c)|((b^0xffffffff)&d))+0x5a827999} else if i<40 {(b^c^d)+0x6ed9eba1} else if i<60 {((b&c)|(b&d)|(c&d))+0x8f1bbcdc} else {(b^c^d)+0xca62c1d6}
+   let t=(spun(a,5)+f+e+w[i])&0xffffffff
+   e=d
+   d=c
+   c=spun(b,30)
+   b=a
+   a=t
+  }
+  h[0]=(h[0]+a)&0xffffffff
+  h[1]=(h[1]+b)&0xffffffff
+  h[2]=(h[2]+c)&0xffffffff
+  h[3]=(h[3]+d)&0xffffffff
+  h[4]=(h[4]+e)&0xffffffff
+ }
+ let out=""
+ for x in h {for i in 0..8 {out.push(HEX[(x>>(28-i*4))&15..((x>>(28-i*4))&15)+1])}}
+ out
+}
+test "SHA-1 matches its published examples" {
+ assert sha1([])=="da39a3ee5e6b4b0d3255bfef95601890afd80709"
+ assert sha1(std.bytes.of_str("abc"))=="a9993e364706816aba3e25717850c26c9cd0d89d"
+ assert sha1(std.bytes.of_str("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"))=="84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+}
+priv fn sendWire(mut s:Serial,v:u64)->bool {
+ for i in 0..8 {
+  let bit=((v>>(7-i))&1)==1
+  serialWires(mut s,bit,false)
+  serialWires(mut s,bit,true)
+  serialWires(mut s,bit,false)
+ }
+ serialWires(mut s,true,false)
+ serialWires(mut s,true,true)
+ let ok=serialLine(s)==0
+ serialWires(mut s,true,false)
+ ok
+}
+priv fn takeWire(mut s:Serial,more:bool)->u64 {
+ let v:u64=0
+ for _ in 0..8 {
+  serialWires(mut s,true,true)
+  v=(v<<1)|serialLine(s)
+  serialWires(mut s,true,false)
+ }
+ serialWires(mut s,!more,false)
+ serialWires(mut s,!more,true)
+ serialWires(mut s,!more,false)
+ serialWires(mut s,true,false)
+ v
+}
+priv fn beginWire(mut s:Serial) {serialWires(mut s,true,false);serialWires(mut s,true,true);serialWires(mut s,false,true);let _=serialWires(mut s,false,false)}
+priv fn endWire(mut s:Serial) {serialWires(mut s,false,false);serialWires(mut s,false,true);let _=serialWires(mut s,true,true)}
+test "serial memory chips of every size write, read on and stay in their page" {
+ for f in [Fitted{bytes:128,style:7,page:4,wires:1},Fitted{bytes:512,style:8,page:16,wires:4},Fitted{bytes:2048,style:8,page:16,wires:5},Fitted{bytes:8192,style:16,page:64,wires:4}] {
+  let s=Serial{}
+  fitChip(mut s,f)
+  let place=f.bytes-f.page
+  let block=(place>>8)&7
+  beginWire(mut s)
+  if f.style==7 {assert sendWire(mut s,place<<1)} else {
+   if f.style==8 {assert !sendWire(mut s,0x60);beginWire(mut s);assert sendWire(mut s,0xa0|(block<<1))} else {assert sendWire(mut s,0xa0) && sendWire(mut s,place>>8)}
+   assert sendWire(mut s,place&255)
+  }
+  // One byte too many comes round to the start of the page.
+  for i in 0..f.page+1 {assert sendWire(mut s,(i*7+3)&255)}
+  endWire(mut s)
+  assert validSerial(s) && s.data[place].to_u64()==(f.page*7+3)&255 && s.data[place+1]==10 && s.data[0]==255
+  // Set the place again, then read on past the end of the chip.
+  beginWire(mut s)
+  if f.style==7 {assert sendWire(mut s,((place+1)<<1)|1)} else {
+   assert sendWire(mut s,0xa0|if f.style==8 {block<<1} else {0})
+   if f.style==16 {assert sendWire(mut s,place>>8)}
+   assert sendWire(mut s,(place+1)&255)
+   beginWire(mut s)
+   assert sendWire(mut s,0xa1|if f.style==8 {block<<1} else {0})
+  }
+  for i in 1..f.page {assert takeWire(mut s,true)==(i*7+3)&255}
+  assert takeWire(mut s,false)==255
+  endWire(mut s)
+  assert s.phase==0
+ }
+}
+test "cartridges with a save chip are known by their number or header" {
+ let rom=Vec.filled<u8>(0x20000,0)
+ putAt(mut rom,0x180,std.bytes.of_str("GM T-081326 00"))
+ assert product(rom)=="T-081326" && fittedChip(rom).wires==3
+ putAt(mut rom,0x180,std.bytes.of_str("GM MK-1215 -00"))
+ assert fittedChip(rom).bytes==128
+ putAt(mut rom,0x180,std.bytes.of_str("GM T-120096-50"))
+ assert fittedChip(rom).wires==5 && !threeButton(rom)
+ putAt(mut rom,0x180,std.bytes.of_str("GM T-48036 -00"))
+ assert fittedChip(rom).wires==0 && threeButton(rom)
+ putAt(mut rom,0x1b0,[82,65,0xe8,0x40,0,32,0,1,0,32,0,1])
+ assert fittedChip(rom).wires==1
+}

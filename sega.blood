@@ -13,6 +13,9 @@ pub struct Sega {
  // Board 8 is the sound half of a Mega Drive, which adds FM and a window into
  // the cartridge.
  fm:Fm=Fm{}, window:u64=0, ring:bool=false, extraL:i64=0, extraR:i64=0, restL:i64=0, restR:i64=0,
+ // The FM chip of the Japanese console, whether the player wants it, and what
+ // the game wrote to choose between the two sound chips.
+ opll:Opll=Opll{}, unit:bool=false, gun:Gun=Gun{}, picked:u64=0,
  // Mega-CD sound on its way to the mixer: pairs of samples, the number of the
  // first pair, and the place being heard in 1/65536 of a pair.
  tape:Vec<i64> = [], tapeAt:u64=0, tapePlace:u64=0, taped:bool=false, tapePal:bool=false
@@ -90,6 +93,8 @@ pub fn loadSega(mut s:Sega,rom:Vec<u8>,small:bool)->bool {
  startZ80(mut s.cpu)
  startVdp(mut s.vdp,small)
  startPsg(mut s.psg)
+ startOpll(mut s.opll,false)
+ if !small {s.fixed.fm=fmTables()}
  segaMap(mut s)
  paintSega(mut s)
  true
@@ -149,7 +154,17 @@ pub fn spend(mut s:Sega,n:u64) {
   if s.board==8 {megaSound(mut s,n)}
   return
  }
+ let before=s.fixed.pcm.len()
  psgRun(mut s.psg,n,s.clock,mut s.fixed.pcm)
+ if s.unit {
+  if (s.picked&1)!=0 {opllRun(mut s.opll,s.fixed.fm,n)}
+  if s.fixed.pcm.len()>before {
+   let at=s.fixed.pcm.len()-2
+   let v=if (s.picked&1)!=0 {opllTake(mut s.opll)*11} else {0}
+   let quietPsg=s.picked==1 || s.picked==2
+   for k in 0..2 {s.fixed.pcm[at+k]=mixed(if quietPsg {0} else {s.fixed.pcm[at+k]},v)}
+  }
+ }
  if vdpRun(mut s.vdp,n) {s.done=true}
 }
 // The shell reports Right, Left, Up, Down, A, B, Select, Start from bit 0. The
@@ -168,16 +183,18 @@ pub fn segaIn(mut s:Sega,port:u64)->u64 {
  }
  if port<0x40 {return 255}
  if port<0x80 {return if (port&1)==0 {lineNumber(s.vdp)} else {s.vdp.latched}}
+ if s.unit && port==0xf2 {return s.picked}
  if port<0xc0 {return if (port&1)==0 {vdpRead(mut s.vdp)} else {vdpStatus(mut s.vdp)}}
  if s.small && port!=0xc0 && port!=0xc1 && port!=0xdc && port!=0xdd {return 255}
  let two=segaPad(s.pad2)
- if (port&1)==0 {return segaPad(s.pad)|((two&3)<<6)}
+ if (port&1)==0 {return (segaPad(s.pad)&if s.gun.trigger>0 && s.gun.kind!=0 {0xef} else {0xff})|((two&3)<<6)}
  let v=(two>>2)|48
  if (s.pad&64)!=0 && !s.small {v&=0xef}
  // Games tell a Japanese console apart by what these two lines return.
  let io=s.io
  let a=if (io&2)!=0 {true} else {((io&32)!=0)==s.abroad}
  let b=if (io&8)!=0 {true} else {((io&128)!=0)==s.abroad}
+ if s.gun.kind!=0 && (io&2)!=0 && phaserLight(mut s) {a=false}
  v|flag(a,64)|flag(b,128)
 }
 pub fn segaOut(mut s:Sega,port:u64,v:u64) {
@@ -185,6 +202,10 @@ pub fn segaOut(mut s:Sega,port:u64,v:u64) {
  if s.small && port<7 {
   s.ports[port]=v
   if port==6 {s.psg.sides=v}
+  return
+ }
+ if s.unit && port>=0xf0 {
+  if port==0xf0 {s.opll.at=v} else if port==0xf1 {opllWrite(mut s.opll,v)} else if port==0xf2 {s.picked=v&3}
   return
  }
  if port<0x40 {
@@ -207,6 +228,7 @@ pub fn segaFrame(mut s:Sega) {
  let pause=(s.pad&128)!=0 && !s.small
  if pause && !s.pressed {s.cpu.nmi=true}
  s.pressed=pause
+ if s.gun.trigger>0 {s.gun.trigger-=1}
  let stop=s.ticks+80000
  while !s.done && s.ticks<stop {stepZ80(mut s)}
  paintSega(mut s)

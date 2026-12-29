@@ -1,0 +1,101 @@
+namespace orbit
+
+priv fn note(mut o:Opll,r:u64,v:u64) {o.at=r;opllWrite(mut o,v)}
+// Rising passes through the middle and the loudest sample.
+priv fn hearNote(mut o:Opll,t:FmTables,samples:u64)->[u64;2] {
+ let count:u64=0
+ let top:i64=0
+ let low=false
+ for i in 0..samples {
+  opllRun(mut o,t,72)
+  let v=opllTake(mut o)
+  if v>top {top=v}
+  if v<0-20 {low=true}
+  if v>20 && low {count+=1;low=false}
+ }
+ [count,top.to_u64()]
+}
+test "the small FM chip plays in tune, fades and beats its drums" {
+ let t=fmTables()
+ let o=Opll{}
+ startOpll(mut o,false)
+ assert hearNote(mut o,t,1000)[1]==0
+ // A plain sine: fnum 290 in octave 4 is 440 Hz.
+ for p in [[0u64,0x21],[1,0x21],[2,0x3f],[3,0],[4,0xf0],[5,0xf0],[6,0x0f],[7,0x0f],[0x30,0],[0x10,34],[0x20,0x19]] {note(mut o,p[0],p[1])}
+ let a=hearNote(mut o,t,49716)
+ assert a[0]>=439 && a[0]<=441 && a[1]>200
+ // 15 volume steps of 3 dB each leave little.
+ note(mut o,0x30,4)
+ let soft=hearNote(mut o,t,5000)[1]
+ assert soft*4>a[1]-20 && soft*4<a[1]+20
+ note(mut o,0x30,0)
+ note(mut o,0x20,9)
+ let _=hearNote(mut o,t,5000)
+ assert hearNote(mut o,t,5000)[1]==0
+ for i in 0..15 {
+  note(mut o,0x30,(i+1)<<4)
+  note(mut o,0x20,9)
+  note(mut o,0x20,0x19)
+  let loud=hearNote(mut o,t,9000)
+  assert loud[1]>20
+ }
+ startOpll(mut o,false)
+ for p in [[0x16u64,0x20],[0x17,0x50],[0x18,0xc0],[0x26,5],[0x27,5],[0x28,1],[0x36,0],[0x37,0],[0x38,0]] {note(mut o,p[0],p[1])}
+ for bit in [1u64,2,4,8,16] {
+  note(mut o,14,0x20)
+  let _=hearNote(mut o,t,60000)
+  note(mut o,14,0x20|bit)
+  assert hearNote(mut o,t,6000)[1]>20
+ }
+ assert validOpll(o)
+ o.ops[3].level=500
+ assert !validOpll(o)
+ // The Konami chip has six voices and no drums.
+ startOpll(mut o,true)
+ for p in [[0x0eu64,0x3f],[0x36,0x10],[0x16,34],[0x26,0x19]] {note(mut o,p[0],p[1])}
+ assert hearNote(mut o,t,5000)[1]==0
+}
+test "the Master System FM unit answers its test and joins the sound" {
+ provide {std.sys.MemFs} {
+  let s=Session{}
+  assert boot(mut s,segaDemo(false)) && openBattery(mut s,"fm",0)?
+  s.sega.unit=false
+  assert segaIn(mut s.sega,0xf2)>3
+  s.sega.unit=true
+  for v in [0u64,2,3,1] {segaOut(mut s.sega,0xf2,v);assert segaIn(mut s.sega,0xf2)==v}
+  for p in [[0x30u64,0x30],[0x10,34],[0x20,0x19]] {segaOut(mut s.sega,0xf0,p[0]);segaOut(mut s.sega,0xf1,p[1])}
+  s.sega.fixed.pcm.clear()
+  for i in 0..6000 {spend(mut s.sega,10)}
+  let top:i64=0
+  for v in s.sega.fixed.pcm {if v.to_i64()>top {top=v.to_i64()}}
+  assert top>1000
+  storeQuick(mut s)?
+  segaOut(mut s.sega,0xf2,0)
+  segaOut(mut s.sega,0xf0,0x10)
+  segaOut(mut s.sega,0xf1,99)
+  assert recallQuick(mut s,0)
+  assert s.sega.unit && s.sega.picked==1 && s.sega.opll.regs[0x10]==34
+ }
+}
+test "the VRC7 board banks, counts and plays" {
+ let n=plug(85,16,32)
+ poke(mut n,0x8000,3)
+ poke(mut n,0x8010,5)
+ poke(mut n,0x9000,7)
+ assert bankAt(mut n,0x8000)==3 && bankAt(mut n,0xa000)==5 && bankAt(mut n,0xc000)==7 && bankAt(mut n,0xe000)==31
+ poke(mut n,0xe010,0xf0)
+ poke(mut n,0xf000,6)
+ let ran:u64=0
+ while !n.pak.irq && ran<100 {let _=nesRead(mut n,0);ran+=1}
+ assert ran>=14 && ran<=17
+ poke(mut n,0xf010,0)
+ assert !n.pak.irq
+ poke(mut n,0xe000,0)
+ for p in [[0x30u64,0x30],[0x10,34],[0x20,0x19]] {poke(mut n,0x9010,p[0]);poke(mut n,0x9030,p[1])}
+ let loud:i64=0
+ for i in 0..60000 {let _=nesRead(mut n,0);if n.tune.last>loud {loud=n.tune.last}}
+ assert loud>100
+ poke(mut n,0xe000,0x40)
+ for i in 0..200 {let _=nesRead(mut n,0)}
+ assert n.tune.last==0
+}

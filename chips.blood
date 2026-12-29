@@ -14,6 +14,19 @@ pub fn startChip(mut c:Chip) {
 }
 priv fn soundRegister(mut n:Nes,a:u64,v:u64)->bool {
  let kind=n.pak.kind
+ if kind==85 {
+  if (a&0xf010)==0x9010 {
+   if n.chip.quiet {return true}
+   if (a&32)==0 {n.tune.at=v} else {opllWrite(mut n.tune,v)}
+   return true
+  }
+  // The top of the mirroring register also resets the sound.
+  if (a&0xf018)==0xe000 {
+   n.chip.quiet=(v&64)!=0
+   if n.chip.quiet {startOpll(mut n.tune,true)}
+  }
+  return false
+ }
  if kind==24 || kind==26 {
   let page=a>>12
   let r=if kind==24 {a&3} else {((a&1)<<1)|((a>>1)&1)}

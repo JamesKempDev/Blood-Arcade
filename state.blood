@@ -27,13 +27,14 @@ pub fn validNes(n:Nes,s:Nes)->bool {
  for i in 0..32 {if p.colors[i]>63 {return false}}
  let a=s.apu
  let d=a.dmc
- if a.voices.len()!=4 || a.clock>42000 || a.delay>4 || a.taken<0 || a.taken>60 || a.sum>9000000 || a.phase>1789773 || a.sum<0 || a.drift>9000000 || a.drift<0-9000000 ||
+ if a.voices.len()!=4 || a.clock>42000 || a.delay>4 || a.taken<0 || a.taken>60 || a.sum>9000000 || a.phase>1789773 || a.sum<0-9000000 || a.drift>9000000 || a.drift<0-9000000 ||
  d.rate<50 || d.rate>428 || d.timer>428 || d.level>127 || d.at<0x8000 || d.at>65535 || d.left>4081 || d.size>4081 || d.start<0xc000 || d.start>65535 || d.bits<1 || d.bits>8 || d.shift>255 || d.byte>255 || d.soon>3 {return false}
  for i in 0..4 {
   let t=a.voices[i]
   if t.left>255 || t.timer>4096 || t.period>4068 || t.step>31 || (i<2 && t.step>7) || t.duty>3 || t.level>15 || t.decay>15 || t.divider>15 || t.sweep>255 || t.wait>7 || t.count>127 || t.fill>127 || t.fresh>255 || t.was>255 || t.bits>32767 {return false}
  }
  // Snapshots from before 0.6.1 have no extra sound chip.
+ if !s.tune.regs.is_empty() && !validOpll(s.tune) {return false}
  let k=s.chip
  if k.regs.is_empty() {return true}
  if k.regs.len()!=128 || k.timers.len()!=8 || k.steps.len()!=8 || k.tones.len()!=2 || k.at>255 || k.wait>7457 || k.noise>131071 || k.level<0 || k.level>40000 {return false}
@@ -56,6 +57,7 @@ pub fn installNes(mut n:Nes,move s:Nes) {
  n.trigger=0
  n.aimX=999
  n.ppu.last=last
+ if n.tune.regs.is_empty() {startOpll(mut n.tune,true)} else {n.tune.small=true;retune(mut n.tune)}
  if old {
   startChip(mut n.chip)
   for i in 0..4 {n.apu.voices[i].stay=n.apu.voices[i].hold}
