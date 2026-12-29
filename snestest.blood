@@ -39,9 +39,16 @@ test "Super Nintendo cartridges are told apart by their description" {
  assert snRead(mut s,0xb06010)==78 && s.save[16]==78 && snPeek(s,0xc08000)==0x78
  assert loadSnes(mut s,large) && snPeek(s,0x408000)==0x78 && snPeek(s,0x008000)==0x78
  // A cartridge with an extra chip says which one instead of failing later.
- let chip=superImage(0x100000,0x7fc0,0x20,0x13)
- assert !loadSnes(mut s,chip) && snBoardName(chip).starts_with("Super FX")
+ let chip=superImage(0x100000,0x7fc0,0x20,0x43)
+ assert !loadSnes(mut s,chip) && snBoardName(chip).starts_with("S-DD1")
  assert !loadSnes(mut s,[])
+ // The maths chip sits in other places on each layout.
+ for (size,at,mode,data,status) in [(0x100000u64,0x7fc0u64,0x20u8,0x308000u64,0x30c000u64),(0x200000,0x7fc0,0x20,0x600000,0x604000),(0x80000,0xffc0,0x21,0x006000,0x007000)] {
+  let maths=superImage(size,at,mode,5)
+  assert loadSnes(mut s,maths) && snBoardName(maths).ends_with("with DSP") && (snRead(mut s,status)&0x80)!=0
+  for b in [0u64,0,0x40,0,0x40] {snWrite(mut s,data,b)}
+  assert snRead(mut s,data)==0 && snRead(mut s,data)==0x20 && s.save.len()==8192
+ }
 }
 test "Super Nintendo sums, products and the clock of a line" {
  let s=Snes{}
@@ -176,4 +183,74 @@ test "Super Nintendo buttons reach the console in its own order" {
  assert snButtons(3)==0 && snButtons(12)==0
  assert shotArea("Super Nintendo",57344).h==224 && shotArea("Super Nintendo",256*239).h==239 && shotArea("Super Nintendo",512*448).w==512 && shotArea("Super Nintendo",256*448).w==256
  assert reservedPad(PAD_LB,"Super Nintendo").is_empty()
+}
+test "the second processor of a cartridge works beside the console" {
+ let rom=superImage(0x200000,0x7fc0,0x23,0x35)
+ let main:[u8]=[24,251,88,169,255,141,11,34,169,1,141,80,34,194,32,169,156,255,141,81,34,169,7,0,141,83,34,173,6,35,133,16,173,8,35,133,18,226,32,156,80,34,194,32,169,253,255,141,81,34,169,44,1,141,83,34,173,6,35,133,20,173,8,35,133,22,226,32,169,2,141,80,34,162,3,194,32,169,0,128,141,81,34,169,0,128,141,83,34,226,32,202,208,237,173,9,35,133,24,169,133,141,88,34,169,0,141,89,34,169,160,141,90,34,156,91,34,162,0,173,12,35,41,31,149,32,173,13,35,232,224,8,208,241,156,63,34,169,9,143,3,0,96,175,3,0,96,133,48,169,15,133,50,169,160,141,48,34,169,2,141,49,34,156,53,34,169,1,141,54,34,162,0,138,157,64,34,232,224,8,208,247,169,132,141,48,34,156,50,34,169,160,141,51,34,156,52,34,169,8,141,56,34,156,57,34,156,53,34,169,2,141,54,34,156,55,34,169,100,141,20,34,156,21,34,169,2,141,16,34,169,192,141,10,34,156,14,34,169,147,141,15,34,169,213,141,9,34,203,128,253]
+ let ring:[u8]=[72,44,1,35,16,12,173,1,35,133,64,169,128,141,11,34,104,64,230,65,169,64,141,11,34,104,64]
+ for i in 0..main.len() {rom[0x1000+i]=main[i]}
+ for i in 0..ring.len() {rom[0x1200+i]=ring[i]}
+ // The console waits, and counts what it is told.
+ for (i,b) in [(0u64,0x58u64),(1,0xcb),(2,0x80),(3,0xfd),(0x1300,0xe6),(0x1301,0x50),(0x1302,0xa9),(0x1303,0x80),(0x1304,0x8d),(0x1305,2),(0x1306,0x22),(0x1307,0x40)] {rom[i]=b.to_u8()}
+ for i in 0..5 {
+  let v:u64=0
+  for n in 1..9 {v|=n<<((n-1)*5)}
+  rom[0x2000+i]=((v>>(i*8))&255).to_u8()
+ }
+ let s=Snes{}
+ assert isSnes(rom) && loadSnes(mut s,rom) && snBoardName(rom)=="LoROM with SA-1" && s.keeps
+ s.cpu.old=false
+ for (r,v) in [(3u64,0u64),(4,0x90),(7,0),(8,0x92),(1,0x80),(0x24,1),(0,0)] {snWrite(mut s,0x2200+r,v)}
+ for _ in 0..3 {snFrame(mut s)}
+ let m=s.sa.ram
+ assert !s.sub && m[0x10]==0xf1 && m[0x11]==0xff && m[0x12]==5 && m[0x14]==0x7c && m[0x15]==0xfc && m[0x16]==0xff
+ assert m[0x18]==0xc0 && m[0x30]==9 && s.save[1]&0xf0==0x90 && m[0x100]==0x55 && m[0x101]==0x33
+ for i in 0..8 {assert m[0x20+i].to_u64()==i+1 && s.save[0x200+i]==rom[0x2000+i]}
+ assert (m[0x41]==2 || m[0x41]==3) && s.ram[0x50]==0x56 && (snRead(mut s,0x2300)&15)==5
+ // Both see the same memory, the console through a window.
+ snWrite(mut s,0x6004,0x66)
+ snWrite(mut s,0x3300,0x44)
+ assert s.save[0x4]==0x66 && snRead(mut s,0x400004)==0x66 && s.sa.ram[0x300]==0x44
+ // Another megabyte in a window, and an interrupt of the console led away.
+ snWrite(mut s,0x2221,0x80)
+ assert snPeek(s,0x20a000)==rom[0x2000].to_u64() && snPeek(s,0xffee)==0 && snPeek(s,0xffef)==0x93
+ // A snapshot puts the windows back.
+ let point=snPoint(mut s)
+ assert validSnes(s,point)
+ snWrite(mut s,0x2221,0)
+ assert snPeek(s,0x20a000)==0
+ installSnes(mut s,move point)
+ assert snPeek(s,0x20a000)==rom[0x2000].to_u64() && s.keeps && s.sa.on
+ // A plain picture becomes tiles while it is copied: 16 dots wide, 4 bits.
+ for y in 0..8 {for x in 0..8 {s.save[y*8+x]=(((x*2+y)&15)|(((x*2+1+y)&15)<<4)).to_u8()}}
+ s.sa.regs[0x31]=5
+ for i in 0..3 {s.sa.regs[0x32+i]=0}
+ s.sa.tiles=true
+ for k in 0..64 {
+  let t=k/32
+  let y=(k&15)>>1
+  let p=((k&31)>>4)*2+(k&1)
+  let want:u64=0
+  for x in 0..8 {want|=(((t*8+x+y)>>p)&1)<<(7-x)}
+  assert snRead(mut s,0x400000+k)==want
+ }
+}
+test "the drawing chip of a cartridge runs its program and stops" {
+ let rom=superImage(0x100000,0x7fc0,0x20,0x15)
+ // Colour 5 at 3,9 and 4,9, a sum in a loop, a word stored and read back.
+ let main:[u8]=[0xf1,3,0,0xa2,9,0xa0,5,0x4e,0x4c,0x4c,0xa1,4,0x15,0x3d,0x4c, 0xa3,0, 0xac,4, 0xfd,0x18,0x90, 0x23,0x3e,0x53,0x3c,1, 0xa6,0x40,0x23,0x36, 0x17,0x46, 0xa0,0x7f,0x18,0x3f,0x60, 0,1]
+ // The loop starts at the addition: with r3, add 3.
+ for i in 0..main.len() {rom[0x1000+i]=main[i]}
+ rom[0x1014]=0x16
+ let s=Snes{}
+ assert loadSnes(mut s,rom) && snBoardName(rom)=="LoROM with Super FX" && s.save.len()==32768 && s.keeps
+ s.cpu.p&=251
+ for i in 0..s.save.len() {s.save[i]=0}
+ for (r,v) in [(0x37u64,0u64),(0x38,1),(0x39,1),(0x3a,0x19),(0x34,0),(0x1e,0),(0x1f,0x90)] {snWrite(mut s,0x3000+r,v)}
+ assert s.gsu.go && (snRead(mut s,0x3030)&32)!=0 && snRead(mut s,0xffee)==12
+ for _ in 0..500 {snIdle(mut s)}
+ assert !s.gsu.go && s.gsu.r[3]==12 && s.gsu.r[5]==5 && s.gsu.r[7]==12 && s.save[0x40]==12
+ // Row 9 is the second line of tile 1. Four bits are 32 bytes to a tile.
+ assert s.save[1024+32+2]==0x18 && s.save[1024+32+3]==0 && s.save[1024+32+18]==0x18
+ assert s.cpu.irq && (snRead(mut s,0x3031)&128)!=0 && !s.cpu.irq && snRead(mut s,0x700040)==12
 }

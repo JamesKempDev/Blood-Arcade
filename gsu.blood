@@ -1,0 +1,400 @@
+namespace orbit
+
+// Super FX: a second processor on the cartridge that draws. It has sixteen
+// registers, shares the cartridge with the console, keeps short programs in a
+// small memory of its own and stores single dots into the console's tiles.
+// Time is counted in the console's ticks.
+@derive(std.Json)
+pub struct Gsu {
+ there:bool=false, go:bool=false, irq:bool=false, r:Vec<u64> = [], ticks:u64=0,
+ // Flags of sums, then the prefixes: two switches, and where to take and put.
+ zero:bool=false, carry:bool=false, sign:bool=false, over:bool=false, alt1:bool=false, alt2:bool=false, pair:bool=false, from:u64=0, to:u64=0,
+ // The next byte of the program waits here. moved means that r15 was set.
+ pipe:u64=1, moved:bool=false,
+ bank:u64=0, romBank:u64=0, ramBank:u64=0, config:u64=0, base:u64=0, fast:bool=false, screen:u64=0,
+ color:u64=0, plot:u64=0, held:u64=0, near:u64=0, cacheAt:u64=0, cache:Vec<u8> = [], full:Vec<bool> = [],
+ romByte:u64=0, romReady:u64=0, ramReady:u64=0
+}
+pub fn freshGsu()->Gsu {Gsu{there:true,r:Vec.filled<u64>(16,0),cache:Vec.filled<u8>(512,0),full:Vec.filled<bool>(32,false)}}
+priv fn gsuRom(g:Gsu,rom:Vec<u8>,bank:u64,a:u64)->u64 {
+ let b=bank&0x7f
+ let at=if b<0x40 {(b<<15)|(a&0x7fff)} else {((b&0x1f)<<16)|a}
+ rom[at%rom.len()].to_u64()
+}
+priv fn slowBy(g:Gsu)->u64 {if g.fast {5} else {6}}
+priv fn dropCache(mut g:Gsu) {for i in 0..32 {g.full[i]=false}}
+// A byte of the program, from the small memory if it is there.
+priv fn gsuCode(mut g:Gsu,rom:Vec<u8>,ram:Vec<u8>,a:u64)->u64 {
+ let k=(a+0x10000-g.cacheAt)&0xffff
+ if k<512 {
+  let line=k>>4
+  if !g.full[line] {
+   for i in 0..16 {g.cache[line*16+i]=gsuFar(g,rom,ram,(g.cacheAt+line*16+i)&0xffff).to_u8()}
+   g.full[line]=true
+   g.ticks+=16*slowBy(g)
+  } else {g.ticks+=if g.fast {1} else {2}}
+  return g.cache[k].to_u64()
+ }
+ g.ticks+=slowBy(g)
+ gsuFar(g,rom,ram,a)
+}
+priv fn gsuFar(g:Gsu,rom:Vec<u8>,ram:Vec<u8>,a:u64)->u64 {
+ if (g.bank&0x7e)==0x70 {ram[(((g.bank&1)<<16)|a)%ram.len()].to_u64()} else {gsuRom(g,rom,g.bank,a)}
+}
+priv fn gsuNext(mut g:Gsu,rom:Vec<u8>,ram:Vec<u8>)->u64 {
+ let v=g.pipe
+ g.r[15]=(g.r[15]+1)&0xffff
+ let a=g.r[15]
+ g.pipe=gsuCode(mut g,rom,ram,a)
+ g.moved=false
+ v
+}
+priv fn gsuSet(mut g:Gsu,n:u64,v:u64,rom:Vec<u8>) {
+ g.r[n]=v&0xffff
+ if n==15 {g.moved=true} else if n==14 {pointRom(mut g,rom)}
+}
+// Register 14 points at the cartridge, and the byte there is fetched at once.
+priv fn pointRom(mut g:Gsu,rom:Vec<u8>) {
+ g.romByte=gsuRom(g,rom,g.romBank,g.r[14])
+ g.romReady=g.ticks+slowBy(g)
+}
+priv fn takeRom(mut g:Gsu)->u64 {if g.ticks<g.romReady {g.ticks=g.romReady};g.romByte}
+priv fn ramPlace(g:Gsu,ram:Vec<u8>,a:u64)->u64 {(((g.ramBank&1)<<16)|a)%ram.len()}
+priv fn gsuPut8(mut g:Gsu,mut ram:Vec<u8>,a:u64,v:u64) {
+ if g.ticks<g.ramReady {g.ticks=g.ramReady}
+ g.ramReady=g.ticks+slowBy(g)
+ let k=ramPlace(g,ram,a)
+ ram[k]=(v&255).to_u8()
+}
+priv fn gsuPut16(mut g:Gsu,mut ram:Vec<u8>,a:u64,v:u64) {gsuPut8(mut g,mut ram,a,v);gsuPut8(mut g,mut ram,a^1,v>>8)}
+priv fn gsuGet8(mut g:Gsu,ram:Vec<u8>,a:u64)->u64 {
+ if g.ticks<g.ramReady {g.ticks=g.ramReady}
+ g.ticks+=slowBy(g)
+ ram[ramPlace(g,ram,a)].to_u64()
+}
+priv fn gsuGet16(mut g:Gsu,ram:Vec<u8>,a:u64)->u64 {let lo=gsuGet8(mut g,ram,a);lo|(gsuGet8(mut g,ram,a^1)<<8)}
+priv fn plainGsu(mut g:Gsu) {g.pair=false;g.alt1=false;g.alt2=false;g.from=0;g.to=0}
+priv fn gsuDone(mut g:Gsu,v:u64,rom:Vec<u8>) {
+ let w=v&0xffff
+ g.sign=w>=0x8000
+ g.zero=w==0
+ gsuSet(mut g,g.to,w,rom)
+ plainGsu(mut g)
+}
+priv fn newColor(mut g:Gsu,v:u64) {
+ g.color=if (g.plot&4)!=0 {(g.color&0xf0)|(v>>4)} else if (g.plot&8)!=0 {(g.color&0xf0)|(v&15)} else {v}
+}
+// Where the byte with a dot's first bit is, in the shape of the picture.
+priv fn gsuDotAt(g:Gsu,x:u64,y:u64)->u64 {
+ let shape=((g.screen>>2)&1)|((g.screen>>4)&2)
+ let cx=x>>3
+ let cy=y>>3
+ let tile=if shape==3 || (g.plot&16)!=0 {((y&0x80)<<2)+((x&0x80)<<1)+((y&0x78)<<1)+((x&0x78)>>3)} else if shape==0 {cx*16+cy} else if shape==1 {cx*20+cy} else {cx*24+cy}
+ (g.base<<10)+tile*dotDepth(g)*8+(y&7)*2
+}
+priv fn dotDepth(g:Gsu)->u64 {let m=g.screen&3;if m==0 {2} else if m==3 {8} else {4}}
+priv fn plotDot(mut g:Gsu,mut ram:Vec<u8>) {
+ let x=g.r[1]&255
+ let y=g.r[2]&255
+ let deep=dotDepth(g)
+ let c=g.color
+ if (g.plot&1)==0 {
+  let seen=if deep==8 && (g.plot&8)==0 {c} else {c&15}
+  if seen==0 {return}
+ }
+ if (g.plot&2)!=0 && deep!=8 {if ((x^y)&1)!=0 {c>>=4};c&=15}
+ let at=gsuDotAt(g,x,y)
+ let bit:u8=128>>(x&7).to_u8()
+ for p in 0..deep {
+  let k=(at+(p>>1)*16+(p&1))%ram.len()
+  ram[k]=if ((c>>p)&1)!=0 {ram[k]|bit} else {ram[k]&(255^bit)}
+ }
+ // Eight dots of a row go to memory together.
+ g.ticks+=if (x&7)==7 {deep*slowBy(g)/2+1} else {1}
+}
+priv fn readDot(mut g:Gsu,ram:Vec<u8>)->u64 {
+ let x=g.r[1]&255
+ let at=gsuDotAt(g,x,g.r[2]&255)
+ let v:u64=0
+ let deep=dotDepth(g)
+ for p in 0..deep {v|=((ram[(at+(p>>1)*16+(p&1))%ram.len()].to_u64()>>(7-(x&7)))&1)<<p}
+ g.ticks+=deep*slowBy(g)
+ v
+}
+// Runs until the time given or the end of the program.
+pub fn runGsu(mut g:Gsu,until:u64,rom:Vec<u8>,mut ram:Vec<u8>) {
+ if !g.go {g.ticks=until;return}
+ while g.go && g.ticks<until {
+  // The console can hold the cartridge or its memory for itself.
+  if (g.screen&24)!=24 && gsuHeld(g) {g.ticks=until;break}
+  stepGsu(mut g,rom,mut ram)
+ }
+ if !g.go && g.ticks<until {g.ticks=until}
+}
+priv fn gsuHeld(g:Gsu)->bool {
+ let k=(g.r[15]+0x10000-g.cacheAt)&0xffff
+ let far=k>511 || !g.full[k>>4]
+ let own=(g.bank&0x7e)==0x70
+ if (g.screen&16)==0 && ((far && !own) || g.pipe==0xef || (g.pipe==0xdf && !g.alt2)) {return true}
+ if (g.screen&8)!=0 {return false}
+ let n=g.pipe&15
+ let h=g.pipe>>4
+ (far && own) || ((h==3 || h==4) && n<12) || g.pipe==0x4c || g.pipe==0x90 || (h==15 && (g.alt1 || g.alt2)) || (h==10 && (g.alt1 || g.alt2))
+}
+priv fn stepGsu(mut g:Gsu,rom:Vec<u8>,mut ram:Vec<u8>) {
+ let op=g.pipe
+ let pc=g.r[15]
+ g.pipe=gsuCode(mut g,rom,ram,pc)
+ g.moved=false
+ let n=op&15
+ let v=g.r[g.from]
+ match op>>4 {
+  0 => gsuLow(mut g,n,v,rom,ram),
+  1 => {if g.pair {gsuSet(mut g,n,v,rom);plainGsu(mut g)} else {g.to=n}},
+  2 => {g.from=n;g.to=n;g.pair=true},
+  3 => {
+   if n<12 {
+    g.near=g.r[n]
+    if g.alt1 {gsuPut8(mut g,mut ram,g.near,v)} else {gsuPut16(mut g,mut ram,g.near,v)}
+    plainGsu(mut g)
+   } else if n==12 {
+    let c=(g.r[12]+0xffff)&0xffff
+    g.r[12]=c
+    g.sign=c>=0x8000
+    g.zero=c==0
+    if c!=0 {gsuSet(mut g,15,g.r[13],rom)}
+    plainGsu(mut g)
+   } else {
+    g.pair=false
+    if n!=14 {g.alt1=true}
+    if n!=13 {g.alt2=true}
+   }
+  },
+  4 => {
+   if n<12 {
+    g.near=g.r[n]
+    let w=if g.alt1 {gsuGet8(mut g,ram,g.near)} else {gsuGet16(mut g,ram,g.near)}
+    gsuSet(mut g,g.to,w,rom)
+    plainGsu(mut g)
+   } else if n==12 {
+    if g.alt1 {let c=readDot(mut g,ram);gsuDone(mut g,c,rom)} else {
+     plotDot(mut g,mut ram)
+     g.r[1]=(g.r[1]+1)&0xffff
+     plainGsu(mut g)
+    }
+   } else if n==13 {gsuDone(mut g,(v>>8)|(v<<8),rom)}
+   else if n==14 {
+    if g.alt1 {g.plot=v&31} else {newColor(mut g,v&255)}
+    plainGsu(mut g)
+   } else {gsuDone(mut g,v^0xffff,rom)}
+  },
+  5 => {
+   let o=if g.alt2 {n} else {g.r[n]}
+   let sum=v+o+flag(g.alt1 && g.carry,1)
+   g.over=((v^o)&0x8000)==0 && ((o^sum)&0x8000)!=0
+   g.carry=sum>0xffff
+   gsuDone(mut g,sum,rom)
+  },
+  6 => {
+   let o=if g.alt2 && !g.alt1 {n} else {g.r[n]}
+   let less=o+flag(g.alt1 && !g.alt2 && !g.carry,1)
+   let left=v+0x20000-less
+   g.over=((v^o)&0x8000)!=0 && ((v^left)&0x8000)!=0
+   g.carry=v>=less
+   if g.alt1 && g.alt2 {
+    g.sign=(left&0x8000)!=0
+    g.zero=(left&0xffff)==0
+    plainGsu(mut g)
+   } else {gsuDone(mut g,left,rom)}
+  },
+  7 => {
+   if n==0 {
+    let w=(g.r[7]&0xff00)|(g.r[8]>>8)
+    gsuSet(mut g,g.to,w,rom)
+    g.over=(w&0xc0c0)!=0
+    g.sign=(w&0x8080)!=0
+    g.carry=(w&0xe0e0)!=0
+    g.zero=(w&0xf0f0)!=0
+    plainGsu(mut g)
+   } else {
+    let o=if g.alt2 {n} else {g.r[n]}
+    gsuDone(mut g,v&(if g.alt1 {o^0xffff} else {o}),rom)
+   }
+  },
+  8 => {
+   let o=if g.alt2 {n} else {g.r[n]}
+   let w=if g.alt1 {(v&255)*(o&255)} else {low32(byteOf(v)*byteOf(o))&0xffff}
+   if (g.config&32)==0 {g.ticks+=if g.fast {1} else {2}}
+   gsuDone(mut g,w,rom)
+  },
+  9 => gsuNine(mut g,n,v,rom,mut ram),
+  10 => {
+   if g.alt1 || g.alt2 {
+    let store=g.alt2 && !g.alt1
+    let a=gsuNext(mut g,rom,ram)<<1
+    g.near=a
+    if store {gsuPut16(mut g,mut ram,a,g.r[n])} else {let w=gsuGet16(mut g,ram,a);gsuSet(mut g,n,w,rom)}
+   } else {
+    let b=gsuNext(mut g,rom,ram)
+    gsuSet(mut g,n,if b>127 {b|0xff00} else {b},rom)
+   }
+   plainGsu(mut g)
+  },
+  11 => {
+   if g.pair {
+    let w=g.r[n]
+    g.over=(w&128)!=0
+    gsuDone(mut g,w,rom)
+   } else {g.from=n}
+  },
+  12 => {
+   if n==0 {
+    gsuDone(mut g,v>>8,rom)
+    g.sign=(v&0x8000)!=0
+   } else {
+    let o=if g.alt2 {n} else {g.r[n]}
+    gsuDone(mut g,if g.alt1 {v^o} else {v|o},rom)
+   }
+  },
+  13 => {
+   if n<15 {oneMore(mut g,n,1,rom)}
+   else if g.alt2 {
+    if g.alt1 {g.romBank=v&0x7f} else {g.ramBank=v&1}
+    plainGsu(mut g)
+   } else {
+    let c=takeRom(mut g)
+    newColor(mut g,c)
+    plainGsu(mut g)
+   }
+  },
+  14 => {
+   if n<15 {oneMore(mut g,n,0xffff,rom)} else {
+    let b=takeRom(mut g)
+    let w=if g.alt1 {if g.alt2 {if b>127 {b|0xff00} else {b}} else {(b<<8)|(v&255)}} else if g.alt2 {(v&0xff00)|b} else {b}
+    gsuSet(mut g,g.to,w,rom)
+    plainGsu(mut g)
+   }
+  },
+  _ => {
+   let store=g.alt2 && !g.alt1
+   let load=g.alt1
+   let lo=gsuNext(mut g,rom,ram)
+   let a=lo|(gsuNext(mut g,rom,ram)<<8)
+   if store {g.near=a;gsuPut16(mut g,mut ram,a,g.r[n])}
+   else if load {g.near=a;let w=gsuGet16(mut g,ram,a);gsuSet(mut g,n,w,rom)}
+   else {gsuSet(mut g,n,a,rom)}
+   plainGsu(mut g)
+  }
+ }
+ if !g.moved {g.r[15]=(g.r[15]+1)&0xffff}
+}
+priv fn byteOf(v:u64)->i64 {let b=(v&255).to_i64();if b>127 {b-256} else {b}}
+priv fn oneMore(mut g:Gsu,n:u64,by:u64,rom:Vec<u8>) {
+ let w=(g.r[n]+by)&0xffff
+ g.sign=w>=0x8000
+ g.zero=w==0
+ gsuSet(mut g,n,w,rom)
+ plainGsu(mut g)
+}
+priv fn gsuLow(mut g:Gsu,n:u64,v:u64,rom:Vec<u8>,ram:Vec<u8>) {
+ if n>4 {
+  let bent=g.sign!=g.over
+  let yes=match n {5 => true, 6 => !bent, 7 => bent, 8 => !g.zero, 9 => g.zero, 10 => !g.sign, 11 => g.sign, 12 => !g.carry, 13 => g.carry, 14 => !g.over, _ => g.over}
+  let by=gsuNext(mut g,rom,ram)
+  if yes {gsuSet(mut g,15,g.r[15]+(if by>127 {by+0xff00} else {by}),rom)}
+  return
+ }
+ if n==0 {
+  if (g.config&128)==0 {g.irq=true}
+  g.go=false
+  g.pipe=1
+  plainGsu(mut g)
+ } else if n==1 {plainGsu(mut g)}
+ else if n==2 {
+  let at=g.r[15]&0xfff0
+  if at!=g.cacheAt {g.cacheAt=at;dropCache(mut g)}
+  plainGsu(mut g)
+ } else if n==3 {g.carry=(v&1)!=0;gsuDone(mut g,v>>1,rom)}
+ else {
+  let w=(v<<1)|flag(g.carry,1)
+  g.carry=(v&0x8000)!=0
+  gsuDone(mut g,w,rom)
+ }
+}
+priv fn gsuNine(mut g:Gsu,n:u64,v:u64,rom:Vec<u8>,mut ram:Vec<u8>) {
+ if n==0 {gsuPut16(mut g,mut ram,g.near,v);plainGsu(mut g)}
+ else if n<5 {g.r[11]=(g.r[15]+n)&0xffff;plainGsu(mut g)}
+ else if n==5 {let b=v&255;gsuDone(mut g,if b>127 {b|0xff00} else {b},rom)}
+ else if n==6 {
+  g.carry=(v&1)!=0
+  gsuDone(mut g,if g.alt1 && v==0xffff {0} else {(v>>1)|(v&0x8000)},rom)
+ } else if n==7 {
+  let w=(v>>1)|flag(g.carry,0x8000)
+  g.carry=(v&1)!=0
+  gsuDone(mut g,w,rom)
+ } else if n<14 {
+  if g.alt1 {
+   g.bank=g.r[n]&0x7f
+   gsuSet(mut g,15,v,rom)
+   g.cacheAt=v&0xfff0
+   dropCache(mut g)
+  } else {gsuSet(mut g,15,g.r[n],rom)}
+  plainGsu(mut g)
+ } else if n==14 {
+  gsuDone(mut g,v&255,rom)
+  g.sign=(v&128)!=0
+ } else {
+  let w=low32(wide16(v)*wide16(g.r[6]))
+  g.ticks+=(if (g.config&32)!=0 {3u64} else {7})*(if g.fast {1u64} else {2})
+  if g.alt1 {g.r[4]=w&0xffff}
+  g.carry=(w&0x8000)!=0
+  let c=g.carry
+  gsuDone(mut g,w>>16,rom)
+  g.carry=c
+ }
+}
+// The console's side. a is the address within its bank.
+pub fn gsuRead(mut g:Gsu,a:u64)->u64 {
+ let r=a&0x3ff
+ if r>=0x100 && r<0x300 {return g.cache[(r-0x100+g.cacheAt)&511].to_u64()}
+ if r<0x20 {return if (r&1)==0 {g.r[r>>1]&255} else {g.r[r>>1]>>8}}
+ match r {
+  0x30 => flag(g.zero,2)|flag(g.carry,4)|flag(g.sign,8)|flag(g.over,16)|flag(g.go,32)|flag(g.ticks<g.romReady,64),
+  0x31 => {let v=flag(g.alt1,1)|flag(g.alt2,2)|flag(g.pair,16)|flag(g.irq,128);g.irq=false;v},
+  0x34 => g.bank, 0x36 => g.romBank, 0x3b => 4, 0x3c => g.ramBank, 0x3e => g.cacheAt&255, 0x3f => g.cacheAt>>8,
+  _ => 0
+ }
+}
+pub fn gsuWrite(mut g:Gsu,a:u64,v:u64,rom:Vec<u8>) {
+ let r=a&0x3ff
+ if r>=0x100 && r<0x300 {
+  let k=(r-0x100+g.cacheAt)&511
+  g.cache[k]=v.to_u8()
+  if (k&15)==15 {g.full[k>>4]=true}
+  return
+ }
+ if r<0x20 {
+  if (r&1)==0 {g.held=v;return}
+  g.r[r>>1]=g.held|(v<<8)
+  if r==0x1d {pointRom(mut g,rom)}
+  if r==0x1f {g.go=true}
+  return
+ }
+ match r {
+  0x30 => {
+   let was=g.go
+   g.zero=(v&2)!=0
+   g.carry=(v&4)!=0
+   g.sign=(v&8)!=0
+   g.over=(v&16)!=0
+   g.go=(v&32)!=0
+   if was && !g.go {g.cacheAt=0;dropCache(mut g)}
+  },
+  0x34 => {g.bank=v&0x7f;dropCache(mut g)},
+  0x37 => {g.config=v},
+  0x38 => {g.base=v},
+  0x39 => {g.fast=(v&1)!=0},
+  0x3a => {g.screen=v},
+  _ => {}
+ }
+}

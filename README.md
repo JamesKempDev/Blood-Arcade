@@ -1,4 +1,4 @@
-# Blood Arcade 0.15.0 for Windows x64
+# Blood Arcade 0.15.1 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -227,7 +227,9 @@ Reads .sfc and .smc files up to 8 MB, with or without a 512-byte copier header, 
 
 The main and sound processors matched public test vectors for nearly 230,000 cases. Of 83 public test pictures, all those that stand still match apart from single edge columns, small rounding differences and one that sits a few lines higher. No commercial game has been tried yet. Timing inside a line is approximate: a line is drawn at once, so a game that changes settings in the middle of one will look different.
 
-Not supported yet: cartridges with an extra chip (DSP, Super FX, SA-1, S-DD1, SPC7110, CX4 and others). The library names the chip, and such a game does not start. The mouse, light gun and adapters for more players are not supported either.
+Cartridges with a DSP (Super Mario Kart, Pilotwings), Super FX (Star Fox, Yoshi's Island) or SA-1 (Super Mario RPG, Kirby Super Star) chip run too. The chips are written from scratch and need no extra files. The DSP follows the plain formulas, so its last digit can differ from the original.
+
+Not supported yet: the rarer chips (DSP-2 to DSP-4, S-DD1, SPC7110, CX4, OBC1 and S-RTC). The library names the chip, and such a game does not start. The mouse, light gun and adapters for more players are not supported either.
 
 ### Game Boy and Game Boy Color
 
@@ -255,7 +257,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - serial.blood is the save memory chip of some Mega Drive games. opll.blood is the small FM chip of the Master System sound unit and the VRC7 board. guns.blood holds the Sega light guns.
 - pce.blood holds the PC Engine memory, ports, cartridge boards and controllers. huc.blood, vdc.blood and wsg.blood hold its processor, picture and sound. pcestate.blood handles snapshots and save files. pcedemo.blood is the Neon Orchard cartridge, and pcetest.blood holds tests.
 - psx.blood holds the PlayStation memory, interrupts, timers, transfers and frame loop. mips.blood is its processor, gte.blood the 3D maths, psgpu.blood the graphics, psspu.blood the sound, psmdec.blood the films, pscd.blood the disc drive and psport.blood the controllers and memory cards. kernel.blood and kernfile.blood are the built-in start-up program, and psshow.blood its opening show. psstate.blood handles snapshots, memory card files and starting discs. psdemo.blood is Crystal Run, and psxtest.blood holds tests.
-- snes.blood holds the Super Nintendo memory, ports, transfers, cartridge layouts and frame loop. w65.blood is its processor, sppu.blood its picture, spc.blood its sound processor and sdsp.blood its sound chip. snestate.blood handles snapshots and battery files. floor.blood notes turned floors for the graphics card and tilt.blood draws them there. snesdemo.blood is the Lantern Run cartridge, and snestest.blood holds tests.
+- snes.blood holds the Super Nintendo memory, ports, transfers, cartridge layouts and frame loop. w65.blood is its processor, sppu.blood its picture, spc.blood its sound processor and sdsp.blood its sound chip. snestate.blood handles snapshots and battery files. dsp.blood, gsu.blood and sa.blood are the DSP, Super FX and SA-1 chips of cartridges. floor.blood notes turned floors for the graphics card and tilt.blood draws them there. snesdemo.blood is the Lantern Run cartridge, and snestest.blood holds tests.
 - seven.blood unpacks 7z archives. sevens.blood lists the games in them and looks after the unpacked copies of discs. seventest.blood holds tests.
 - vault.blood plays discs from inside ZIP archives. chd.blood reads CHD images with lzma.blood, flac.blood and zstd.blood. intake.blood holds the file picker and copies new games in. fetch.blood downloads discs from Google Drive.
 - cd.blood holds the Mega-CD memory, drive and interrupts, stamp.blood its scaling unit and wave.blood its sample chip. bios.blood and routine.blood are the built-in start-up program and its library, and show.blood the opening show and CD player. disc.blood understands disc images, bay.blood reads them from Windows and discmenu.blood holds the Mega-CD choices. cdtest.blood holds tests for both add-ons.

@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and Super Nintendo. The current release is **0.15.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and Super Nintendo. The current release is **0.15.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times and 0.15.0 Super Nintendo. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo and 0.15.1 its cartridge chips. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161, 0.14.1 162 and 0.15.0 170, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161, 0.14.1 162, 0.15.0 170 and 0.15.1 174, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -81,6 +81,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | psstate.blood, psdemo.blood, psxtest.blood | PlayStation snapshots, card files and start, the Crystal Run demo, tests |
 | snes.blood, w65.blood | Super Nintendo memory, ports, transfers, cartridge layouts and frame loop, and its processor |
 | sppu.blood, spc.blood, sdsp.blood | Super Nintendo picture, sound processor and sound chip |
+| dsp.blood, gsu.blood, sa.blood | Chips on Super Nintendo cartridges: DSP, Super FX and SA-1 |
 | floor.blood, tilt.blood | Notes of turned floors, drawing them finer on the graphics card |
 | snestate.blood, snesdemo.blood, snestest.blood | Super Nintendo snapshots and battery files, the Lantern Run demo, tests |
 | state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
@@ -318,7 +319,7 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce, a Psx and a Snes
 - Time is counted in ticks of 21.48 MHz, 1364 to a line. Every access of w65.blood goes through snRead, snWrite or snIdle, which add 6, 8 or 12 ticks and call snCatch when s.due is reached. b and k hold the banks already shifted to bits 16 to 23.
 - s.fixed.map leads each page of 8 KB to the cartridge (below SN_RAM) or to memory, saves or ports. s.fixed.pace holds the speed of each page. Both are made on loading, so snapshots leave them out.
 - A line is drawn at once at tick 560 and the line transfers follow at 1104. A frame ends as the last visible line does, so input is fresh for the frame interrupt. A long transfer can cross the end of a picture inside one instruction.
-- snChip names the extra chip of a cartridge, and loadSnes refuses those. This is the place to add the DSP, Super FX and SA-1.
+- snChip names an extra chip that is missing here, and loadSnes refuses those cartridges.
 - The console's loader for the sound processor is imitated in bootSpc. It contains none of the original's code. Sound is 32 kHz.
 - In the fine modes the dot of the back screen comes first and is mixed with the front dot before it (mixLine).
 - busyPad in controls.blood lists systems whose games use every controller button. Their shortcuts need Back.
@@ -328,6 +329,15 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce, a Psx and a Snes
 - Checked on Linux: SingleStepTests vectors for both processors (block moves, waiting and stopping skipped, and in the old mode the stack page was corrected first), and 98 programs of PeterLemon's collection, 83 of them against its pictures. None are bundled. One picture (InterlaceFont) sits about three lines higher than its reference. The sound was only checked for pitch and level.
 - snesdemo.blood stores one assembled program. Everything else in it is calculated when the cartridge is built.
 - A picture takes 1 to 2.5 ms on the build machine. No commercial game was tested.
+
+### 0.15.1 chips on Super Nintendo cartridges
+
+- snMap calls mapMaths, mapDraws or mapTwin, which give a chip its pages. SN_DSP and SN_CALLS are page kinds of their own. snRing decides whether anything interrupts the console, so change cpu.irq through it.
+- dsp.blood is our own maths from the published descriptions, in plain f64. It contains nothing of the original's program, so last digits can differ, and near the horizon the limit of the look (most in lookAt) is an estimate. DSP-2, 3 and 4 are told apart by title and refused.
+- gsu.blood runs up to the console's time in catchDraws, which every access to shared memory calls. While it owns the cartridge the console reads heldRom, whose bytes lead interrupts into its own memory.
+- sa.blood runs its processor through w65.blood: tradeCpu swaps cpu and ticks and sets s.sub, and snRead, snWrite, snIdle and snSleep then go to the chip. runSa always swaps back before returning. Transfers finish at once and are charged for. The write protection of the large memory is not followed.
+- installSnes runs snMap again, because the windows of an SA-1 are part of a snapshot.
+- Checked on Linux: 55 of the 58 Super FX programs in PeterLemon's collection match their pictures exactly. The other three (PlotPixel at 256x192) show two rows fewer at the top. Their program asks for 19 dark lines, which is what we show and what its six sibling programs match, so the reference pictures seem to come from another version. The DSP and SA-1 have only our own tests, as no public programs for them were at hand. No commercial game was tested. A chip adds about 1 ms a picture.
 
 ## Local data and releases
 
@@ -339,6 +349,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and above all Super Nintendo games on the user's PC and fix what turns up. Then the extra chips of Super Nintendo cartridges: DSP first, then Super FX and SA-1.
+Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and above all Super Nintendo games on the user's PC and fix what turns up. Then the rarer Super Nintendo chips (CX4, S-DD1, SPC7110, DSP-2 to DSP-4), if the user has such games.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.
