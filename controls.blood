@@ -31,7 +31,7 @@ pub fn reservedKey(k:i32)->str {
 // A PlayStation needs every button, so there the shortcuts wait for Back to be
 // held. The second controller has no shortcuts at all.
 // Games of these systems use every button of a controller, so the shortcuts need Back.
-pub fn busyPad(system:str)->bool {system=="PlayStation" || system=="Super Nintendo" || system=="Game Boy Advance" || system=="Neo Geo"}
+pub fn busyPad(system:str)->bool {system=="PlayStation" || system=="Saturn" || system=="Super Nintendo" || system=="Game Boy Advance" || system=="Neo Geo"}
 pub fn reservedPad(b:u32,system:str)->str {
  if busyPad(system) || system==secondPlayer() {""} else if b==PAD_LB {"Rewind"} else if b==PAD_RB {"Fast-forward"} else if b==PAD_Y {"Save slots"} else if b==PAD_R3 {"Pause"} else {""}
 }

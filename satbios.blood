@@ -1,0 +1,274 @@
+namespace orbit
+
+// Our own start-up program for the Saturn, with nothing of the original in it.
+// It is a small image of stubs. Each stub holds an instruction the processor
+// does not have, and satCall answers it here.
+@derive(std.Json)
+pub struct SatBios {
+ // 1 first sectors, 2 folder, 3 first program, 4 ready, 0 the game runs.
+ phase:u64=0, count:u64=0, to:u64=0, size:u64=0, fad:u64=0, show:u64=0, brief:bool=false, trouble:str="", unknown:u64=0, wild:u64=0
+}
+const STUB:u64=0x1000
+const STUB_INT:u64=0x2000
+const STUB_TRAP:u64=0x3000
+const STUB_REST:u64=0x3ff0
+const STUB_BACK:u64=0x3fe0
+const WORK:u64=0x6000000
+priv fn stubWords(mut m:Vec<u8>,at:u64,list:Vec<u64>) {for i in 0..list.len() {m[at+i*2]=(list[i]>>8).to_u8();m[at+i*2+1]=(list[i]&255).to_u8()}}
+pub fn ownSat()->Vec<u8> {
+ let m=Vec.filled<u8>(65536,0)
+ for i in 0..64 {stubWords(mut m,STUB+i*16,[0xf000|i,0x000b,0x0009])}
+ for i in 0..64 {stubWords(mut m,STUB_INT+i*16,[0xf800|(0x40+i),0x400b,0x0009,0xf900,0x002b,0x0009])}
+ for i in 0..128 {stubWords(mut m,STUB_TRAP+i*8,[0xfa00|i,0x002b,0x0009])}
+ stubWords(mut m,STUB_REST,[0xaffe,0x0009])
+ stubWords(mut m,STUB_BACK,[0x000b,0x0009])
+ m
+}
+priv fn setLong(mut b:Board,a:u64,v:u64) {satWrite(mut b,a&0x7ffffff,2,v)}
+priv fn getLong(mut b:Board,a:u64)->u64 {satRead(mut b,a&0x7ffffff,2)}
+// The table of calls and vectors at the start of the large work memory.
+priv fn workTable(mut b:Board) {
+ for i in 0..256 {
+  let v=i&127
+  setLong(mut b,WORK+v*4+if i>=128 {0x400} else {0},if i>=0x40 && i<0x60 {STUB_INT+(i-0x40)*16} else {STUB_TRAP+v*8})
+ }
+ for i in 0..128 {setLong(mut b,WORK+0x900+i*4,STUB_BACK)}
+ let calls:Vec<u64> = [0x300,1,0x304,2,0x310,3,0x314,4,0x320,5,0x330,6,0x334,7,0x340,8,0x344,9,0x358,10,0x280,11,0x26c,12,0x270,13,0x274,14,0x298,14,0x29c,13,0x288,15]
+ for i in 0..calls.len()/2 {setLong(mut b,WORK+calls[i*2],STUB+calls[i*2+1]*16)}
+ setLong(mut b,WORK+0x324,if b.wide {1} else {0})
+ setLong(mut b,WORK+0x348,0xbfff)
+ setLong(mut b,WORK+0x250,STUB_REST)
+ // Some start-up code on discs copies a routine to the free place named at 260 and hooks it in at 2dc.
+ setLong(mut b,WORK+0x260,WORK+0xc00)
+ setLong(mut b,WORK+0x284,STUB_BACK)
+ setLong(mut b,WORK+0x2dc,STUB_BACK)
+ for i in 0..32 {
+  let level=ASK_LEVEL[i].to_u64()
+  let mask:u64=0
+  for k in 0..16 {
+   let other=if k<14 {ASK_LEVEL[k].to_u64()} else if k==15 {7u64} else {99}
+   if other<=level {mask|=1<<k}
+  }
+  setLong(mut b,WORK+0xa80+i*4,(level<<20)|mask)
+ }
+}
+priv fn slaveStart(mut b:Board,mut c:Sh2) {
+ c.vbr=WORK+0x400
+ c.pc=getLong(mut b,WORK+0x250)
+ let sp=getLong(mut b,WORK+0x2ac)
+ c.r[15]=if sp==0 {WORK+0x1000} else {sp}
+ c.sr=0
+ if c.pc==0 {c.pc=STUB_REST}
+}
+priv fn setMask(mut b:Board,mut c:Sh2,v:u64) {
+ setLong(mut b,WORK+0x348,v)
+ satWrite(mut b,0x5fe00a0,2,v&0xffff)
+ if !c.slave {satAsk(mut b,mut c)}
+}
+// Answers one instruction of a stub.
+priv fn satCall(mut b:Board,mut c:Sh2,rom:Vec<u8>,op:u64)->bool {
+ let n=op&255
+ let kind=op>>8
+ b.now=c.ticks
+ if kind==0xf8 {
+  // An interrupt for the game: keep everything, close the lesser ones, call.
+  for i in 0..8 {let v=c.r[i];shPush(mut c,mut b,rom,v)}
+  let pr=c.pr
+  let hi=c.high
+  let lo=c.low
+  shPush(mut c,mut b,rom,pr)
+  shPush(mut c,mut b,rom,hi)
+  shPush(mut c,mut b,rom,lo)
+  let way=getLong(mut b,WORK+0xa80+((n-0x40)&31)*4)
+  let mask=getLong(mut b,WORK+0x348)
+  let more=way&0xffff&(ALL^mask)
+  shPush(mut c,mut b,rom,more)
+  setMask(mut b,mut c,mask|more)
+  c.sr=(c.sr&0x30f)|((way>>16)&0xf0)
+  c.r[0]=getLong(mut b,WORK+0x900+n*4)
+  c.ticks+=20
+  return true
+ }
+ if kind==0xf9 {
+  c.sr|=0xf0
+  let more=shPop(mut c,mut b,rom)
+  c.low=shPop(mut c,mut b,rom)
+  c.high=shPop(mut c,mut b,rom)
+  c.pr=shPop(mut c,mut b,rom)
+  for i in 0..8 {c.r[7-i]=shPop(mut c,mut b,rom)}
+  let mask=getLong(mut b,WORK+0x348)
+  setMask(mut b,mut c,mask&(ALL^more))
+  c.ticks+=20
+  return true
+ }
+ if kind==0xfa {
+  // Nobody took this one. Faults of a program end up here as well.
+  if n<0x40 && n!=11 {b.bios.wild=n}
+  return true
+ }
+ if kind!=0xf0 {return false}
+ let a=c.r[4]
+ let d=c.r[5]
+ c.ticks+=30
+ if n==1 {setLong(mut b,WORK+0x900+(a&127)*4,if d==0 {STUB_BACK} else {d})}
+ else if n==2 {c.r[0]=getLong(mut b,WORK+0x900+(a&127)*4)}
+ else if n==3 {setLong(mut b,WORK+(a&511)*4,if d!=0 {d} else if a>=0x40 && a<0x60 {STUB_INT+(a-0x40)*16} else {STUB_TRAP+(a&127)*8})}
+ else if n==4 {c.r[0]=getLong(mut b,WORK+(a&511)*4)}
+ else if n==5 {
+  b.wide=(a&1)!=0
+  b.rest=true
+  setLong(mut b,WORK+0x324,a&1)
+  c.ticks+=20000
+ }
+ else if n==6 {
+  let at=0x6000b00+(a&255)
+  let v=satRead(mut b,at,0)
+  satWrite(mut b,at,0,v|128)
+  c.r[0]=if v==0 {1} else {0}
+ }
+ else if n==7 {satWrite(mut b,0x6000b00+(a&255),0,0)}
+ else if n==8 {setMask(mut b,mut c,a)}
+ else if n==9 {let v=getLong(mut b,WORK+0x348);setMask(mut b,mut c,(v&a)|d)}
+ else if n==11 {for i in 0..32 {let v=getLong(mut b,a+i*4);setLong(mut b,WORK+0xa80+i*4,v)}}
+ else if n==12 || n==15 {
+  // The game wants to leave for the start-up program, or starts its next disc: begin again.
+  b.bios.unknown=0x112
+  c.pc=STUB_REST
+  c.pr=STUB_REST
+  startLoad(mut b)
+ }
+ else if n==13 {c.r[0]=0}
+ // There is no card for films.
+ else if n==14 {c.r[0]=ALL}
+ else if n==10 || (n>=16 && n<32) {backupCall(mut b,mut c,n)}
+ else {b.bios.unknown=n;c.r[0]=0}
+ true
+}
+priv fn shPop<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>)->u64 {
+ let sp=c.r[15]
+ c.r[15]=sum32(sp,4)
+ shRead(mut c,mut m,rom,sp,2)
+}
+
+// Loading a disc. The machine waits while this runs, one step for a picture.
+priv fn startLoad(mut b:Board) {
+ let brief=b.bios.brief
+ b.bios=SatBios{phase:1,brief:brief}
+ b.cd.place=0
+}
+priv fn satSector(b:Board,lba:i64)->u64 {let at=b.disc.view(lba.to_u64());at+(if b.disc.near[at+15]==2 {24} else {16})}
+// The markets a disc names, as the console writes them.
+pub fn satArea(near:Vec<u8>)->u64 {
+ let best:u64=0
+ for i in 0..10 {
+  let c=near[16+0x40+i]
+  let v:u64=if c==85 {4} else if c==74 {1} else if c==69 {12} else if c==84 {2} else if c==66 {5} else if c==75 {6} else if c==65 {10} else if c==76 {13} else {0}
+  if v!=0 && (best==0 || v==4) {best=v}
+ }
+ if best==0 {4} else {best}
+}
+pub fn satEurope(near:Vec<u8>)->bool {near.len()>=2352 && satArea(near)>=10}
+priv fn loadStep(mut s:Saturn) {
+ let phase=s.b.bios.phase
+ if phase==1 {
+  while s.b.bios.count<16 {
+   let lba=s.b.bios.count.to_i64()
+   s.b.cd.place=lba
+   if !s.b.disc.ready(lba) || s.b.disc.last<20 {return}
+   if lba==0 && !satDisc(s.b.disc.near) {
+    s.b.bios.trouble="This is not a game disc for the Saturn"
+    s.b.bios.phase=9
+    return
+   }
+   let at=satSector(s.b,lba)
+   for i in 0..2048 {satWrite(mut s.b,0x6002000+s.b.bios.count*2048+i,0,s.b.disc.near[at+i].to_u64())}
+   s.b.bios.count+=1
+  }
+  openFolder(mut s.b,166,0)
+  s.b.bios.phase=2
+ } else if phase==2 {
+  if s.b.cd.step!=0 {let _=folderStep(mut s.b);return}
+  // The first file of the disc is the program, wherever it is in the list.
+  let best:u64=0
+  for i in 2..s.b.cd.files.len() {if (s.b.cd.files[i].attr&2)==0 {best=i;break}}
+  if best==0 {s.b.bios.trouble="No program was found on this disc";s.b.bios.phase=9;return}
+  s.b.bios.fad=s.b.cd.files[best].fad
+  let named=getLong(mut s.b,0x60020f4)
+  s.b.bios.size=s.b.cd.files[best].size
+  if named>0 && named<s.b.bios.size {s.b.bios.size=named}
+  s.b.bios.to=getLong(mut s.b,0x60020f0)&0x7ffffff
+  s.b.bios.count=0
+  s.b.bios.phase=3
+  s.b.cd.place=s.b.bios.fad.to_i64()-150
+ } else if phase==3 {
+  while s.b.bios.count<s.b.bios.size {
+   let lba=s.b.bios.fad.to_i64()-150+(s.b.bios.count/2048).to_i64()
+   s.b.cd.place=lba
+   if lba>=s.b.disc.last {break}
+   if !s.b.disc.ready(lba) {return}
+   let at=satSector(s.b,lba)
+   for i in 0..2048 {
+    if s.b.bios.count+i>=s.b.bios.size {break}
+    let a=s.b.bios.to+s.b.bios.count+i
+    if (a>=0x6000000 && a<0x6100000) || (a>=0x200000 && a<0x300000) {satWrite(mut s.b,a,0,s.b.disc.near[at+i].to_u64())}
+   }
+   s.b.bios.count+=2048
+  }
+  s.b.bios.phase=4
+ }
+}
+// Hands the machine over to the game.
+priv fn beginSat(mut s:Saturn) {
+ workTable(mut s.b)
+ s.master.ticks=s.now
+ startSh2(mut s.master,false)
+ s.master.held=false
+ s.master.vbr=WORK
+ let sp=getLong(mut s.b,0x60020e8)
+ s.master.r[15]=if sp<0x200000 {WORK+0x2000} else {sp}
+ let second=getLong(mut s.b,0x60020ec)
+ setLong(mut s.b,WORK+0x2ac,if second<0x200000 {WORK+0x1000} else {second})
+ s.master.pc=0x6002e00
+ // Everything outside is shut, so nothing disturbs the game before it asks.
+ s.master.sr=0
+ s.slave.held=true
+ s.slave.ticks=s.now
+ s.b.cd.status=1
+ s.b.cd.checked=true
+ s.b.cd.entry=255
+ s.b.cd.fad=150
+ // Without 0x20: that one says the lid was opened, and games leave at once when they see it.
+ s.b.cd.hirq=0xbc1
+ s.b.cd.at=s.now+400000
+ satDue(mut s.b,s.b.cd.at)
+ s.b.bios.phase=0
+}
+pub fn satStarting(s:Saturn)->bool {s.own && s.b.bios.phase>0}
+priv fn satBusy(mut s:Saturn)->bool {
+ if !satStarting(s) {return false}
+ loadStep(mut s)
+ drawSatShow(mut s)
+ let last:u64=if s.b.bios.brief {30} else {SAT_SHOW}
+ if s.b.bios.phase==4 && s.b.bios.show>=last {beginSat(mut s)}
+ true
+}
+// Turns on the console with a disc. bios is empty for our own program.
+pub fn bootSat(mut s:Saturn,bios:Vec<u8>,move disc:Disc)->bool {
+ if bios.len()!=0 && bios.len()!=524288 {return false}
+ let brief=s.b.bios.brief
+ s=Saturn{own:bios.len()==0}
+ s.b.disc=move disc
+ s.mark=s.b.disc.key.clone()
+ if s.b.disc.near.len()>=2352 {s.b.area=satArea(s.b.disc.near);s.b.european=s.b.area>=10}
+ startBoard(mut s.b)
+ s.b.bios.brief=brief
+ s.fixed.rom=if s.own {ownSat()} else {bios.clone()}
+ startSh2(mut s.master,false)
+ startSh2(mut s.slave,true)
+ if s.own {workTable(mut s.b);startLoad(mut s.b)} else {
+  s.master.held=false
+  s.master.pc=long(s.fixed.rom,0)
+  s.master.r[15]=long(s.fixed.rom,4)
+ }
+ true
+}

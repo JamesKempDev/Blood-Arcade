@@ -1,0 +1,97 @@
+namespace orbit
+
+// The opening show of our Saturn start-up program: the logo with a ring of
+// sparks around it, drawn straight into the picture while the disc is read.
+const SAT_SHOW:u64=170
+priv fn ringDot(mut m:Vec<u32>,x:f64,y:f64,ink:u32,by:u32) {
+ if x<0.0 || y<0.0 || x>=320.0 || y>=224.0 {return}
+ let at=y.to_u64()*320+x.to_u64()
+ m[at]=mixInk(m[at],ink,if by>256 {256} else {by})
+}
+priv fn drawSatShow(mut s:Saturn) {
+ if s.fixed.pixels.len()!=71680 {s.fixed.pixels=Vec.filled<u32>(71680,0xff000000)}
+ if s.fixed.art.len()!=65536 {s.fixed.art=logoArt()}
+ let f=s.b.bios.show
+ let t=f.to_f64()
+ // Deep blue at the top, a warm glow at the lower edge.
+ for y in 0..224 {
+  let k=y.to_u32()
+  let c:u32=0xff000000|((6+k*k/1500)<<16)|((6+k/20)<<8)|(22+k/7)
+  for x in 0..320 {s.fixed.pixels[y*320+x]=c}
+ }
+ for i in 0..120 {
+  let x=((i*197+f/3)%320).to_f64()
+  let y=((i*83)%224).to_f64()
+  ringDot(mut s.fixed.pixels,x,y,0xd8e0ff,(40+((i*31+f*3)%120)).to_u32())
+ }
+ let grow=if f<60 {std.f64.sin(t/60.0*1.5708)} else {1.0}
+ for half in 0..2 {
+  // The far half of the ring lies behind the logo and the near half before it.
+  for i in 0..2200 {
+   let a=i.to_f64()*0.0028560+t*0.012
+   let far=std.f64.sin(a)<0.0
+   if far!=(half==0) {continue}
+   let lane=(i*7%11).to_f64()
+   let r=(116.0+lane*3.6)*grow
+   let u=std.f64.cos(a)*r
+   let v=std.f64.sin(a)*r*0.26
+   let x=160.0+u*0.97+v*0.24
+   let y=104.0+v*0.97-u*0.24
+   let warm=(i*13%7).to_u32()
+   ringDot(mut s.fixed.pixels,x,y,if warm<3 {0xffd9a0} else if warm<5 {0xff9a78} else {0xb8a0ff},if far {90} else {200})
+  }
+  if half==1 {continue}
+  let size=0.55+0.33*grow
+  let shine=(f*5).to_i64()-420
+  for y in 0..224 {
+   let sy=(y.to_f64()-104.0)/size+112.0
+   if sy<40.0 || sy>=180.0 {continue}
+   for x in 0..320 {
+    let sx=(x.to_f64()-160.0)/size+128.0
+    if sx<0.0 || sx>=256.0 {continue}
+    let c=s.fixed.art[sy.to_u64()*256+sx.to_u64()].to_u64()
+    if c==0 || c>=LOGO_INK.len() {continue}
+    let ink=LOGO_INK[c]
+    let far=(x+y/2).to_i64()-shine
+    let near=if far<0 {0-far} else {far}
+    if near<14 {ink=mixInk(ink,0xffffff,((14-near)*14).to_u32())}
+    s.fixed.pixels[y*320+x]=0xff000000|ink
+   }
+  }
+ }
+ for i in 0..3 {
+  let on=s.b.bios.trouble.is_empty() && (f/12)%3==i
+  let tone:u32=if on {0xffb070} else {0x2a2c48}
+  for y in 0..5 {for x in 0..18 {s.fixed.pixels[(204+y)*320+130+i*22+x]=0xff000000|tone}}
+ }
+ let last:u64=if s.b.bios.brief {30} else {SAT_SHOW}
+ let dark:u32=if f<12 {(12-f).to_u32()*21} else if f+12>last && s.b.bios.phase==4 && f<last {(f+12-last).to_u32()*20} else {0}
+ if dark>0 {for i in 0..71680 {let v=s.fixed.pixels[i];s.fixed.pixels[i]=mixInk(v,0,dark)}}
+ satChime(mut s)
+ s.b.bios.show+=1
+}
+// A slow chord that opens like the ring, in our own notes.
+priv fn satChime(mut s:Saturn) {
+ let starts:Vec<f64> = [0.1,0.35,0.6,0.85,1.1,1.1]
+ let notes:Vec<f64> = [146.83,220.0,293.66,369.99,440.0,73.42]
+ let n:u64=if s.b.european {882} else {735}
+ let from=s.b.bios.show.to_f64()*n.to_f64()
+ for i in 0..n {
+  let t=(from+i.to_f64())/44100.0
+  let l=0.0
+  let r=0.0
+  if !s.b.bios.brief {
+   for k in 0..6 {
+    let u=t-starts[k]
+    if u<0.0 {continue}
+    let a=std.f64.exp(0.0-u*1.6)*(if u<0.03 {u/0.03} else {1.0})
+    let w=std.f64.sin(u*notes[k]*6.28318)+0.35*std.f64.sin(u*notes[k]*12.56637+std.f64.sin(u*5.0)*0.4)
+    let side=0.3+0.08*k.to_f64()
+    l+=w*a*(1.0-side)
+    r+=w*a*side
+   }
+  }
+  s.fixed.pcm.push((l*4200.0).to_i16())
+  s.fixed.pcm.push((r*4200.0).to_i16())
+ }
+}

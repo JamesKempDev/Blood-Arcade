@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo and PC Engine CD. The current version is **0.18.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD and Saturn. The current version is **0.19.5**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. The 0.16.0 GBA work and 0.16.1 keypad fix are on `feature/gba-0.16.0` based on 0.15.5. The 0.17.0 Neo Geo branch is `feature/neo-geo-0.17.0`, based on 0.16.1. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9. The 0.16.0 GBA work and 0.16.1 keypad fix are on `feature/gba-0.16.0` based on 0.15.5. The 0.17.0 Neo Geo branch is `feature/neo-geo-0.17.0`, based on 0.16.1. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 AGENTS.md is the short version of this handoff for GPT and Codex. Keep both up to date.
 
@@ -25,7 +25,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161, 0.14.1 162, 0.15.0 170, 0.15.1 174, 0.15.2 177, 0.15.3 177, 0.15.4 178 and 0.15.5 178, with the same exception. All 187 tests for 0.16.0 and 188 for 0.16.1 and 196 for 0.17.0 passed on Windows. Of the 210 in 0.18.0, 209 passed on Linux, 211 of the 212 in 0.18.1 and 212 of the 213 in 0.18.2, with the same exception. They have not run on Windows. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161, 0.14.1 162, 0.15.0 170, 0.15.1 174, 0.15.2 177, 0.15.3 177, 0.15.4 178 and 0.15.5 178, with the same exception. All 187 tests for 0.16.0 and 188 for 0.16.1 and 196 for 0.17.0 passed on Windows. Of the 210 in 0.18.0, 209 passed on Linux, 211 of the 212 in 0.18.1 and 212 of the 213 in 0.18.2 and 224 of the 225 in 0.19.0 and 225 of the 226 in 0.19.1 and 226 of the 227 in 0.19.2 and 227 of the 228 in 0.19.3 and 230 of the 231 in 0.19.4 and 231 of the 232 in 0.19.5, with the same exception. They have not run on Windows. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -98,9 +98,13 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | floor.blood, tilt.blood | Notes of turned floors, drawing them finer on the graphics card |
 | snestate.blood, snesdemo.blood, snestest.blood | Super Nintendo snapshots and battery files, the Lantern Run demo, tests |
 | state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
+| sat.blood, vdp1.blood, vdp2.blood | Saturn memory, system controller, buttons and frame loop, shapes, planes and finished picture |
+| scsp.blood, scudsp.blood, satcd.blood | Saturn sound, small signal processor, disc unit |
+| satbios.blood, satsave.blood, satshow.blood | Our own Saturn BIOS: calls and starting discs, save library, opening show |
+| satstate.blood, satdemo.blood, sattest.blood | Saturn snapshots and save files, the Dusk Rings demo, tests |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
-Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce, a Psx and a Snes. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
+Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce, a Psx, a Snes and a Saturn. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
 
 ## Important implementation details
 
@@ -445,6 +449,67 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - Fonts of the game's own (type 4, or 3 in part 0x0f) are not drawn and leave 0x20e in cd.bios.unknown.
 - Drawing is done at once, then the call waits for a guessed time (owed), so interrupts carry on.
 
+### 0.19.0 Saturn, first version
+
+- System fifteen, demo sixteen, last in systemNames because Drive shortcuts are stored by position. Core.Sat, s.sat (Saturn) with master, slave and b (Board). Everything both processors share is in b.
+- sh2.blood is now generic over the trait ShBus, so the 32X (Mars) and the Saturn (Board) use the same interpreter. busCall answers our BIOS opcodes on line 15. A change there needs the 32X tests as well.
+- Time counts in cycles of the main processors. satRun lets them take turns of 128 cycles. A line is 1708 cycles, 1820 in the 352-dot modes, and a frame ends as the last visible line is done. b.due is the next outside event; go through satDue.
+- b.side is a Mega whose memory functions branch on scsp.on. It holds the 68000 of the sound side and its 512 KB.
+- Transfers happen at once and report later (scu.ends). scu.busy stops a transfer from starting others, and a list stops after 4 MB.
+- Our BIOS is an image of stubs with line-15 opcodes, answered in satCall. It must never contain Sega code, text, pictures or waves, and nobody may read disassemblies of the original. bios.phase: 1 to 4 start a disc, 9 is trouble (bios.trouble says why), 0 is the game. bios.unknown keeps the last call that is not written and bios.wild the last exception nobody took. cd.unknown does the same for the disc unit. Look there first if a game stops.
+- workTable writes the vectors, the table of calls and the interrupt masks to 6000000. The second processor has its own vectors at 6000400.
+- satsave.blood keeps saves in the usual layout of 64-byte blocks. The constant is SAT_BLOCKS. BLOCKS belongs to stream.blood and is something else.
+- The .sav file is the 32 KB of save memory, one for each game (cardAt, as on the PlayStation).
+- The original BIOS files of the PlayStation and the Saturn have the same size. fitsBios tells them apart by their first bytes. SAT_BIOS is only a name for the list.
+- Snapshots leave out b.disc, the sound tables, v2.work and the finished picture, which slots and quick saves store beside the snapshot. The file begins with a sum of its text.
+- satdemo.blood stores assembled SH-2 code. Everything else in the demo is calculated when the disc is made.
+- Checked on Linux: the demo (both processors, floor, planes, shapes, sound, transfers) through the session, saves, rewind, disc commands, save library, one signal processor program, a small 68000 program, windows and mixing, discs from the library in two regions, and random writes and programs. A picture takes 5 to 7 ms on the build machine. Under Wine the demo ran from the library.
+- Not checked: any commercial game, public test program or original BIOS. The effect processor of the sound chip, FM voices and most colour modes only passed the random runs. Not written: the video card for films, save cartridge, analog pad, gun, mouse, multitap, and the processors' cache as memory of its own.
+
+### 0.19.1 three Mega-CD games
+
+- The user reported black screens in Silpheed and Sonic CD and broken graphics in Batman Returns. The causes came from their quick saves.
+- Batman Returns: TAS drops its write on the Mega Drive's own bus only. The second processor of the Mega-CD, the Neo Geo and the Saturn's sound processor do write. The game marks its list of objects with it, so every object landed in the same place until the program ran wild.
+- Sonic CD: it asks for the sound processor's memory without ever starting that processor. readyMain now leaves it running in a loop of its own.
+- Silpheed: at the start nobody has handed the shared memory over (register 3 is 0). Both processors are brought to the same moment whenever the first one touches the registers between them (catchSub). After the first has given the memory away, RET stays hidden from it for 300 cycles (givenAt), because the game looks twice and a screen interrupt between the two hid a quick answer.
+- Run headless: Silpheed from its logo through the intro, title, film and first stage to the end of the game. The user lent the file, and it was deleted afterwards. Ask again for any other game. Batman Returns and Sonic CD have not been run with their discs. Some shapes in space in Silpheed are plain blue; it is not known whether that is right.
+- Quick saves made at the stops keep the broken state. Use Restart.
+
+### 0.19.2 public Saturn demos
+
+- Ran the 74 demo discs of the public Jo Engine samples (joengine-samples-bin) headless and compared them with the preview pictures of their sources. All start. Three differed and are fixed, 30 were also played with scripted buttons. None are bundled.
+- scudsp.blood: a reading transfer goes on by a word with every step setting but 0. Before, the usual setting 2 read the same word again and again.
+- satbios.blood: call 14 (the table entries 0x274 and 0x298, about the film card) answers ALL, which means no card. 0 meant that there is one.
+- vdp2.blood: the table of scales of a turned plane can name a line colour for each dot (bit 4 of its control, tint). finish2 uses it in place of the colour of the line.
+- Demos load for some seconds, and a button pressed then is lost. The anti-gravity racing demo looked frozen for that reason only.
+- No commercial game and no original BIOS was tested.
+
+### 0.19.3 pausing in Silpheed
+
+- The user reported that shooting with C stopped the game at a blinking WAIT for good. Two faults in our Mega-CD BIOS:
+- The start-up program has to set the direction of the controller ports (openPorts). Silpheed never does so itself, so it read the same half twice: C counted as Start as well, and Start did nothing.
+- After a pause the game sends the drive to a place without reading (call 0x18) and waits until the status word of call 0x81 is 0x0505. The high half is the drive, the low half the reading of data: 5 paused, 8 seeking, 1 reading, 0 done. bios.left is -1 after such a seek and 0 after a finished read. We gave 0. What we answer in the high half while data is read (8) is unchanged and may differ from the console.
+- installMega repairs both in older snapshots, so they carry on without a restart.
+- The user lent the game again and it was deleted afterwards. Continued from the user's own slot it paused and resumed several times and ran through 4,000 frames of the first stage with all three buttons.
+- The user's save of Sonic CD made with 0.19.2 shows the end of the first act, so that game starts and plays.
+
+### 0.19.4 first commercial Saturn games
+
+- The user reported that Sega Rally, Panzer Dragoon Saga and Sonic 3D Blast all fail the same way. Their quick saves showed our start-up show running again and again: each game left through the call at 0x26c moments after its start.
+- HIRQ bit 0x20 says that the lid was opened. beginSat set it, and games leave as soon as they see it. It is now 0xbc1.
+- A disc that waits (status 1) still gives its position with every sector, so satDrive rings 0x400 then too. Both lent games wait for it before their first command.
+- startSh2 sets the values the bus registers have after a reset. Sega Rally tells its processors apart by the sign of BCR1 (FFFFFFE2). With 0 there, both used the same work area.
+- The second processor keeps a loop of up to 64 bytes as its cache would hold it (shLoop, loopAt, loopTo, loopOps in sh2.blood). Sonic 3D Blast loads a new program over the loop that processor waits in. The rest of the cache is still not modelled: a longer stretch of old code that a game relies on would fail.
+- workTable now also fills 0x260, 0x284, 0x288, 0x29c and 0x2dc. The meaning of 0x288 (start the next disc) and 0x29c (0 is good) was worked out from how games use them.
+- The user lent the data tracks of Sonic 3D Blast and Sega Rally, with silence in place of the music. They were deleted afterwards. Run headless: Sonic from the logos through film, title and map into Green Grove Act 1, Sega Rally through its opening, menus and the first seconds of a race. Disc music was not heard. Panzer Dragoon Saga was not run, as its disc is over the copying limit. It had the first fault too.
+- A picture of a Sega Rally race takes about 13 ms on the build machine, of the 20 ms a European console has.
+
+### 0.19.5 trails in Panzer Dragoon Saga
+
+- The user confirmed that Sonic 3D Blast and Sega Rally play in 0.19.4. In Panzer Dragoon Saga Edge left copies of himself wherever nothing is drawn behind him.
+- The game asks for the shown side to be cleared only while the screen is dark: it sets bit 3 of the first register of the shape chip in the interrupt at the end of a picture and takes it back as the next begins. We looked at that bit before the interrupt had run. vdp1Swap now looks at it as the sides change, and vdp1Blank is gone.
+- Continued from the user's quit save without the disc for 480 frames in all directions, without trails. The dark seams in the walls are drawn by the game. In the recording a strip of an older picture stood below a film. It fits the same fault, but the film was not run here.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. The new portable archive is `Blood-Arcade-0.17.0-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -455,6 +520,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Start with PC Engine CD games the user can try: which start, which stop, music, speech and saves. Then more Neo Geo games. Return to GBA when requested. Check gameplay, audio, battery saves, rewind and restart. Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and above all Super Nintendo games on the user's PC and fix what turns up. Then the rarer Super Nintendo chips (CX4, S-DD1, SPC7110, DSP-2 to DSP-4), if the user has such games.
+Start with Saturn games the user can try: most will stop, and the quick save shows where. Then PC Engine CD games: which start, which stop, music, speech and saves. Then more Neo Geo games. Return to GBA when requested. Check gameplay, audio, battery saves, rewind and restart. Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and above all Super Nintendo games on the user's PC and fix what turns up. Then the rarer Super Nintendo chips (CX4, S-DD1, SPC7110, DSP-2 to DSP-4), if the user has such games.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

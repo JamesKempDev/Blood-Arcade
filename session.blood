@@ -4,23 +4,23 @@ namespace orbit
 pub struct Session {
  rate:u64=4194304,period:u64=70224,frames:u64=0,
  history:Timeline<Point> = Timeline<Point>{},
- core:Machine=Machine{mem:[]}, nes:Nes=Nes{}, sega:Sega=Sega{}, mega:Mega=Mega{}, pce:Pce=Pce{}, psx:Psx=Psx{}, snes:Snes=Snes{}, gba:Gba=Gba{}, kind:Core=.Handheld,
+ core:Machine=Machine{mem:[]}, nes:Nes=Nes{}, sega:Sega=Sega{}, mega:Mega=Mega{}, pce:Pce=Pce{}, psx:Psx=Psx{}, snes:Snes=Snes{}, gba:Gba=Gba{}, sat:Saturn=Saturn{}, kind:Core=.Handheld,
  width:i32=160, height:i32=144,
  system:str="Game Boy", fault:bool=false
 }
 // One rewind checkpoint. Only the machine being played makes them.
-pub enum Point {Empty, Handheld(Machine), Console(Nes), Arcade(Sega), Drive(Mega), Card(Pce), Station(Psx), Super(Snes), Advance(Gba), Cabinet(Mega)}
+pub enum Point {Empty, Handheld(Machine), Console(Nes), Arcade(Sega), Drive(Mega), Card(Pce), Station(Psx), Super(Snes), Advance(Gba), Orbiter(Saturn), Cabinet(Mega)}
 // The machine in use. The others stay idle.
 @derive(Copy,Eq)
-pub enum Core {Handheld, Nes, Sega, Mega, Pce, Psx, Snes, Gba, Neo}
+pub enum Core {Handheld, Nes, Sega, Mega, Pce, Psx, Snes, Gba, Neo, Sat}
 pub fn monochrome(s:Session)->bool {s.kind==.Handheld && !colorMode(s.core)}
 // A console drew for a television, so handheld screen colours do not apply.
-pub fn television(s:Session)->bool {s.kind==.Neo || s.kind==.Nes || s.kind==.Mega || s.kind==.Pce || s.kind==.Psx || s.kind==.Snes || (s.kind==.Sega && !s.sega.small)}
+pub fn television(s:Session)->bool {s.kind==.Sat || s.kind==.Neo || s.kind==.Nes || s.kind==.Mega || s.kind==.Pce || s.kind==.Psx || s.kind==.Snes || (s.kind==.Sega && !s.sega.small)}
 
 // Input adapter. Name each button and the bits it sets. The first row is
 // the top of the remapping screen. Turbo rows repeat an ordinary button.
-pub const SYSTEMS:u64=14
-pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD","PC Engine","PlayStation","Super Nintendo","Game Boy Advance","Neo Geo","PC Engine CD",secondPlayer()]}
+pub const SYSTEMS:u64=15
+pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD","PC Engine","PlayStation","Super Nintendo","Game Boy Advance","Neo Geo","PC Engine CD","Saturn",secondPlayer()]}
 pub fn secondPlayer()->str {"Player 2"}
 // The add-ons share the console they plug into.
 pub fn megaFamily(system:str)->bool {system=="Mega Drive" || system=="32X" || system=="Mega-CD"}
@@ -80,6 +80,18 @@ pub fn controlsFor(system:str)->Vec<Control> {
   list.push(Control{name:"L3",mask:16384,key:49,pad:PAD_L3})
   list.push(Control{name:"R3",mask:32768,key:50,pad:PAD_R3})
   list.push(Control{name:"Select",mask:64,key:16,pad:PAD_BACK})
+  list.push(Control{name:"Start",mask:128,key:13,pad:PAD_START})
+  return list
+ }
+ if system=="Saturn" {
+  list.push(Control{name:"A",mask:256,key:65,pad:PAD_X})
+  list.push(Control{name:"B",mask:32,key:83,pad:PAD_A})
+  list.push(Control{name:"C",mask:16,key:68,pad:PAD_B})
+  list.push(Control{name:"X",mask:512,key:81,pad:PAD_Y})
+  list.push(Control{name:"Y",mask:1024,key:87,pad:PAD_LB})
+  list.push(Control{name:"Z",mask:2048,key:69,pad:PAD_RB})
+  list.push(Control{name:"L",mask:4096,key:49,pad:PAD_LT})
+  list.push(Control{name:"R",mask:8192,key:50,pad:PAD_RT})
   list.push(Control{name:"Start",mask:128,key:13,pad:PAD_START})
   return list
  }
@@ -151,7 +163,7 @@ pub fn controlsFor(system:str)->Vec<Control> {
 // Everything the shell needs from a machine, so main.blood never looks inside
 // one. A second core gives its own answers here.
 pub fn screenOf(system:str)->Viewport {
- if system=="Neo Geo" {Viewport{x:0,y:0,w:320,h:224}} else if system=="Game Boy Advance" {Viewport{x:0,y:0,w:240,h:160}} else if system=="PlayStation" {Viewport{x:0,y:0,w:320,h:240}} else if system=="NES" || turboFamily(system) {Viewport{x:0,y:0,w:256,h:240}} else if megaFamily(system) {Viewport{x:0,y:0,w:320,h:224}} else if system=="Super Nintendo" {Viewport{x:0,y:0,w:256,h:224}} else if system=="Master System" {Viewport{x:0,y:0,w:256,h:192}} else {Viewport{x:0,y:0,w:160,h:144}}
+ if system=="Neo Geo" || system=="Saturn" {Viewport{x:0,y:0,w:320,h:224}} else if system=="Game Boy Advance" {Viewport{x:0,y:0,w:240,h:160}} else if system=="PlayStation" {Viewport{x:0,y:0,w:320,h:240}} else if system=="NES" || turboFamily(system) {Viewport{x:0,y:0,w:256,h:240}} else if megaFamily(system) {Viewport{x:0,y:0,w:320,h:224}} else if system=="Super Nintendo" {Viewport{x:0,y:0,w:256,h:224}} else if system=="Master System" {Viewport{x:0,y:0,w:256,h:192}} else {Viewport{x:0,y:0,w:160,h:144}}
 }
 // Some games change their picture size, so a stored frame says what shape it
 // has by how many pixels it holds.
@@ -176,6 +188,11 @@ pub fn shotArea(system:str,count:u64)->Viewport {
   for w in widths {for h in heights {if w*h==count {area.w=w.to_i32();area.h=h.to_i32();return area}}}
   for w in widths {if count%w==0 && count/w>=64 && count/w<=576 {area.w=w.to_i32();area.h=(count/w).to_i32();return area}}
  }
+ if system=="Saturn" {
+  let widths:Vec<u64> = [320,352,704,640]
+  let heights:Vec<u64> = [224,240,256,448,480,512]
+  for w in widths {for h in heights {if w*h==count {area.w=w.to_i32();area.h=h.to_i32();return area}}}
+ }
  if megaFamily(system) {
   if count==57344 || count==61440 {area.w=256}
   if count==76800 || count==61440 {area.h=240}
@@ -198,13 +215,13 @@ pub fn systemOf(rom:Vec<u8>,name:str)->str {
 }
 priv fn superName(name:str)->bool {let n=lower(name);n.ends_with(".sfc") || n.ends_with(".smc")}
 priv fn handheldName(name:str)->bool {let n=lower(name);n.ends_with(".gb") || n.ends_with(".gbc")}
-priv fn coreOf(system:str)->Core {if system=="NES" {.Nes} else if system=="Master System" || system=="Game Gear" {.Sega} else if megaFamily(system) {.Mega} else if turboFamily(system) {.Pce} else if system=="PlayStation" {.Psx} else if system=="Super Nintendo" {.Snes} else if system=="Game Boy Advance" {.Gba} else if system=="Neo Geo" {.Neo} else {.Handheld}}
+priv fn coreOf(system:str)->Core {if system=="NES" {.Nes} else if system=="Master System" || system=="Game Gear" {.Sega} else if megaFamily(system) {.Mega} else if turboFamily(system) {.Pce} else if system=="PlayStation" {.Psx} else if system=="Super Nintendo" {.Snes} else if system=="Game Boy Advance" {.Gba} else if system=="Neo Geo" {.Neo} else if system=="Saturn" {.Sat} else {.Handheld}}
 pub fn supported(rom:Vec<u8>,name:str)->bool {
  let kind=coreOf(systemOf(rom,name))
  if kind==.Sega {return segaFits(rom)}
  if kind==.Mega {return megaFits(rom)}
  if kind==.Pce {return pceFits(rom)}
- if kind==.Psx {return false}
+ if kind==.Psx || kind==.Sat {return false}
  if kind==.Neo {return neoFits(rom)}
  if kind==.Gba {return gbaFits(rom)}
  if kind==.Snes {return snFits(rom)}
@@ -233,21 +250,21 @@ pub fn describe(data:Vec<u8>,system:str)->str {
  let kind=if t==0 {"ROM only"} else if t<=3 {"MBC1"} else if t<=6 {"MBC2"} else if t>=15 && t<=19 {"MBC3"} else if t>=25 && t<=30 {"MBC5"} else {"Other"}
  "${data.len()/1024} KB    /    $kind    /    Local"
 }
-pub fn Session.picture(s:Session)->[u32] {match s.kind {.Handheld => s.core.pixels, .Nes => s.nes.fixed.pixels, .Sega => s.sega.fixed.pixels, .Mega => s.mega.fixed.pixels, .Pce => s.pce.fixed.pixels, .Psx => s.psx.fixed.pixels, .Neo => s.mega.neo.pixels, .Gba => s.gba.pixels, .Snes => s.snes.fixed.pixels}}
-pub fn Session.sound(s:Session)->view Vec<i16> {match s.kind {.Handheld => s.core.audio.pcm, .Nes => s.nes.fixed.pcm, .Sega => s.sega.fixed.pcm, .Mega => s.mega.side.fixed.pcm, .Pce => s.pce.fixed.pcm, .Psx => s.psx.fixed.pcm, .Neo => s.mega.side.fixed.pcm, .Gba => s.gba.fixed.pcm, .Snes => s.snes.fixed.pcm}}
-pub fn hasBattery(s:Session)->bool {match s.kind {.Handheld => s.core.cart.battery, .Nes => s.nes.pak.battery, .Sega => s.sega.battery, .Mega => s.mega.battery, .Pce => s.pce.battery, .Psx => true, .Neo => true, .Gba => gbaBattery(s.gba), .Snes => hasSave(s.snes)}}
+pub fn Session.picture(s:Session)->[u32] {match s.kind {.Handheld => s.core.pixels, .Nes => s.nes.fixed.pixels, .Sega => s.sega.fixed.pixels, .Mega => s.mega.fixed.pixels, .Pce => s.pce.fixed.pixels, .Psx => s.psx.fixed.pixels, .Neo => s.mega.neo.pixels, .Sat => s.sat.fixed.pixels, .Gba => s.gba.pixels, .Snes => s.snes.fixed.pixels}}
+pub fn Session.sound(s:Session)->view Vec<i16> {match s.kind {.Handheld => s.core.audio.pcm, .Nes => s.nes.fixed.pcm, .Sega => s.sega.fixed.pcm, .Mega => s.mega.side.fixed.pcm, .Pce => s.pce.fixed.pcm, .Psx => s.psx.fixed.pcm, .Neo => s.mega.side.fixed.pcm, .Sat => s.sat.fixed.pcm, .Gba => s.gba.fixed.pcm, .Snes => s.snes.fixed.pcm}}
+pub fn hasBattery(s:Session)->bool {match s.kind {.Handheld => s.core.cart.battery, .Nes => s.nes.pak.battery, .Sega => s.sega.battery, .Mega => s.mega.battery, .Pce => s.pce.battery, .Psx => true, .Neo => true, .Sat => true, .Gba => gbaBattery(s.gba), .Snes => hasSave(s.snes)}}
 pub fn openBattery(mut s:Session,key:str,now:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
- match s.kind {.Handheld => restore(mut s.core.cart,key,now)?, .Nes => restorePak(mut s.nes.pak,key)?, .Sega => restoreSega(mut s.sega,key)?, .Mega => restoreMega(mut s.mega,key)?, .Pce => restorePce(mut s.pce,key)?, .Psx => restorePsx(mut s.psx,key)?, .Neo => restoreNeo(mut s.mega,key)?, .Gba => restoreGba(mut s.gba,key,now)?, .Snes => restoreSnes(mut s.snes,key)?}
+ match s.kind {.Handheld => restore(mut s.core.cart,key,now)?, .Nes => restorePak(mut s.nes.pak,key)?, .Sega => restoreSega(mut s.sega,key)?, .Mega => restoreMega(mut s.mega,key)?, .Pce => restorePce(mut s.pce,key)?, .Psx => restorePsx(mut s.psx,key)?, .Neo => restoreNeo(mut s.mega,key)?, .Sat => restoreSat(mut s.sat,key)?, .Gba => restoreGba(mut s.gba,key,now)?, .Snes => restoreSnes(mut s.snes,key)?}
 }
 pub fn keepBattery(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {
- match s.kind {.Handheld => persist(mut s.core.cart)?, .Nes => persistPak(mut s.nes.pak)?, .Sega => persistSega(mut s.sega)?, .Mega => persistMega(mut s.mega)?, .Pce => persistPce(mut s.pce)?, .Psx => persistPsx(mut s.psx)?, .Neo => persistNeo(mut s.mega)?, .Gba => persistGba(mut s.gba)?, .Snes => persistSnes(mut s.snes)?}
+ match s.kind {.Handheld => persist(mut s.core.cart)?, .Nes => persistPak(mut s.nes.pak)?, .Sega => persistSega(mut s.sega)?, .Mega => persistMega(mut s.mega)?, .Pce => persistPce(mut s.pce)?, .Psx => persistPsx(mut s.psx)?, .Neo => persistNeo(mut s.mega)?, .Sat => persistSat(mut s.sat)?, .Gba => persistGba(mut s.gba)?, .Snes => persistSnes(mut s.snes)?}
 }
-pub fn syncClock(mut s:Session,now:u64) {if s.kind==.Handheld {clockTick(mut s.core.cart,now)} else if s.kind==.Gba {s.gba.rtc.now=now}}
+pub fn syncClock(mut s:Session,now:u64) {if s.kind==.Handheld {clockTick(mut s.core.cart,now)} else if s.kind==.Gba {s.gba.rtc.now=now} else if s.kind==.Sat {s.sat.b.smpc.clock=now}}
 pub fn storeQuick(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {
- match s.kind {.Handheld => quickSave(mut s.core)?, .Nes => saveNes(mut s.nes,"orbit")?, .Sega => saveSega(mut s.sega,"orbit")?, .Mega => saveMega(mut s.mega,"orbit")?, .Pce => savePce(mut s.pce,"orbit")?, .Psx => savePsx(mut s.psx,"orbit")?, .Neo => saveNeo(mut s.mega,"orbit")?, .Gba => saveGba(mut s.gba,"orbit")?, .Snes => saveSnes(mut s.snes,"orbit")?}
+ match s.kind {.Handheld => quickSave(mut s.core)?, .Nes => saveNes(mut s.nes,"orbit")?, .Sega => saveSega(mut s.sega,"orbit")?, .Mega => saveMega(mut s.mega,"orbit")?, .Pce => savePce(mut s.pce,"orbit")?, .Psx => savePsx(mut s.psx,"orbit")?, .Neo => saveNeo(mut s.mega,"orbit")?, .Sat => saveSat(mut s.sat,"orbit")?, .Gba => saveGba(mut s.gba,"orbit")?, .Snes => saveSnes(mut s.snes,"orbit")?}
 }
 pub fn recallQuick(mut s:Session,now:u64)->bool needs {std.sys.Fs} {
- let ok=match s.kind {.Handheld => quickLoad(mut s.core), .Nes => recallNes(mut s.nes,"orbit"), .Sega => recallSega(mut s.sega,"orbit"), .Mega => recallMega(mut s.mega,"orbit"), .Pce => recallPce(mut s.pce,"orbit"), .Psx => recallPsx(mut s.psx,"orbit"), .Neo => recallNeo(mut s.mega,"orbit"), .Gba => recallGba(mut s.gba,"orbit"), .Snes => recallSnes(mut s.snes,"orbit")}
+ let ok=match s.kind {.Handheld => quickLoad(mut s.core), .Nes => recallNes(mut s.nes,"orbit"), .Sega => recallSega(mut s.sega,"orbit"), .Mega => recallMega(mut s.mega,"orbit"), .Pce => recallPce(mut s.pce,"orbit"), .Psx => recallPsx(mut s.psx,"orbit"), .Neo => recallNeo(mut s.mega,"orbit"), .Sat => recallSat(mut s.sat,"orbit"), .Gba => recallGba(mut s.gba,"orbit"), .Snes => recallSnes(mut s.snes,"orbit")}
  if !ok {return false}
  clearHistory(mut s)
  s.fault=false
@@ -256,13 +273,14 @@ pub fn recallQuick(mut s:Session,now:u64)->bool needs {std.sys.Fs} {
  true
 }
 pub fn suspend(mut s:Session) needs {std.sys.Fs} fails {std.sys.IoError} {
- match s.kind {.Handheld => saveAs(mut s.core,"resume")?, .Nes => saveNes(mut s.nes,"resume")?, .Sega => saveSega(mut s.sega,"resume")?, .Mega => saveMega(mut s.mega,"resume")?, .Pce => savePce(mut s.pce,"resume")?, .Psx => savePsx(mut s.psx,"resume")?, .Neo => saveNeo(mut s.mega,"resume")?, .Gba => saveGba(mut s.gba,"resume")?, .Snes => saveSnes(mut s.snes,"resume")?}
+ match s.kind {.Handheld => saveAs(mut s.core,"resume")?, .Nes => saveNes(mut s.nes,"resume")?, .Sega => saveSega(mut s.sega,"resume")?, .Mega => saveMega(mut s.mega,"resume")?, .Pce => savePce(mut s.pce,"resume")?, .Psx => savePsx(mut s.psx,"resume")?, .Neo => saveNeo(mut s.mega,"resume")?, .Sat => saveSat(mut s.sat,"resume")?, .Gba => saveGba(mut s.gba,"resume")?, .Snes => saveSnes(mut s.snes,"resume")?}
 }
 pub fn resumeSuspended(mut s:Session,now:u64) needs {std.sys.Fs} {
  if s.kind==.Nes {let _=recallNes(mut s.nes,"resume");return}
  if s.kind==.Mega {let _=recallMega(mut s.mega,"resume");fitPicture(mut s);return}
  if s.kind==.Pce {let _=recallPce(mut s.pce,"resume");fitPicture(mut s);return}
  if s.kind==.Neo {let _=recallNeo(mut s.mega,"resume");fitPicture(mut s);return}
+ if s.kind==.Sat {let _=recallSat(mut s.sat,"resume");syncClock(mut s,now);fitPicture(mut s);return}
  if s.kind==.Gba {let _=recallGba(mut s.gba,"resume");syncClock(mut s,now);fitPicture(mut s);return}
  if s.kind==.Snes {let _=recallSnes(mut s.snes,"resume");fitPicture(mut s);return}
  if s.kind==.Psx {let _=recallPsx(mut s.psx,"resume");fitPicture(mut s);return}
@@ -297,12 +315,22 @@ pub fn bootTurbo(mut session:Session,bios:Vec<u8>,move disc:Disc)->bool {
  fitPicture(mut session)
  true
 }
+// Starts a Saturn disc, or the demo without one. bios is empty for our own
+// start-up program.
+pub fn bootRings(mut session:Session,bios:Vec<u8>,move disc:Disc)->bool {
+ let own=disc.tracks.len()==0
+ let game=if own {duskDisc()} else {move disc}
+ if !bootSat(mut session.sat,if own {[]} else {bios},move game) {return false}
+ ready(mut session,.Sat,"Saturn")
+ fitPicture(mut session)
+ true
+}
 // Samples of sound for each second.
-pub fn soundRate(s:Session)->u32 {if s.kind==.Psx {44100} else if s.kind==.Snes {32000} else {32768}}
+pub fn soundRate(s:Session)->u32 {if s.kind==.Psx || s.kind==.Sat {44100} else if s.kind==.Snes {32000} else {32768}}
 pub fn bootAs(mut session:Session,rom:Vec<u8>,system:str)->bool {
  // Trust the cartridge over a stored name where the cartridge can tell.
  let kind=if isNes(rom) {Core.Nes} else {coreOf(system)}
- let ok=match kind {.Handheld => loadGame(mut session.core,rom), .Nes => loadNes(mut session.nes,rom), .Sega => loadSega(mut session.sega,rom,system=="Game Gear"), .Mega => loadMega(mut session.mega,rom), .Pce => loadPce(mut session.pce,rom), .Neo => loadNeo(mut session.mega,rom), .Gba => loadGba(mut session.gba,rom), .Snes => loadSnes(mut session.snes,rom), .Psx => false}
+ let ok=match kind {.Handheld => loadGame(mut session.core,rom), .Nes => loadNes(mut session.nes,rom), .Sega => loadSega(mut session.sega,rom,system=="Game Gear"), .Mega => loadMega(mut session.mega,rom), .Pce => loadPce(mut session.pce,rom), .Neo => loadNeo(mut session.mega,rom), .Gba => loadGba(mut session.gba,rom), .Snes => loadSnes(mut session.snes,rom), .Psx => false, .Sat => false}
  if !ok {return false}
  ready(mut session,kind,if kind==.Nes {"NES"} else if kind==.Pce {"PC Engine"} else if kind==.Snes {"Super Nintendo"} else if kind==.Neo {"Neo Geo"} else if kind==.Gba {"Game Boy Advance"} else if kind==.Mega {if session.mega.mars.there {"32X"} else {"Mega Drive"}} else if kind==.Sega {system.clone()} else if colorMode(session.core) {"Game Boy Color"} else {"Game Boy"})
  true
@@ -310,7 +338,7 @@ pub fn bootAs(mut session:Session,rom:Vec<u8>,system:str)->bool {
 priv fn ready(mut session:Session,kind:Core,system:str) {
  session.kind=kind
  // The add-ons have about five times the memory, so rewind keeps fewer steps.
- session.history=if kind==.Mega && (session.mega.cd.there || session.mega.mars.there) || (kind==.Pce && session.pce.cd.there) {Timeline<Point>{stride:12,capacity:100}} else if kind==.Psx {Timeline<Point>{stride:24,capacity:50}} else if kind==.Snes || kind==.Gba || kind==.Neo {Timeline<Point>{stride:6,capacity:200}} else {Timeline<Point>{}}
+ session.history=if kind==.Mega && (session.mega.cd.there || session.mega.mars.there) || (kind==.Pce && session.pce.cd.there) {Timeline<Point>{stride:12,capacity:100}} else if kind==.Psx {Timeline<Point>{stride:24,capacity:50}} else if kind==.Sat {Timeline<Point>{stride:30,capacity:40}} else if kind==.Snes || kind==.Gba || kind==.Neo {Timeline<Point>{stride:6,capacity:200}} else {Timeline<Point>{}}
  session.frames=0
  session.system=system.clone()
  let area=screenOf(session.system)
@@ -318,8 +346,8 @@ priv fn ready(mut session:Session,kind:Core,system:str) {
  session.height=area.h
  // The Mega Drive counts in main clock ticks, 3420 to a line.
  // NES: 1.789773 MHz and 29780.5 cycles a frame, doubled to stay whole.
- session.rate=if kind==.Nes {3579546} else if kind==.Sega {3579545} else if kind==.Mega {53693175} else if kind==.Pce {PCE_CLOCK} else if kind==.Psx {PS_CLOCK*11} else if kind==.Snes {SN_CLOCK} else if kind==.Gba {16777216} else if kind==.Neo {12000000} else {4194304}
- session.period=if kind==.Nes {59561} else if kind==.Sega {59736} else if kind==.Mega {896040} else if kind==.Pce {358995} else if kind==.Psx {3413*7*263} else if kind==.Snes {1364*262} else if kind==.Gba {280896} else if kind==.Neo {202752} else {70224}
+ session.rate=if kind==.Nes {3579546} else if kind==.Sega {3579545} else if kind==.Mega {53693175} else if kind==.Pce {PCE_CLOCK} else if kind==.Psx {PS_CLOCK*11} else if kind==.Snes {SN_CLOCK} else if kind==.Gba {16777216} else if kind==.Neo {12000000} else if kind==.Sat {26874100} else {4194304}
+ session.period=if kind==.Nes {59561} else if kind==.Sega {59736} else if kind==.Mega {896040} else if kind==.Pce {358995} else if kind==.Psx {3413*7*263} else if kind==.Snes {1364*262} else if kind==.Gba {280896} else if kind==.Neo {202752} else if kind==.Sat {1708*263} else {70224}
  session.fault=false
 }
 // Both televised Sega machines can change their picture during a game.
@@ -327,6 +355,14 @@ priv fn fitPicture(mut s:Session) {
  if s.kind==.Mega {s.width=s.mega.vdp.wide.to_i32();s.height=s.mega.vdp.tall.to_i32()}
  if s.kind==.Sega {s.height=segaTall(s.sega).to_i32()}
  if s.kind==.Snes {s.width=snWide(s.snes.ppu).to_i32();s.height=snTall(s.snes.ppu).to_i32()}
+ if s.kind==.Sat {
+  let area=satSize(s.sat)
+  s.width=area.w
+  s.height=area.h
+  let b=s.sat.b.wide
+  s.rate=if s.sat.b.european {if b {SAT_PAL} else {26687500}} else if b {SAT_CLOCK} else {26874100}
+  s.period=(if b {1820u64} else {1708})*(if s.sat.b.european {313} else {263})
+ }
  if s.kind==.Psx {
   let area=psSize(s.psx)
   s.width=area.w
@@ -368,6 +404,7 @@ pub fn tune(mut s:Session,w:Wanted) {
   s.rate=if w.pal {SN_PAL} else {SN_CLOCK}
   s.period=if w.pal {1364*312} else {1364*262}
  }
+ if s.kind==.Sat {s.sat.b.european=w.pal;fitPicture(mut s)}
  if s.kind==.Pce {pceChoices(mut s.pce,w)}
  if s.kind==.Psx {
   s.psx.european=w.pal
@@ -387,6 +424,7 @@ pub fn secondPad(mut s:Session,buttons:u64) {
  s.sega.pad2=buttons&255
  s.mega.pad2=buttons
  s.pce.pad2=buttons
+ if s.kind==.Sat {s.sat.b.smpc.pads[1]=buttons}
  s.snes.pad2=snButtons(buttons)
  if s.kind==.Psx {s.psx.port.pads[1].buttons=psButtons(buttons)}
 }
@@ -432,6 +470,7 @@ pub fn firing(s:Session)->bool {s.nes.trigger>0 || s.sega.gun.trigger>0 || s.meg
 pub fn feedSession(mut s:Session) needs {std.sys.Fs} {
  if s.kind==.Mega && s.mega.cd.there {fillDisc(mut s.mega.disc,s.mega.cd.place)}
  if s.kind==.Pce && s.pce.cd.there {fillDisc(mut s.pce.fixed.disc,s.pce.cd.place)}
+ if s.kind==.Sat {fillDisc(mut s.sat.b.disc,s.sat.b.cd.place)}
  if s.kind==.Psx {
   let place=if s.psx.kern.want!=0 {s.psx.kern.want} else {s.psx.cd.place}
   fillDisc(mut s.psx.disc,place)
@@ -453,6 +492,13 @@ pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {
    session.psx.port.pads[0].buttons=psButtons(buttons)
    psxFrame(mut session.psx)
    if psStarting(session.psx) {drawPsShow(mut session.psx)}
+   fitPicture(mut session)
+   session.frames+=1
+   continue
+  }
+  if session.kind==.Sat {
+   session.sat.b.smpc.pads[0]=buttons
+   satFrame(mut session.sat)
    fitPicture(mut session)
    session.frames+=1
    continue
@@ -548,7 +594,7 @@ test "game writes the first score marker" {
 
 priv fn rememberFrame(mut session:Session) {
  if !session.fault && due(mut session.history) {
-  let point:Point=match session.kind {.Handheld => .Handheld(checkpoint(mut session.core)), .Nes => .Console(nesPoint(mut session.nes)), .Sega => .Arcade(segaPoint(mut session.sega)), .Mega => .Drive(megaPoint(mut session.mega)), .Pce => .Card(pcePoint(mut session.pce)), .Psx => .Station(psPoint(mut session.psx)), .Neo => .Cabinet(neoPoint(mut session.mega)), .Gba => .Advance(gbaPoint(mut session.gba)), .Snes => .Super(snPoint(mut session.snes))}
+  let point:Point=match session.kind {.Handheld => .Handheld(checkpoint(mut session.core)), .Nes => .Console(nesPoint(mut session.nes)), .Sega => .Arcade(segaPoint(mut session.sega)), .Mega => .Drive(megaPoint(mut session.mega)), .Pce => .Card(pcePoint(mut session.pce)), .Psx => .Station(psPoint(mut session.psx)), .Neo => .Cabinet(neoPoint(mut session.mega)), .Sat => .Orbiter(satPoint(mut session.sat)), .Gba => .Advance(gbaPoint(mut session.gba)), .Snes => .Super(snPoint(mut session.snes))}
   recordPoint(mut session.history,move point)
  }
 }
@@ -558,7 +604,7 @@ pub fn clearHistory(mut session:Session) {
  let stride=session.history.stride
  session.history=Timeline<Point>{capacity:h,fps:fps,stride:stride}
 }
-pub fn saveKey(s:Session)->str {match s.kind {.Handheld => s.core.cart.name.clone(), .Nes => s.nes.pak.name.clone(), .Sega => s.sega.name.clone(), .Mega => s.mega.name.clone(), .Pce => s.pce.name.clone(), .Psx => s.psx.name.clone(), .Neo => s.mega.name.clone(), .Gba => s.gba.name.clone(), .Snes => s.snes.name.clone()}}
+pub fn saveKey(s:Session)->str {match s.kind {.Handheld => s.core.cart.name.clone(), .Nes => s.nes.pak.name.clone(), .Sega => s.sega.name.clone(), .Mega => s.mega.name.clone(), .Pce => s.pce.name.clone(), .Psx => s.psx.name.clone(), .Neo => s.mega.name.clone(), .Sat => s.sat.name.clone(), .Gba => s.gba.name.clone(), .Snes => s.snes.name.clone()}}
 
 // The cartridge image is immutable and stays with the active core.
 pub fn checkpoint(mut m:Machine)->Machine {
@@ -579,6 +625,7 @@ pub fn rewindFrame(mut s:Session)->bool {
   .Drive(g) => {installMega(mut s.mega,move g);s.fault=s.mega.bad;fitPicture(mut s)}
   .Card(e) => {installPce(mut s.pce,move e);fitPicture(mut s)}
   .Station(p) => {installPsx(mut s.psx,move p);fitPicture(mut s)}
+  .Orbiter(p) => {installSat(mut s.sat,move p);fitPicture(mut s)}
   .Cabinet(p) => {installNeo(mut s.mega,move p);fitPicture(mut s)}
   .Advance(p) => {installGba(mut s.gba,move p);fitPicture(mut s)}
   .Super(p) => {installSnes(mut s.snes,move p);fitPicture(mut s)}
@@ -632,6 +679,12 @@ pub fn stageSlot(mut s:Session,path:str,now:u64)->bool needs {std.sys.Fs} {
   let point=psPoint(mut s.psx)
   let file=SlotFile<Psx>{system:s.system.clone(),saved:now,point:move point}
   return (try std.sys.write_text(path,sealed(std.json.encode(file)))).is_ok()
+ }
+ if s.kind==.Sat {
+  let point=satPoint(mut s.sat)
+  let file=SlotFile<Saturn>{system:s.system.clone(),saved:now,point:move point}
+  let text=std.json.encode(SatSlot{file:move file,pixels:s.sat.fixed.pixels.clone()})
+  return (try std.sys.write_text(path,sealed(text))).is_ok()
  }
  if s.kind==.Neo {
   let point=neoPoint(mut s.mega)
@@ -703,6 +756,15 @@ priv fn readPceSlot(s:Session,path:str)->Option<SlotFile<Pce>> needs {std.sys.Fs
  if file.system!=s.system || !validPce(s.pce,file.point) {return .None}
  .Some(move file)
 }
+// The picture goes along, as it cannot be made from a snapshot alone.
+@derive(std.Json)
+pub struct SatSlot {file:SlotFile<Saturn>, pixels:Vec<u32> = []}
+priv fn readSatSlot(s:Session,path:str)->Option<SatSlot> needs {std.sys.Fs} {
+ let data=unsealed(std.sys.Fs.read_text(path) ?? "")
+ let .Ok(all)=(try std.json.decode<SatSlot>(data)) else {return .None}
+ if all.file.system!=s.system || !validSat(s.sat,all.file.point) {return .None}
+ .Some(move all)
+}
 priv fn readPsSlot(s:Session,path:str)->Option<SlotFile<Psx>> needs {std.sys.Fs} {
  let data=unsealed(std.sys.Fs.read_text(path) ?? "")
  let .Ok(file)=(try std.json.decode<SlotFile<Psx>>(data)) else {return .None}
@@ -733,6 +795,11 @@ pub fn previewSlot(s:Session,index:u64)->Preview needs {std.sys.Fs} {
  if s.kind==.Psx {
   let .Some(file)=readPsSlot(s,path) else {return Preview{occupied:true}}
   return Preview{occupied:true,saved:file.saved,width:psWide(file.point.gpu).to_i32(),height:psShown(file.point.gpu).to_i32(),pixels:psShot(file.point)}
+ }
+ if s.kind==.Sat {
+  let .Some(all)=readSatSlot(s,path) else {return Preview{occupied:true}}
+  let area=shotArea(s.system,all.pixels.len())
+  return Preview{occupied:true,saved:all.file.saved,width:area.w,height:area.h,pixels:all.pixels.clone()}
  }
  if s.kind==.Neo {
   let .Some(file)=readNeoSlot(s,path) else {return Preview{occupied:true}}
@@ -781,6 +848,11 @@ pub fn loadSlot(mut s:Session,index:u64)->bool needs {std.sys.Fs} {
  } else if s.kind==.Psx {
   let .Some(file)=readPsSlot(s,path) else {return false}
   installPsx(mut s.psx,move file.point)
+  fitPicture(mut s)
+ } else if s.kind==.Sat {
+  let .Some(all)=readSatSlot(s,path) else {return false}
+  installSat(mut s.sat,all.file.point.clone())
+  s.sat.fixed.pixels=all.pixels.clone()
   fitPicture(mut s)
  } else if s.kind==.Neo {
   let .Some(file)=readNeoSlot(s,path) else {return false}

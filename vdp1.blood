@@ -1,0 +1,280 @@
+namespace orbit
+
+// The first picture chip of the Saturn. It draws sprites, stretched and bent
+// ones, polygons and lines into one of two pictures while the other is shown.
+@derive(std.Json)
+pub struct Vdp1 {
+ ram:Vec<u16> = [], draw:Vec<u16> = [], show:Vec<u16> = [], reg:Vec<u16> = [], done:u64=NEVER,
+ // Clipping and the origin stay from one list to the next.
+ right:i64=0, below:i64=0, ux:i64=0, uy:i64=0, ur:i64=0, ub:i64=0, ox:i64=0, oy:i64=0,
+ cost:u64=0, now:u64=0, last:u64=0, ended:bool=false, wipe:u64=0, turn:bool=false
+}
+pub fn startVdp1(mut v:Vdp1) {
+ v=Vdp1{ram:Vec.filled<u16>(262144,0),draw:Vec.filled<u16>(131072,0),show:Vec.filled<u16>(131072,0),reg:Vec.filled<u16>(16,0)}
+}
+priv fn vdp1Reg(v:Vdp1,i:u64)->u64 {
+ if i==8 {return if v.ended {3} else {0}}
+ if i==9 {return v.last>>2}
+ if i==10 {return v.now>>2}
+ if i==11 {return 0x1000|((v.reg[2]&2).to_u64()<<7)|((v.reg[1]&31).to_u64()<<3)|(v.reg[0]&7).to_u64()}
+ 0
+}
+priv fn vdp1Write(mut v:Vdp1,i:u64,n:u64) {
+ if i>=8 {return}
+ v.reg[i]=n.to_u16()
+ if i==1 {
+  if (n&3)==2 {v.wipe=2} else if (n&3)==3 {v.turn=true}
+ }
+ if i==6 {v.done=NEVER}
+}
+priv fn vdp1Ended(mut v:Vdp1) {v.ended=true}
+// Clears the part of the picture that the game named.
+priv fn erase1(mut m:Vec<u16>,r:Vec<u16>) {
+ let x=((r[4]>>9)&63).to_u64()*8
+ let y=(r[4]&511).to_u64()
+ let right=((r[5]>>9)&127).to_u64()*8
+ let below=(r[5]&511).to_u64()
+ if right>512 {right=512}
+ if below>255 {below=255}
+ let c=r[3]
+ while y<=below {
+  for i in x..right {m[y*512+i]=c}
+  y+=1
+ }
+}
+// A new picture begins. Tells whether the next list should be drawn.
+priv fn vdp1Swap(mut v:Vdp1)->bool {
+ let mode=v.reg[1]&3
+ if v.wipe==1 {erase1(mut v.show,v.reg);v.wipe=0}
+ if v.wipe==2 {v.wipe=1}
+ let swap=mode<2 || v.turn
+ if !swap {return false}
+ // Many games ask for the clearing only while the screen is dark, so the
+ // switch is looked at here, as that time ends.
+ if mode<2 || (v.reg[0]&8)!=0 {erase1(mut v.show,v.reg)}
+ v.turn=false
+ let old=std.mem.replace(mut v.show,[])
+ v.show=std.mem.replace(mut v.draw,[])
+ v.draw=move old
+ v.ended=false
+ v.last=v.now
+ (v.reg[2]&3)==2
+}
+priv fn elevenBits(v:u16)->i64 {let n=(v&0x7ff).to_i64();if n>=1024 {n-2048} else {n}}
+priv fn whole16(v:u16)->i64 {let n=v.to_i64();if n>=32768 {n-65536} else {n}}
+// One command's settings, kept together for the drawing below.
+@derive(Copy)
+struct Brush {mode:u64=0, color:u64=0, src:u64=0, wide:u64=0, tex:bool=false, shade:bool=false, fine:bool=false, kind:u64=0, half:bool=false, odd:i64=0, turned:bool=false}
+@derive(Copy)
+struct Shade3 {r:i64=0, g:i64=0, b:i64=0}
+priv fn shadeOf(c:u64)->Shade3 {Shade3{r:((c&31).to_i64()<<16)+32768,g:(((c>>5)&31).to_i64()<<16)+32768,b:(((c>>10)&31).to_i64()<<16)+32768}}
+priv fn shadeStep(a:Shade3,b:Shade3,n:i64)->Shade3 {if n==0 {Shade3{}} else {Shade3{r:(b.r-a.r)/n,g:(b.g-a.g)/n,b:(b.b-a.b)/n}}}
+priv fn shadeAt(a:Shade3,s:Shade3,i:i64)->Shade3 {Shade3{r:a.r+s.r*i,g:a.g+s.g*i,b:a.b+s.b*i}}
+priv fn shaded1(c:u64,by:i64)->u64 {let n=c.to_i64()+(by>>16)-16;if n<0 {0} else if n>31 {31} else {n.to_u64()}}
+priv fn stroke(mut v:Vdp1,p:Brush,x:i64,y:i64,from:u64,s:Shade3) {
+ if x<0 || y<0 || x>v.right || y>v.below {return}
+ if (p.mode&0x400)!=0 {
+  let inside=x>=v.ux && x<=v.ur && y>=v.uy && y<=v.ub
+  if inside==((p.mode&0x200)!=0) {return}
+ }
+ if (p.mode&0x100)!=0 && ((x^y)&1)!=0 {return}
+ let row=y
+ if p.half {if (y&1)!=p.odd {return};row=y>>1}
+ if p.fine {
+  // Eight-bit pictures hold two dots in each word.
+  let at=if p.turned {((row&511)*512+(x&511)).to_u64()} else {((row&255)*1024+(x&1023)).to_u64()}
+  let i=at>>1
+  let old=v.draw[i].to_u64()
+  let c=if (p.mode&0x8000)!=0 {if (at&1)==0 {(old>>8)|128} else {(old&255)|128}} else {from&255}
+  v.draw[i]=(if (at&1)==0 {(old&255)|(c<<8)} else {(old&0xff00)|c}).to_u16()
+  return
+ }
+ let i=((row&255)*512+(x&511)).to_u64()
+ if (p.mode&0x8000)!=0 {v.draw[i]|=0x8000;return}
+ let c=from
+ if p.shade {c=(c&0x8000)|shaded1(c&31,s.r)|(shaded1((c>>5)&31,s.g)<<5)|(shaded1((c>>10)&31,s.b)<<10)}
+ let how=p.mode&3
+ if how==0 {v.draw[i]=c.to_u16();return}
+ if how==2 {v.draw[i]=((c&0x8000)|((c&0x7bde)>>1)).to_u16();return}
+ let old=v.draw[i].to_u64()
+ v.cost+=5
+ if how==1 {if (old&0x8000)!=0 {v.draw[i]=(0x8000|((old&0x7bde)>>1)).to_u16()};return}
+ v.draw[i]=(if (old&0x8000)!=0 {(c&0x8000)|(((c&0x7bde)+(old&0x7bde))>>1)} else {c}).to_u16()
+}
+// The colour of one dot of a pattern. Bit 16 marks a dot that is not drawn and
+// bit 17 the mark that ends a row.
+priv fn patternDot(v:Vdp1,p:Brush,at:u64,u:u64)->u64 {
+ let kind=p.kind
+ if kind<2 {
+  let w=v.ram[(at+(u>>2))&0x3ffff].to_u64()
+  let n=(w>>((3-(u&3))*4))&15
+  if n==15 && (p.mode&0x80)==0 {return 0x30000}
+  if n==0 && (p.mode&0x40)==0 {return 0x10000}
+  return if kind==0 {(p.color&0xfff0)|n} else {v.ram[(p.color*4+n)&0x3ffff].to_u64()}
+ }
+ if kind<5 {
+  let w=v.ram[(at+(u>>1))&0x3ffff].to_u64()
+  let n=if (u&1)==0 {w>>8} else {w&255}
+  if n==255 && (p.mode&0x80)==0 {return 0x30000}
+  if n==0 && (p.mode&0x40)==0 {return 0x10000}
+  return if kind==2 {(p.color&0xffc0)|(n&63)} else if kind==3 {(p.color&0xff80)|(n&127)} else {(p.color&0xff00)|n}
+ }
+ let n=v.ram[(at+u)&0x3ffff].to_u64()
+ if n==0x7fff && (p.mode&0x80)==0 {return 0x30000}
+ if n==0 && (p.mode&0x40)==0 {return 0x10000}
+ n
+}
+// A straight line of dots, with a row of a pattern stretched along it. Bent
+// shapes fill the corners between neighbouring lines, so they have no holes.
+priv fn streak(mut v:Vdp1,p:Brush,x0:i64,y0:i64,x1:i64,y1:i64,row:u64,flip:bool,a:Shade3,b:Shade3,thick:bool) {
+ let dx=if x1>x0 {x1-x0} else {x0-x1}
+ let dy=if y1>y0 {y1-y0} else {y0-y1}
+ v.cost+=8
+ if (x0<0 && x1<0) || (y0<0 && y1<0) || (x0>v.right && x1>v.right) || (y0>v.below && y1>v.below) {return}
+ let n=if dx>dy {dx} else {dy}
+ if n>4096 {return}
+ let sx:i64=if x1>=x0 {1} else {0-1}
+ let sy:i64=if y1>=y0 {1} else {0-1}
+ let steep=dy>dx
+ let least=if steep {dx} else {dy}
+ let err=n/2
+ let x=x0
+ let y=y0
+ let step=if p.shade {shadeStep(a,b,n)} else {Shade3{}}
+ let s=a
+ let width=p.wide
+ let count=(n+1).to_u64()
+ let at=v.ram.len()
+ at=p.src+if p.kind<2 {row*width/4} else if p.kind<5 {row*width/2} else {row*width}
+ let ends:u64=0
+ let u:u64=0
+ let part:u64=0
+ let last:u64=0xffffffff
+ let c=p.color
+ v.cost+=count
+ for _ in 0..count {
+  if p.tex {
+   if u!=last {
+    // Marks that a stretched row steps over still count on the console only
+    // when read, so each dot is looked at once.
+    c=patternDot(v,p,at,if flip {width-1-u} else {u})
+    if (c&0x20000)!=0 {ends+=1;if ends>=2 {return}}
+    last=u
+   }
+   part+=width
+   while part>=count {part-=count;u+=1}
+   if u>=width {u=width-1}
+  }
+  if c<0x10000 {stroke(mut v,p,x,y,c,s)}
+  err-=least
+  if err<0 {
+   err+=n
+   if steep {
+    if thick && c<0x10000 {stroke(mut v,p,if sx==sy {x+sx} else {x},if sx==sy {y} else {y+sy},c,s)}
+    x+=sx
+   } else {
+    if thick && c<0x10000 {stroke(mut v,p,if sx==sy {x+sx} else {x},if sx==sy {y} else {y+sy},c,s)}
+    y+=sy
+   }
+  }
+  if steep {y+=sy} else {x+=sx}
+  if p.shade {s=Shade3{r:s.r+step.r,g:s.g+step.g,b:s.b+step.b}}
+ }
+}
+priv fn far1(a:i64,b:i64)->i64 {if a>b {a-b} else {b-a}}
+priv fn bent1(mut v:Vdp1,p:Brush,x:Vec<i64>,y:Vec<i64>,tall:u64,flipX:bool,flipY:bool,s:Vec<Shade3>) {
+ let n=far1(x[0],x[3])
+ for d in [far1(y[0],y[3]),far1(x[1],x[2]),far1(y[1],y[2])] {if d>n {n=d}}
+ if n>4096 {return}
+ let half=n/2
+ for i in 0..n+1 {
+  let k=if n==0 {1} else {n}
+  // Rounded towards the nearer dot on both sides of zero.
+  let x0=x[0]+roundOff((x[3]-x[0])*i,k,half)
+  let y0=y[0]+roundOff((y[3]-y[0])*i,k,half)
+  let x1=x[1]+roundOff((x[2]-x[1])*i,k,half)
+  let y1=y[1]+roundOff((y[2]-y[1])*i,k,half)
+  let row=(i.to_u64()*tall)/(n+1).to_u64()
+  if flipY && tall>0 {row=tall-1-row}
+  let a=s[0]
+  let b=s[1]
+  if p.shade {
+   a=shadeAt(s[0],shadeStep(s[0],s[3],n),i)
+   b=shadeAt(s[1],shadeStep(s[1],s[2],n),i)
+  }
+  streak(mut v,p,x0,y0,x1,y1,row,flipX,a,b,x0!=x1 && y0!=y1)
+ }
+}
+priv fn roundOff(v:i64,k:i64,half:i64)->i64 {if v>=0 {(v+half)/k} else {0-((0-v+half)/k)}}
+// Draws a whole list and returns how long the chip would take.
+priv fn vdp1List(mut v:Vdp1)->u64 {
+ v.cost=100
+ v.ended=false
+ let at:u64=0
+ let back:u64=0xffffffff
+ let interlaced=(v.reg[1]&8)!=0
+ for _ in 0..16384 {
+  let i=(at>>1)&0x3fff0
+  let ctrl=v.ram[i].to_u64()
+  v.now=at
+  if (ctrl&0x8000)!=0 {break}
+  v.cost+=32
+  if (ctrl&0x4000)==0 {command1(mut v,i,ctrl,interlaced)}
+  let link=v.ram[i+1].to_u64()*8
+  let how=(ctrl>>12)&3
+  if how==0 {at+=32}
+  else if how==1 {at=link}
+  else if how==2 {if back==0xffffffff {back=at+32};at=link}
+  else if back!=0xffffffff {at=back;back=0xffffffff}
+  else {at+=32}
+  at&=0x7ffe0
+  // A list that never ends is cut off after about two pictures.
+  if v.cost>1200000 {break}
+ }
+ v.cost
+}
+priv fn command1(mut v:Vdp1,i:u64,ctrl:u64,interlaced:bool) {
+ let kind=ctrl&15
+ let w:Vec<u16> = v.ram.slice(i,i+16)
+ if kind==9 {v.right=(w[10]&1023).to_i64();v.below=(w[11]&511).to_i64();return}
+ if kind==8 || kind==11 {v.ux=(w[6]&1023).to_i64();v.uy=(w[7]&511).to_i64();v.ur=(w[10]&1023).to_i64();v.ub=(w[11]&511).to_i64();return}
+ if kind==10 {v.ox=elevenBits(w[6]);v.oy=elevenBits(w[7]);return}
+ if kind>7 {return}
+ let mode=w[2].to_u64()
+ let p=Brush{mode:mode,color:w[3].to_u64(),src:w[4].to_u64()*4,wide:((w[5]>>8)&63).to_u64()*8,tex:kind<4,kind:(mode>>3)&7,shade:(mode&4)!=0,fine:(v.reg[0]&1)!=0,turned:(v.reg[0]&2)!=0,half:interlaced,odd:((v.reg[1]>>2)&1).to_i64()}
+ let tall=(w[5]&255).to_u64()
+ if p.tex && (p.wide==0 || tall==0) {return}
+ let x:Vec<i64> = [whole16(w[6])+v.ox,whole16(w[8])+v.ox,whole16(w[10])+v.ox,whole16(w[12])+v.ox]
+ let y:Vec<i64> = [whole16(w[7])+v.oy,whole16(w[9])+v.oy,whole16(w[11])+v.oy,whole16(w[13])+v.oy]
+ let s:Vec<Shade3> = [Shade3{},Shade3{},Shade3{},Shade3{}]
+ if p.shade {
+  let table=w[14].to_u64()*4
+  for k in 0..4 {s[k]=shadeOf(v.ram[(table+k)&0x3ffff].to_u64())}
+ }
+ if kind==0 {
+  let r=x[0]+p.wide.to_i64()-1
+  let d=y[0]+tall.to_i64()-1
+  x=[x[0],r,r,x[0]]
+  y=[y[0],y[0],d,d]
+ } else if kind==1 {
+  let zoom=(ctrl>>8)&15
+  if zoom==0 {
+   x=[x[0],x[2],x[2],x[0]]
+   y=[y[0],y[0],y[2],y[2]]
+  } else {
+   let across=whole16(w[8])
+   let down=whole16(w[9])
+   let left=x[0]-if (zoom&3)==2 {across/2} else if (zoom&3)==3 {across} else {0}
+   let top=y[0]-if (zoom>>2)==2 {down/2} else if (zoom>>2)==3 {down} else {0}
+   x=[left,left+across,left+across,left]
+   y=[top,top,top+down,top+down]
+  }
+ }
+ if kind<5 && kind!=5 {
+  bent1(mut v,p,x,y,if p.tex {tall} else {1},p.tex && (ctrl&16)!=0,p.tex && (ctrl&32)!=0,s)
+ } else if kind==6 {
+  streak(mut v,p,x[0],y[0],x[1],y[1],0,false,s[0],s[1],false)
+ } else {
+  for k in 0..4 {let j=(k+1)&3;streak(mut v,p,x[k],y[k],x[j],y[j],0,false,s[k],s[j],false)}
+ }
+}

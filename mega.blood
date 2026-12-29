@@ -4,7 +4,7 @@ namespace orbit
 // half reuses the Z80 and square wave chip of the Master System.
 @derive(std.Json)
 pub struct Mega {
- neo:Neo=Neo{}, cpu:Cpu68=Cpu68{}, vdp:Mdp=Mdp{}, side:Sega=Sega{}, svp:Svp=Svp{}, mars:Mars=Mars{}, master:Sh2=Sh2{}, slave:Sh2=Sh2{}, cd:Cd=Cd{}, sub:bool=false, disc:Disc=Disc{}, fixed:MegaParts=MegaParts{},
+ neo:Neo=Neo{}, scsp:Scsp=Scsp{}, cpu:Cpu68=Cpu68{}, vdp:Mdp=Mdp{}, side:Sega=Sega{}, svp:Svp=Svp{}, mars:Mars=Mars{}, master:Sh2=Sh2{}, slave:Sh2=Sh2{}, cd:Cd=Cd{}, sub:bool=false, disc:Disc=Disc{}, fixed:MegaParts=MegaParts{},
  ram:Vec<u8> = [], sram:Vec<u8> = [], serial:Serial=Serial{}, three:bool=false, gun:Gun=Gun{}, from:u64=0, sramOn:bool=false, banks:Vec<u64> = [], size:u64=0,
  // Time in processor cycles. Everything else is timed from it.
  ticks:u64=0, flat:bool=false, held:bool=false, reset:bool=true,
@@ -16,7 +16,7 @@ pub struct Mega {
 pub struct Port68 {data:u64=0, drive:u64=0, high:bool=true, turn:u64=0, last:u64=0}
 // Left out of snapshots.
 @derive(std.Json)
-pub struct MegaParts {cart:NeoCart=NeoCart{}, strips:Strips=Strips{}, rgb:Vec<u32> = [], pixels:Vec<u32> = []}
+pub struct MegaParts {sound:SoundTables=SoundTables{}, cart:NeoCart=NeoCart{}, strips:Strips=Strips{}, rgb:Vec<u32> = [], pixels:Vec<u32> = []}
 
 // Copier files hold a small header, then the odd and even bytes of every
 // 16 KB apart from each other.
@@ -155,6 +155,7 @@ priv fn megaRomByte(g:Mega,a:u64)->u64 {
 }
 pub fn megaRead(mut g:Mega,a:u64)->u64 {
  if g.neo.on {return neoRead(mut g,a)}
+ if g.scsp.on {return satSoundGet(mut g,a)}
  if g.flat {return (g.ram[a].to_u64()<<8)|g.ram[a+1].to_u64()}
  if g.sub {return subRead(mut g,a)}
  if a>=0xe00000 {let i=a&65535;return (g.ram[i].to_u64()<<8)|g.ram[i+1].to_u64()}
@@ -193,6 +194,7 @@ pub fn megaRead(mut g:Mega,a:u64)->u64 {
 }
 pub fn megaRead8(mut g:Mega,a:u64)->u64 {
  if g.neo.on {let v=neoRead(mut g,a&0xfffffe);return if (a&1)==0 {v>>8} else {v&255}}
+ if g.scsp.on {let v=satSoundGet(mut g,a&0xfffffe);return if (a&1)==0 {v>>8} else {v&255}}
  if g.sub {return subRead8(mut g,a)}
  if a>=0xa00000 && a<0xa10000 && !g.flat {
   if !g.held || g.reset {return 0}
@@ -203,6 +205,7 @@ pub fn megaRead8(mut g:Mega,a:u64)->u64 {
 }
 pub fn megaWrite8(mut g:Mega,a:u64,v:u64) {
  if g.neo.on {neoByte(mut g,a,v);return}
+ if g.scsp.on {satSoundPut(mut g,a&0xfffffe,if (a&1)==0 {0xff00} else {255},if (a&1)==0 {v<<8} else {v});return}
  if g.flat {g.ram[a]=v.to_u8();return}
  if g.sub {subWrite8(mut g,a,v);return}
  if a>=0xe00000 {g.ram[a&65535]=v.to_u8();return}
@@ -251,6 +254,7 @@ pub fn megaWrite8(mut g:Mega,a:u64,v:u64) {
 }
 pub fn megaWrite(mut g:Mega,a:u64,v:u64) {
  if g.neo.on {neoWrite(mut g,a,v);return}
+ if g.scsp.on {satSoundPut(mut g,a,65535,v);return}
  if g.flat {g.ram[a]=(v>>8).to_u8();g.ram[a+1]=(v&255).to_u8();return}
  if g.sub {subWrite(mut g,a,v);return}
  if a>=0xe00000 {let i=a&65535;g.ram[i]=(v>>8).to_u8();g.ram[i+1]=(v&255).to_u8();return}
@@ -274,8 +278,8 @@ pub fn megaWrite(mut g:Mega,a:u64,v:u64) {
  // Sound memory takes the upper half of a word. Other registers take either.
  if a>=0xa00000 && a<0xa10000 || a==0xa11100 || a==0xa11200 {megaWrite8(mut g,a,v>>8)} else {megaWrite8(mut g,a+1,v&255)}
 }
-pub fn megaLevel(g:Mega)->u64 {if g.neo.on {neoLevel(g)} else if g.flat {0} else if g.sub {cdLevel(g)} else {mdpLevel(g.vdp)}}
-pub fn megaTaken(mut g:Mega,level:u64) {if g.neo.on {return};if g.sub {cdTaken(mut g,level)} else {mdpTaken(mut g.vdp,level)}}
+pub fn megaLevel(g:Mega)->u64 {if g.neo.on {neoLevel(g)} else if g.scsp.on {satSoundLevel(g)} else if g.flat {0} else if g.sub {cdLevel(g)} else {mdpLevel(g.vdp)}}
+pub fn megaTaken(mut g:Mega,level:u64) {if g.neo.on || g.scsp.on {return};if g.sub {cdTaken(mut g,level)} else {mdpTaken(mut g.vdp,level)}}
 
 // Bits from the shell: Right, Left, Up, Down, C, B, Mode, Start, A, X, Y, Z.
 priv fn megaPad(pad:u64,p:Port68,three:bool)->u64 {

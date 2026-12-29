@@ -12,6 +12,10 @@ pub struct Sh2 {
  asked:u64=0, mask:u64=0, inner:u64=0, level:u64=0, vector:u64=0,
  // Registers on the chip by address, and the cache used as plain memory.
  chip:Vec<u8> = [], cache:Vec<u16> = [],
+ // A short loop the second processor waits in, as its cache holds it. Some games load a new
+ // program over such a loop, and the console does not notice.
+ loopAt:u64=0, loopTo:u64=0, loopOps:Vec<u16> = [],
+ outer:u64=0, outerVector:u64=0,
  free:u64=0, freeAt:u64=0, guard:u64=0, guardAt:u64=0, ready:u64=0, due:u64=0
 }
 const SH_T:u64=1
@@ -19,14 +23,51 @@ const NEVER:u64=0xffffffffffffff
 pub fn startSh2(mut c:Sh2,slave:bool) {
  let ticks=c.ticks
  c=Sh2{r:Vec.filled<u64>(16,0),chip:Vec.filled<u8>(512,0),cache:Vec.filled<u16>(2048,0),slave:slave,ticks:ticks,freeAt:ticks,due:NEVER}
- c.chip[0x1e4]=0
- c.chip[0x11]=0
+ // What the maker's manual gives after a reset. A game may tell the processors apart by the sign of 1e2.
+ c.chip[0x1e2]=3
+ c.chip[0x1e3]=0xf0
+ c.chip[0x1e7]=0xfc
+ c.chip[0x1ea]=0xaa
+ c.chip[0x1eb]=0xff
  c.chip[0x14]=255
  c.chip[0x15]=255
  c.chip[4]=0x84
 }
 priv fn setT(mut c:Sh2,on:bool) {c.sr=(c.sr&0x3fe)|if on {1} else {0}}
 
+// The outside of the processor. The 32X and the Saturn each give their own.
+pub trait ShBus {
+ fn busRead(mut m:Self,mut c:Sh2,rom:Vec<u8>,a:u64,z:u64)->u64
+ fn busWrite(mut m:Self,mut c:Sh2,rom:Vec<u8>,a:u64,z:u64,v:u64)
+ fn busFetch(mut m:Self,mut c:Sh2,rom:Vec<u8>,a:u64)->u64
+ // Words that wait for the memory mover.
+ fn busFeed(mut m:Self,mut c:Sh2,rom:Vec<u8>)
+ // An interrupt from outside was accepted.
+ fn busTaken(mut m:Self,mut c:Sh2,level:u64)
+ // An instruction of our own start-up program.
+ fn busCall(mut m:Self,mut c:Sh2,rom:Vec<u8>,op:u64)->bool
+}
+impl ShBus for Mars {
+ fn busRead(mut m:Mars,mut c:Sh2,rom:Vec<u8>,a:u64,z:u64)->u64 {
+  if z==1 {return shWord(mut c,mut m,rom,a&0xfffffffe)}
+  if z==2 {
+   let hi=shWord(mut c,mut m,rom,a&0xfffffffc)
+   return (hi<<16)|shWord(mut c,mut m,rom,(a&0xfffffffc)|2)
+  }
+  let w=shWord(mut c,mut m,rom,a&0xfffffffe)
+  if (a&1)==0 {w>>8} else {w&255}
+ }
+ fn busWrite(mut m:Mars,mut c:Sh2,rom:Vec<u8>,a:u64,z:u64,v:u64) {marsStore(mut c,mut m,a,z,v)}
+ fn busFetch(mut m:Mars,mut c:Sh2,rom:Vec<u8>,a:u64)->u64 {
+  let part=a>>24
+  if part==6 {return m.sdram[(a>>1)&0x1ffff].to_u64()}
+  if part==2 {return marsRom(m,rom,a)}
+  shWord(mut c,mut m,rom,a&0xfffffffe)
+ }
+ fn busFeed(mut m:Mars,mut c:Sh2,rom:Vec<u8>) {if m.queue.len()>0 {shFeed(mut c,mut m,rom)}}
+ fn busTaken(mut m:Mars,mut c:Sh2,level:u64) {if level==14 {c.asked&=15;shLevel(mut c)}}
+ fn busCall(mut m:Mars,mut c:Sh2,rom:Vec<u8>,op:u64)->bool {false}
+}
 // The part of the bus both sizes share: which device an address belongs to.
 priv fn shWord(mut c:Sh2,mut m:Mars,rom:Vec<u8>,a:u64)->u64 {
  let zone=a>>29
@@ -45,29 +86,7 @@ priv fn shWord(mut c:Sh2,mut m:Mars,rom:Vec<u8>,a:u64)->u64 {
  }
  0
 }
-priv fn shRead(mut c:Sh2,mut m:Mars,rom:Vec<u8>,a:u64,z:u64)->u64 {
- if z==1 {return shWord(mut c,mut m,rom,a&0xfffffffe)}
- if z==2 {
-  if (a>>29)==7 {return shChipLong(mut c,a&0x1fc)}
-  let hi=shWord(mut c,mut m,rom,a&0xfffffffc)
-  return (hi<<16)|shWord(mut c,mut m,rom,(a&0xfffffffc)|2)
- }
- if (a>>29)==7 {return shChip(mut c,a&0x1ff)}
- let w=shWord(mut c,mut m,rom,a&0xfffffffe)
- if (a&1)==0 {w>>8} else {w&255}
-}
-priv fn shWrite(mut c:Sh2,mut m:Mars,rom:Vec<u8>,a:u64,z:u64,v:u64) {
- let zone=a>>29
- if zone>=2 {
-  if zone==7 {shChipWrite(mut c,mut m,rom,a&0x1ff,z,v)}
-  else if zone==6 {
-   let i=(a>>1)&2047
-   if z==2 {c.cache[i&2046]=(v>>16).to_u16();c.cache[i|1]=(v&65535).to_u16()}
-   else if z==1 {c.cache[i]=v.to_u16()}
-   else {let old=c.cache[i].to_u64();c.cache[i]=(if (a&1)==0 {(v<<8)|(old&255)} else {(old&0xff00)|v}).to_u16()}
-  }
-  return
- }
+priv fn marsStore(mut c:Sh2,mut m:Mars,a:u64,z:u64,v:u64) {
  let part=(a>>24)&31
  if part==6 {
   let i=(a>>1)&0x1ffff
@@ -88,6 +107,32 @@ priv fn shWrite(mut c:Sh2,mut m:Mars,rom:Vec<u8>,a:u64,z:u64,v:u64) {
  }
 }
 
+priv fn shRead<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,a:u64,z:u64)->u64 {
+ let zone=a>>29
+ if zone<2 {return ShBus.busRead(mut m,mut c,rom,a,z)}
+ if zone==7 {return if z==2 {shChipLong(mut c,a&0x1fc)} else if z==1 {(shChip(mut c,a&0x1fe)<<8)|shChip(mut c,(a&0x1fe)|1)} else {shChip(mut c,a&0x1ff)}}
+ if zone==6 {
+  let i=(a>>1)&2047
+  if z==2 {return (c.cache[i&2046].to_u64()<<16)|c.cache[i|1].to_u64()}
+  let w=c.cache[i].to_u64()
+  return if z==1 {w} else if (a&1)==0 {w>>8} else {w&255}
+ }
+ 0
+}
+priv fn shWrite<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,a:u64,z:u64,v:u64) {
+ let zone=a>>29
+ if zone>=2 {
+  if zone==7 {shChipWrite(mut c,mut m,rom,a&0x1ff,z,v)}
+  else if zone==6 {
+   let i=(a>>1)&2047
+   if z==2 {c.cache[i&2046]=(v>>16).to_u16();c.cache[i|1]=(v&65535).to_u16()}
+   else if z==1 {c.cache[i]=v.to_u16()}
+   else {let old=c.cache[i].to_u64();c.cache[i]=(if (a&1)==0 {(v<<8)|(old&255)} else {(old&0xff00)|v}).to_u16()}
+  }
+  return
+ }
+ ShBus.busWrite(mut m,mut c,rom,a,z,v)
+}
 // Registers on the chip. Byte 0 is address FFFFFE00.
 priv fn chipWord(c:Sh2,at:u64)->u64 {(c.chip[at].to_u64()<<8)|c.chip[at+1].to_u64()}
 priv fn chipLong(c:Sh2,at:u64)->u64 {(chipWord(c,at)<<16)|chipWord(c,at+2)}
@@ -126,7 +171,7 @@ priv fn shTimers(mut c:Sh2) {
  } else {c.guardAt=c.ticks;c.guard=0}
  let on=c.inner&3
  if (c.chip[0x80]&0xa0)==0xa0 {on|=4}
- if (c.chip[0x10]&c.chip[0x11]&14)!=0 {on|=8}
+ if (c.chip[0x10]&c.chip[0x11]&0x8e)!=0 {on|=8}
  c.inner=on
  c.due=NEVER
  if (c.chip[0x80]&0x60)==0x20 {c.due=c.guardAt+(256-c.guard)*guardStep(c)}
@@ -146,6 +191,7 @@ pub fn shLevel(mut c:Sh2) {
   c.level=if on>=16 {14} else if on>=8 {12} else if on>=4 {10} else if on>=2 {8} else {6}
   c.vector=64+c.level/2
  }
+ if c.outer>c.level {c.level=c.outer;c.vector=c.outerVector}
  if c.inner==0 {return}
  let ipra=chipWord(c,0xe2)
  for i in 0..4 {
@@ -154,7 +200,7 @@ pub fn shLevel(mut c:Sh2) {
   if want>c.level {
    c.level=want
    c.vector=if i==0 {(if (c.chip[0x18f]&6)==6 {c.chip[0x1a3]} else {c.chip[0x1ab]}).to_u64()} else if i==1 {c.chip[0x10f].to_u64()} else if i==2 {c.chip[0xe4].to_u64()}
-   else if (c.chip[0x11]&2)!=0 && (c.chip[0x10]&2)!=0 {c.chip[0x68].to_u64()} else {c.chip[0x67].to_u64()}
+   else if (c.chip[0x11]&c.chip[0x10]&128)!=0 {c.chip[0x66].to_u64()} else if (c.chip[0x11]&2)!=0 && (c.chip[0x10]&2)!=0 && (c.chip[0x11]&c.chip[0x10]&12)==0 {c.chip[0x68].to_u64()} else {c.chip[0x67].to_u64()}
   }
  }
 }
@@ -215,7 +261,7 @@ priv fn shDivide(mut c:Sh2,wide:bool) {
   if (c.chip[0x10b]&2)!=0 {c.inner|=2;shLevel(mut c)}
  }
 }
-priv fn shChipWrite(mut c:Sh2,mut m:Mars,rom:Vec<u8>,at:u64,z:u64,v:u64) {
+priv fn shChipWrite<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,at:u64,z:u64,v:u64) {
  if at>=0x100 {
   // Word and byte writes are rare here and change part of the register.
   let base=at&0x1fc
@@ -277,6 +323,7 @@ priv fn shChipWrite(mut c:Sh2,mut m:Mars,rom:Vec<u8>,at:u64,z:u64,v:u64) {
  }
  if at==0x80 || at==0x81 {return}
  c.chip[at]=v.to_u8()
+ if at==0x92 {c.loopTo=0}
  if at==0x60 || at==0xe2 || at==0xe3 {shLevel(mut c)}
  else if at==0x71 || at==0x72 {shMove(mut c,mut m,rom)}
 }
@@ -289,7 +336,7 @@ priv fn shFinished(mut c:Sh2) {
 }
 priv fn moverReady(c:Sh2,at:u64)->bool {(c.chip[at+15]&3)==1 && (c.chip[0x1b3]&1)==1}
 // Moves one unit and tells whether more are left.
-priv fn shUnit(mut c:Sh2,mut m:Mars,rom:Vec<u8>,at:u64)->bool {
+priv fn shUnit<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,at:u64)->bool {
  let how=chipLong(c,at+12)
  let size=(how>>10)&3
  let from=chipLong(c,at)
@@ -325,11 +372,11 @@ priv fn shUnit(mut c:Sh2,mut m:Mars,rom:Vec<u8>,at:u64)->bool {
  true
 }
 // Transfers that wait for nobody run at once and charge their time.
-priv fn shMove(mut c:Sh2,mut m:Mars,rom:Vec<u8>) {
+priv fn shMove<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>) {
  for at in [0x180u64,0x190] {
   if moverReady(c,at) && (c.chip[at+14]&2)!=0 {while shUnit(mut c,mut m,rom,at) {}}
  }
- if m.queue.len()>0 {shFeed(mut c,mut m,rom)}
+ ShBus.busFeed(mut m,mut c,rom)
 }
 // Words the 68000 sends along arrive through channel 0.
 pub fn shFeed(mut c:Sh2,mut m:Mars,rom:Vec<u8>) {
@@ -350,21 +397,23 @@ pub fn shSound(mut c:Sh2,mut m:Mars,rom:Vec<u8>) {
  c.ticks=now
 }
 
-priv fn shFetch(mut c:Sh2,mut m:Mars,rom:Vec<u8>)->u64 {
+priv fn shFetch<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>)->u64 {
  let a=c.pc
  c.pc=(a+2)&ALL
  c.ticks+=1
- let part=a>>24
- if part==6 {return m.sdram[(a>>1)&0x1ffff].to_u64()}
- if part==2 {return marsRom(m,rom,a)}
- shWord(mut c,mut m,rom,a&0xfffffffe)
+ if c.loopTo!=0 {
+  if a>=c.loopAt && a<c.loopTo {return c.loopOps[(a-c.loopAt)/2].to_u64()}
+  c.loopTo=0
+ }
+ if a>=0x40000000 {return shRead(mut c,mut m,rom,a&0xfffffffe,1)}
+ ShBus.busFetch(mut m,mut c,rom,a)
 }
-priv fn shPush(mut c:Sh2,mut m:Mars,rom:Vec<u8>,v:u64) {
+priv fn shPush<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,v:u64) {
  let sp=less32(c.r[15],4)
  c.r[15]=sp
  shWrite(mut c,mut m,rom,sp,2,v)
 }
-priv fn shEnter(mut c:Sh2,mut m:Mars,rom:Vec<u8>,vector:u64,back:u64) {
+priv fn shEnter<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,vector:u64,back:u64) {
  let sr=c.sr
  shPush(mut c,mut m,rom,sr)
  shPush(mut c,mut m,rom,back)
@@ -372,14 +421,24 @@ priv fn shEnter(mut c:Sh2,mut m:Mars,rom:Vec<u8>,vector:u64,back:u64) {
  c.pc=shRead(mut c,mut m,rom,at,2)
  c.ticks+=8
 }
+// Notes a short loop as it goes round. to is its start and over the end of its branch.
+priv fn shLoop<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,to:u64,over:u64) {
+ if !c.slave || to>=over || over-to>64 || over>=0x20000000 || (c.chip[0x92]&1)==0 || c.loopTo!=0 {return}
+ let now=c.ticks
+ c.loopOps.clear()
+ for i in 0..(over-to)/2 {c.loopOps.push(ShBus.busFetch(mut m,mut c,rom,to+i*2).to_u16())}
+ c.ticks=now
+ c.loopAt=to
+ c.loopTo=over
+}
 // Branches run the instruction behind them before they land.
-priv fn shJump(mut c:Sh2,mut m:Mars,rom:Vec<u8>,to:u64) {
+priv fn shJump<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,to:u64) {
  let op=shFetch(mut c,mut m,rom)
  c.pc=to&ALL
  c.ticks+=1
  shRun(mut c,mut m,rom,op)
 }
-pub fn runSh2(mut c:Sh2,mut m:Mars,rom:Vec<u8>,goal:u64) {
+pub fn runSh2<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,goal:u64) {
  if c.held {if c.ticks<goal {c.ticks=goal};return}
  while c.ticks<goal {
   if c.ticks>=c.due {shTimers(mut c)}
@@ -389,15 +448,15 @@ pub fn runSh2(mut c:Sh2,mut m:Mars,rom:Vec<u8>,goal:u64) {
    let back=c.pc
    c.asleep=false
    shEnter(mut c,mut m,rom,vector,back)
-   c.sr=(c.sr&0x30f)|(level<<4)
-   if level==14 {c.asked&=15;shLevel(mut c)}
+   c.sr=(c.sr&0x30f)|((if level>15 {15} else {level})<<4)
+   if c.outer!=0 || level==14 {ShBus.busTaken(mut m,mut c,level)}
   }
   if c.asleep {c.ticks=if c.due<goal {c.due} else {goal};continue}
   let op=shFetch(mut c,mut m,rom)
   shRun(mut c,mut m,rom,op)
  }
 }
-priv fn shRun(mut c:Sh2,mut m:Mars,rom:Vec<u8>,op:u64) {
+priv fn shRun<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,op:u64) {
  let line=op>>12
  let n=(op>>8)&15
  let k=(op>>4)&15
@@ -454,9 +513,14 @@ priv fn shRun(mut c:Sh2,mut m:Mars,rom:Vec<u8>,op:u64) {
   else if n==5 {let at=sum32(c.r[k],d*2);c.r[0]=widen16(shRead(mut c,mut m,rom,at,1))}
   else if n==8 {setT(mut c,c.r[0]==widen8(op&255))}
   else if n==9 || n==11 {
-   if ((c.sr&1)!=0)==(n==9) {c.pc=(c.pc+2+widen8(op&255)*2)&ALL;c.ticks+=2}
+   if ((c.sr&1)!=0)==(n==9) {
+    let over=c.pc
+    c.pc=(c.pc+2+widen8(op&255)*2)&ALL
+    c.ticks+=2
+    if c.pc<over {let to=c.pc;shLoop(mut c,mut m,rom,to,over)}
+   }
   } else if n==13 || n==15 {
-   if ((c.sr&1)!=0)==(n==13) {let to=c.pc+2+widen8(op&255)*2;shJump(mut c,mut m,rom,to)}
+   if ((c.sr&1)!=0)==(n==13) {let over=c.pc+2;let to=c.pc+2+widen8(op&255)*2;shJump(mut c,mut m,rom,to);if (to&ALL)<over {shLoop(mut c,mut m,rom,to&ALL,over)}}
   } else {shIllegal(mut c,mut m,rom)}
  }
  else if line==13 {let at=((c.pc+2)&0xfffffffc)+(op&255)*4;c.r[n]=shRead(mut c,mut m,rom,at&ALL,2)}
@@ -466,8 +530,10 @@ priv fn shRun(mut c:Sh2,mut m:Mars,rom:Vec<u8>,op:u64) {
   let by=op&0xfff
   if by>=0x800 {by+=0xfffff000}
   let to=c.pc+2+by*2
+  let over=c.pc+2
   if line==11 {c.pr=(c.pc+2)&ALL}
   shJump(mut c,mut m,rom,to)
+  if line==10 && (to&ALL)<over {shLoop(mut c,mut m,rom,to&ALL,over)}
  }
  else if line==4 {shSystem(mut c,mut m,rom,op,n,k)}
  else if line==0 {shIndexed(mut c,mut m,rom,op,n,k)}
@@ -488,9 +554,17 @@ priv fn shRun(mut c:Sh2,mut m:Mars,rom:Vec<u8>,op:u64) {
    if n==12 {setT(mut c,(v&i)==0)} else {shWrite(mut c,mut m,rom,at,0,if n==13 {v&i} else if n==14 {v^i} else {v|i})}
   }
  }
- else {shIllegal(mut c,mut m,rom)}
+ else if !ShBus.busCall(mut m,mut c,rom,op) {shIllegal(mut c,mut m,rom)}
 }
-priv fn shIllegal(mut c:Sh2,mut m:Mars,rom:Vec<u8>) {let back=less32(c.pc,2);shEnter(mut c,mut m,rom,4,back)}
+// The other processor pulled the input line of the free timer.
+pub fn shCapture(mut c:Sh2) {
+ shTimers(mut c)
+ c.chip[0x18]=(c.free>>8).to_u8()
+ c.chip[0x19]=(c.free&255).to_u8()
+ c.chip[0x11]|=128
+ shTimers(mut c)
+}
+priv fn shIllegal<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>) {let back=less32(c.pc,2);shEnter(mut c,mut m,rom,4,back)}
 priv fn shMath(mut c:Sh2,op:u64,n:u64,k:u64) {
  let a=c.r[n]
  let v=c.r[k]
@@ -544,7 +618,7 @@ priv fn shGather(mut c:Sh2,p:i64) {
  c.low=low32(sum)
  c.high=low32(sum>>32)
 }
-priv fn shIndexed(mut c:Sh2,mut m:Mars,rom:Vec<u8>,op:u64,n:u64,k:u64) {
+priv fn shIndexed<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,op:u64,n:u64,k:u64) {
  let f=op&15
  if f>=4 && f<7 {let at=sum32(c.r[n],c.r[0]);let v=c.r[k]&sized(f-4);shWrite(mut c,mut m,rom,at,f-4,v)}
  else if f>=12 && f<15 {let at=sum32(c.r[k],c.r[0]);c.r[n]=widen(shRead(mut c,mut m,rom,at,f-12),f-12)}
@@ -583,7 +657,7 @@ priv fn shIndexed(mut c:Sh2,mut m:Mars,rom:Vec<u8>,op:u64,n:u64,k:u64) {
  }
  else {shIllegal(mut c,mut m,rom)}
 }
-priv fn shSystem(mut c:Sh2,mut m:Mars,rom:Vec<u8>,op:u64,n:u64,k:u64) {
+priv fn shSystem<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,op:u64,n:u64,k:u64) {
  let f=op&15
  let a=c.r[n]
  if f==0 {
@@ -652,6 +726,6 @@ priv fn shControl(mut c:Sh2,kind:bool,k:u64,v:u64) {
 pub fn validSh2(c:Sh2,now:u64)->bool {
  if !within(c.r,16,ALL) || c.pc>ALL || c.pr>ALL || c.gbr>ALL || c.vbr>ALL || c.high>ALL || c.low>ALL || c.sr>0x3ff || c.ticks>now+200000000 || c.ticks+400000000<now ||
  c.asked>31 || c.mask>15 || c.inner>15 || c.level>15 || c.vector>255 || c.chip.len()!=512 || c.cache.len()!=2048 || c.free>65535 || c.guard>255 ||
- c.freeAt>c.ticks || c.guardAt>c.ticks || c.ready>c.ticks+100 {return false}
+ c.freeAt>c.ticks || c.guardAt>c.ticks || c.loopTo>ALL || c.loopAt>c.loopTo || (c.loopTo-c.loopAt)/2>c.loopOps.len() || c.ready>c.ticks+100 {return false}
  true
 }

@@ -1,0 +1,572 @@
+namespace orbit
+
+// Sega Saturn: memory map, the system controller with its transfers, timers and
+// interrupts, the peripheral controller, and the frame loop. Time counts in
+// cycles of the two main processors.
+@derive(std.Json)
+pub struct Saturn {
+ master:Sh2=Sh2{}, slave:Sh2=Sh2{}, b:Board=Board{}, fixed:SatParts=SatParts{},
+ now:u64=0, started:u64=0, line:u64=0, name:str="", mark:str="", cardAt:str="", own:bool=true
+}
+// Left out of snapshots.
+@derive(std.Json)
+pub struct SatParts {rom:Vec<u8> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = [], art:Vec<u8> = []}
+// Everything both processors share.
+@derive(std.Json)
+pub struct Board {
+ high:Vec<u16> = [], low:Vec<u16> = [], extra:Vec<u16> = [], backup:Vec<u8> = [], changed:bool=false,
+ scu:Scu=Scu{}, smpc:Smpc=Smpc{}, v1:Vdp1=Vdp1{}, v2:Vdp2=Vdp2{}, cd:SatCd=SatCd{}, disc:Disc=Disc{}, side:Mega=Mega{}, brain:ScuDsp=ScuDsp{}, bios:SatBios=SatBios{},
+ // The earliest moment at which something outside the processors happens.
+ now:u64=0, due:u64=0, capture:u64=0, wake:bool=false, rest:bool=false, slaveAsk:u64=0, nmi:bool=false,
+ european:bool=false, area:u64=4, wide:bool=false, fast:bool=false
+}
+@derive(std.Json)
+pub struct Scu {
+ reg:Vec<u32> = [], state:u64=0, count:u64=0, timer1:u64=NEVER,
+ // When each transfer reports that it is done.
+ ends:Vec<u64> = [], picked:u64=99, busy:bool=false
+}
+@derive(std.Json)
+pub struct Smpc {
+ reg:Vec<u8> = [], memory:Vec<u8> = [], command:u64=0, at:u64=NEVER, more:bool=false, reset:bool=false,
+ pads:Vec<u64> = [], clock:u64=0, soundOn:bool=false, turn:u64=0
+}
+pub const SAT_CLOCK:u64=28636360
+pub const SAT_PAL:u64=28437500
+pub fn satLine(b:Board)->u64 {if b.wide {1820} else {1708}}
+pub fn satLines(b:Board)->u64 {if b.european {313} else {263}}
+priv fn satTall(b:Board)->u64 {let n=(b.v2.reg[0]>>4)&3;if n==0 {224} else if n==1 {240} else if b.european {256} else {240}}
+pub fn startBoard(mut b:Board) {
+ let saves=std.mem.replace(mut b.backup,[])
+ let disc=std.mem.replace(mut b.disc,Disc{})
+ b=Board{european:b.european,area:b.area,fast:b.fast,due:NEVER}
+ b.disc=move disc
+ b.backup=if saves.len()==32768 {saves} else {freshBackup()}
+ b.high=Vec.filled<u16>(524288,0)
+ b.low=Vec.filled<u16>(524288,0)
+ b.scu.reg=Vec.filled<u32>(64,0)
+ b.scu.reg[0x28]=0xbfff
+ b.scu.ends=[NEVER,NEVER,NEVER]
+ b.smpc.reg=Vec.filled<u8>(128,0)
+ b.smpc.memory=[0,0,0,0]
+ b.smpc.pads=[0,0]
+ startVdp1(mut b.v1)
+ startVdp2(mut b.v2)
+ startSatCd(mut b)
+ startSatSound(mut b.side)
+ startBrain(mut b.brain)
+}
+
+// Memory as the transfers and both processors see it. a is a 27-bit address.
+pub fn satRead(mut b:Board,a:u64,z:u64)->u64 {
+ if a>=0x6000000 {return pickWords(b.high,a&0xfffff,z)}
+ if a>=0x200000 && a<0x300000 {return pickWords(b.low,a&0xfffff,z)}
+ if a>=0x5fe0000 && a<0x5ff0000 {
+  let v=scuRead(mut b,a&0xfc)
+  return if z==2 {v} else if z==1 {(v>>((2-(a&2))*8))&65535} else {(v>>((3-(a&3))*8))&255}
+ }
+ if z==2 {let hi=satWord(mut b,a&0x7fffffc);return (hi<<16)|satWord(mut b,(a&0x7fffffc)|2)}
+ let w=satWord(mut b,a&0x7fffffe)
+ if z==1 {w} else if (a&1)==0 {w>>8} else {w&255}
+}
+priv fn pickWords(m:Vec<u16>,a:u64,z:u64)->u64 {
+ let i=a>>1
+ if z==2 {return (m[i&0x7fffe].to_u64()<<16)|m[i|1].to_u64()}
+ let w=m[i].to_u64()
+ if z==1 {w} else if (a&1)==0 {w>>8} else {w&255}
+}
+priv fn storeWords(mut m:Vec<u16>,a:u64,z:u64,v:u64) {
+ let i=a>>1
+ if z==2 {m[i&0x7fffe]=(v>>16).to_u16();m[i|1]=(v&65535).to_u16()}
+ else if z==1 {m[i]=v.to_u16()}
+ else {let old=m[i].to_u64();m[i]=(if (a&1)==0 {(v<<8)|(old&255)} else {(old&0xff00)|v}).to_u16()}
+}
+priv fn satWord(mut b:Board,a:u64)->u64 {
+ let part=a>>20
+ if part==0x5c {return if a<0x5c80000 {b.v1.ram[(a>>1)&0x3ffff].to_u64()} else {b.v1.draw[(a>>1)&0x1ffff].to_u64()}}
+ if part==0x5e {return b.v2.ram[(a>>1)&0x3ffff].to_u64()}
+ if part==0x5f {return if a<0x5f80000 {b.v2.colors[(a>>1)&0x7ff].to_u64()} else {vdp2Reg(b,(a>>1)&255)}}
+ if part==0x5a {let i=a&0x7fffe;return (b.side.ram[i].to_u64()<<8)|b.side.ram[i+1].to_u64()}
+ if part==0x5b {return scspRead(mut b.side.scsp,a&0xffe)}
+ if part==0x5d {return vdp1Reg(b.v1,(a>>1)&15)}
+ if part==0x58 {return cdWord(mut b,a)}
+ if part==1 {
+  if a<0x180000 {return 0xff00|smpcRead(mut b,(a&127)|1)}
+  return 0xff00|b.backup[(a>>1)&0x7fff].to_u64()
+ }
+ // A memory cartridge of four megabytes, made on its first use.
+ if a>=0x2400000 && a<0x2800000 {return if b.extra.len()>0 {b.extra[(a>>1)&0x1fffff].to_u64()} else {0xffff}}
+ if part>=0x40 && part<0x50 {return 0xff5c}
+ if part>=0x20 && part<0x40 {return 0xffff}
+ 0
+}
+pub fn satWrite(mut b:Board,a:u64,z:u64,v:u64) {
+ if a>=0x6000000 {storeWords(mut b.high,a&0xfffff,z,v);return}
+ if a>=0x200000 && a<0x300000 {storeWords(mut b.low,a&0xfffff,z,v);return}
+ if a>=0x5fe0000 && a<0x5ff0000 {
+  let at=a&0xfc
+  let all=v
+  if z<2 {
+   let shift=if z==1 {(2-(a&2))*8} else {(3-(a&3))*8}
+   all=(b.scu.reg[at/4].to_u64()&(ALL^(sized(z)<<shift)))|(v<<shift)
+  }
+  scuWrite(mut b,at,all)
+  return
+ }
+ if z==2 {satPut(mut b,a&0x7fffffc,65535,v>>16);satPut(mut b,(a&0x7fffffc)|2,65535,v&65535)}
+ else if z==1 {satPut(mut b,a&0x7fffffe,65535,v)}
+ else if (a&1)==0 {satPut(mut b,a,0xff00,v<<8)} else {satPut(mut b,a-1,255,v)}
+}
+// Writes the parts of one word that the mask names.
+priv fn masked16(old:u16,mask:u64,v:u64)->u16 {if mask==65535 {v.to_u16()} else {((old.to_u64()&(65535^mask))|(v&mask)).to_u16()}}
+priv fn satPut(mut b:Board,a:u64,mask:u64,v:u64) {
+ let part=a>>20
+ if part==0x5c {
+  if a<0x5c80000 {let i=(a>>1)&0x3ffff;b.v1.ram[i]=masked16(b.v1.ram[i],mask,v)} else {let i=(a>>1)&0x1ffff;b.v1.draw[i]=masked16(b.v1.draw[i],mask,v)}
+ } else if part==0x5e {let i=(a>>1)&0x3ffff;b.v2.ram[i]=masked16(b.v2.ram[i],mask,v)}
+ else if part==0x5f {
+  if a<0x5f80000 {let i=(a>>1)&0x7ff;b.v2.colors[i]=masked16(b.v2.colors[i],mask,v);setInk(mut b.v2,i)} else {
+   let i=(a>>1)&255
+   let was=b.v2.reg[i].to_u64()
+   b.v2.reg[i]=masked16(b.v2.reg[i],mask,v)
+   if i==7 && ((was^b.v2.reg[i].to_u64())&0x3000)!=0 {for k in 0..2048 {setInk(mut b.v2,k)}}
+  }
+ } else if part==0x5a {
+  let i=a&0x7fffe
+  if (mask&0xff00)!=0 {b.side.ram[i]=((v>>8)&255).to_u8()}
+  if (mask&255)!=0 {b.side.ram[i+1]=(v&255).to_u8()}
+ } else if part==0x5b {scspWrite(mut b.side,a&0xffe,mask,v)}
+ else if part==0x5d {
+  let i=(a>>1)&15
+  vdp1Write(mut b.v1,i,v&mask)
+  if i==2 && (v&3)==1 {vdp1Start(mut b)}
+ } else if part==0x58 {cdPut(mut b,a,mask,v)}
+ else if part==1 {
+  if (mask&255)==0 {return}
+  if a<0x180000 {smpcWrite(mut b,(a&127)|1,v&255)} else {
+   let i=(a>>1)&0x7fff
+   if b.backup[i].to_u64()!=(v&255) {b.backup[i]=(v&255).to_u8();b.changed=true}
+  }
+ } else if part>=0x10 && part<0x20 {b.capture|=if a<0x1800000 {2} else {1}}
+ else if a>=0x2400000 && a<0x2800000 {
+  if b.extra.len()==0 {b.extra=Vec.filled<u16>(0x200000,0)}
+  let i=(a>>1)&0x1fffff
+  b.extra[i]=masked16(b.extra[i],mask,v)
+ }
+}
+priv fn satCost(a:u64)->u64 {
+ if a>=0x5800000 {return if a<0x5900000 {16} else {12}}
+ if a<0x100000 {return 4}
+ if a<0x200000 {return 16}
+ if a<0x300000 {return 3}
+ 8
+}
+impl ShBus for Board {
+ fn busRead(mut m:Board,mut c:Sh2,rom:Vec<u8>,at:u64,z:u64)->u64 {
+  let a=at&0x7ffffff
+  if a>=0x6000000 {c.ticks+=if (at>>29)==1 {5} else {1};return pickWords(m.high,a&0xfffff,z)}
+  c.ticks+=satCost(a)
+  if a<0x100000 {
+   let i=a&(rom.len()-1)
+   if z==2 {return long(rom,i&0xffffc)}
+   if z==1 {return (rom[i&0xffffe].to_u64()<<8)|rom[i|1].to_u64()}
+   return rom[i].to_u64()
+  }
+  m.now=c.ticks
+  satRead(mut m,a,z)
+ }
+ fn busWrite(mut m:Board,mut c:Sh2,rom:Vec<u8>,at:u64,z:u64,v:u64) {
+  let a=at&0x7ffffff
+  if a>=0x6000000 {c.ticks+=1;storeWords(mut m.high,a&0xfffff,z,v);return}
+  c.ticks+=if a>=0x5800000 && a<0x5fe0000 {3} else {2}
+  if a<0x100000 {return}
+  m.now=c.ticks
+  satWrite(mut m,a,z,v)
+  // A change of the masks counts from the next instruction on.
+  if a>=0x5fe0000 && !c.slave {satAsk(mut m,mut c)}
+ }
+ fn busFetch(mut m:Board,mut c:Sh2,rom:Vec<u8>,at:u64)->u64 {
+  let a=at&0x7ffffff
+  if a>=0x6000000 {return m.high[(a>>1)&0x7ffff].to_u64()}
+  if a>=0x200000 && a<0x300000 {return m.low[(a>>1)&0x7ffff].to_u64()}
+  if a<0x100000 {let i=a&(rom.len()-1)&0xffffe;return (rom[i].to_u64()<<8)|rom[i+1].to_u64()}
+  c.ticks+=8
+  satRead(mut m,a&0x7fffffe,1)
+ }
+ fn busFeed(mut m:Board,mut c:Sh2,rom:Vec<u8>) {}
+ fn busTaken(mut m:Board,mut c:Sh2,level:u64) {
+  if c.slave {
+   m.slaveAsk&=if level==6 {2} else {1}
+   c.outer=if (m.slaveAsk&1)!=0 {6} else if (m.slaveAsk&2)!=0 {2} else {0}
+   c.outerVector=if c.outer==6 {0x43} else {0x41}
+   shLevel(mut c)
+   return
+  }
+  if level==16 {m.nmi=false} else if m.scu.picked<32 && level==c.outer {m.scu.state&=ALL^(1<<m.scu.picked)}
+  satAsk(mut m,mut c)
+ }
+ fn busCall(mut m:Board,mut c:Sh2,rom:Vec<u8>,op:u64)->bool {
+  if (c.pc&0x7ffffff)>=0x100000 {return false}
+  satCall(mut m,mut c,rom,op)
+ }
+}
+
+// Interrupts. The numbers are the bits of the status register.
+const ASK_LEVEL:Vec<u8> = [15,14,13,12,11,10,9,8,8,6,6,5,3,2,0,0,7,7,7,7,4,4,4,4,1,1,1,1,1,1,1,1]
+priv fn satAsk(mut b:Board,mut c:Sh2) {
+ let mask=b.scu.reg[0x28].to_u64()
+ let open=(ALL^mask)&0x3fff
+ if (mask&0x8000)==0 {open|=0xffff0000}
+ let on=b.scu.state&open
+ let level:u64=0
+ b.scu.picked=99
+ if on!=0 {
+  for i in 0..32 {
+   if (on&(1<<i))!=0 && ASK_LEVEL[i].to_u64()>level {level=ASK_LEVEL[i].to_u64();b.scu.picked=i}
+  }
+ }
+ let vector=if b.scu.picked<16 {0x40+b.scu.picked} else {0x40+(b.scu.picked&31)}
+ if b.nmi {level=16;vector=11}
+ if c.outer!=level || c.outerVector!=vector {c.outer=level;c.outerVector=vector;shLevel(mut c)}
+}
+// Something happened that can interrupt the processor and start transfers.
+pub fn satSignal(mut b:Board,i:u64) {
+ b.scu.state|=1<<i
+ let factor=if i<5 {i} else if i==6 {5} else if i==13 {6} else {9}
+ if factor==9 {return}
+ for n in 0..3 {
+  let at=n*8
+  if (b.scu.reg[at+4]&0x100)!=0 && (b.scu.reg[at+5]&7).to_u64()==factor {scuMove(mut b,n)}
+ }
+}
+priv fn scuRead(mut b:Board,at:u64)->u64 {
+ if at==0xa4 {return b.scu.state}
+ if at==0x7c {
+  let v:u64=0
+  for n in 0..3 {if b.scu.ends[n]!=NEVER {v|=0x10<<(n*4)}}
+  return v
+ }
+ if at==0x80 {return brainStatus(mut b.brain)}
+ if at==0x8c {return brainData(mut b.brain)}
+ if at==0xc8 {return 4}
+ b.scu.reg[at/4].to_u64()
+}
+priv fn scuWrite(mut b:Board,at:u64,v:u64) {
+ if at==0xa4 {b.scu.state&=v;return}
+ if at==0x80 {brainControl(mut b.brain,v);return}
+ if at==0x84 {brainProgram(mut b.brain,v);return}
+ if at==0x88 {b.brain.dataAt=v&255;return}
+ if at==0x8c {brainStore(mut b.brain,v);return}
+ b.scu.reg[at/4]=v.to_u32()
+ if at<0x60 {
+  let n=at/0x20
+  if (at&31)==0x10 && (v&0x101)==0x101 && (b.scu.reg[n*8+5]&7)==7 {scuMove(mut b,n)}
+ }
+}
+// One transfer of the system controller, at once. The report comes later.
+priv fn scuMove(mut b:Board,n:u64) {
+ // One that would start others, or itself again, is left alone.
+ if b.scu.busy {return}
+ b.scu.busy=true
+ let at=n*8
+ let from=b.scu.reg[at].to_u64()&0x7ffffff
+ let to=b.scu.reg[at+1].to_u64()&0x7ffffff
+ let top:u64=if n==0 {0xfffff} else {0xfff}
+ let count=b.scu.reg[at+2].to_u64()&top
+ let step=b.scu.reg[at+3].to_u64()
+ let mode=b.scu.reg[at+5].to_u64()
+ let add=if (step&0x100)!=0 {4u64} else {0}
+ let put=if (step&7)==0 {0u64} else {1<<(step&7)}
+ let time:u64=0
+ b.scu.reg[at+4]&=0x100
+ if (mode&0x1000000)!=0 {
+  // A list in memory: size, target and source, the last one marked.
+  let list=to
+  for _ in 0..4096 {
+   let size=satRead(mut b,list,2)&0xfffff
+   let goal=satRead(mut b,(list+4)&0x7ffffff,2)
+   let source=satRead(mut b,(list+8)&0x7ffffff,2)
+   list=(list+12)&0x7ffffff
+   let _=scuCopy(mut b,source&0x7ffffff,goal&0x7ffffff,if size==0 {0x100000} else {size},if add==0 {0} else {4},put)
+   time+=if size==0 {0x100000} else {size}
+   // A list that leads nowhere would otherwise take minutes.
+   if (source&0x80000000)!=0 || time>0x400000 {break}
+  }
+  if (mode&0x100)!=0 {b.scu.reg[at+1]=list.to_u32()}
+ } else {
+  let size=if count==0 {top+1} else {count}
+  let last=scuCopy(mut b,from,to,size,add,put)
+  time=size
+  if (mode&0x10000)!=0 {b.scu.reg[at]=(if add==0 {from} else {(from+size)&0x7ffffff}).to_u32()}
+  if (mode&0x100)!=0 {b.scu.reg[at+1]=last.to_u32()}
+ }
+ b.scu.busy=false
+ let end=b.now+time/2+32
+ b.scu.ends[n]=end
+ satDue(mut b,end)
+}
+pub fn satDue(mut b:Board,at:u64) {if at<b.due {b.due=at}}
+priv fn scuCopy(mut b:Board,source:u64,goal:u64,size:u64,add:u64,put:u64)->u64 {
+ let from=source
+ let to=goal
+ // The graphics and sound side takes one word at a time, each on its own step.
+ let words=to>=0x5a00000 && to<0x5fe0000
+ if words {
+  let left=size
+  let half:u64=0
+  let k:u64=0
+  while left>0 {
+   let v=half
+   // A source that stays in place is read as whole longs.
+   if add==0 {if (k&1)==0 {let w=satRead(mut b,from,2);v=w>>16;half=w&65535}}
+   else {
+    v=if (from&1)==0 {satRead(mut b,from,1)} else {(satRead(mut b,from,0)<<8)|satRead(mut b,(from+1)&0x7ffffff,0)}
+    from=(from+2)&0x7ffffff
+   }
+   if left==1 {satWrite(mut b,to,0,v>>8);left=0} else {satWrite(mut b,to&0x7fffffe,1,v);left-=2}
+   to=(to+put)&0x7ffffff
+   k+=1
+  }
+  return to
+ }
+ let left=size
+ // Both ends in step can move in longs.
+ while left>=4 && (from&3)==0 && (to&3)==0 {
+  let v=satRead(mut b,from,2)
+  satWrite(mut b,to,2,v)
+  from=(from+add)&0x7ffffff
+  to=(to+if put==0 {0} else {4})&0x7ffffff
+  left-=4
+ }
+ while left>0 {
+  let v=satRead(mut b,from,0)
+  satWrite(mut b,to,0,v)
+  from=(from+if add==0 {0} else {1})&0x7ffffff
+  to=(to+if put==0 {0} else {1})&0x7ffffff
+  left-=1
+ }
+ to
+}
+
+// The peripheral controller: buttons, clock and the switches of the console.
+priv fn smpcRead(mut b:Board,at:u64)->u64 {
+ if at==0x75 || at==0x77 {return directPad(b.smpc,if at==0x75 {0} else {1})}
+ b.smpc.reg[at].to_u64()
+}
+// A game can also work the port by hand, two lines choosing what is shown.
+priv fn directPad(p:Smpc,i:u64)->u64 {
+ let data=p.reg[0x75+i*2].to_u64()
+ let keys=satPad(p.pads[i])
+ let first=keys>>8
+ let second=keys&255
+ let n=data&0x60
+ (data&0x80)|n|if n==0x60 {0x14|(second&8)} else if n==0x20 {0x10|(first>>4)} else if n==0x40 {0x10|(first&15)} else {0x10|(second>>4)}
+}
+// The buttons as the console reports them, zero for pressed: Right, Left, Down,
+// Up, Start, A, C, B, then R, X, Y, Z, L.
+priv fn satPad(v:u64)->u64 {
+ let k=v
+ if (k&3)==3 {k&=ALL^3}
+ if (k&12)==12 {k&=ALL^12}
+ let on=flag((k&1)!=0,0x8000)|flag((k&2)!=0,0x4000)|flag((k&8)!=0,0x2000)|flag((k&4)!=0,0x1000)|flag((k&128)!=0,0x800)|flag((k&256)!=0,0x400)|flag((k&16)!=0,0x200)|flag((k&32)!=0,0x100)|
+ flag((k&8192)!=0,0x80)|flag((k&512)!=0,0x40)|flag((k&1024)!=0,0x20)|flag((k&2048)!=0,0x10)|flag((k&4096)!=0,8)
+ on^65535
+}
+priv fn smpcWrite(mut b:Board,at:u64,v:u64) {
+ b.smpc.reg[at]=v.to_u8()
+ if at==0x1f {
+  b.smpc.command=v
+  b.smpc.reg[0x63]=1
+  b.smpc.at=b.now+if v==0x10 {6000} else if v==0x0e || v==0x0f {20000} else {900}
+  satDue(mut b,b.smpc.at)
+ } else if at==1 && b.smpc.more {
+  // The rest of a long answer: go on, or stop here.
+  if (v&0x40)!=0 {b.smpc.more=false;b.smpc.reg[0x61]&=15} else if (v&0x80)!=0 {
+   b.smpc.command=0x110
+   b.smpc.reg[0x63]=1
+   b.smpc.at=b.now+5000
+   satDue(mut b,b.smpc.at)
+  }
+ }
+}
+priv fn satBcd(v:u64)->u8 {(((v/10)<<4)|(v%10)).to_u8()}
+// Seconds since 1601 as year, month, day, weekday, hour, minute and second.
+pub fn calendarOf(s:u64)->Vec<u64> {
+ let days=s/86400
+ let rest=s%86400
+ let year:u64=1601
+ let left=days
+ while true {
+  let long=year%4==0 && (year%100!=0 || year%400==0)
+  let n:u64=if long {366} else {365}
+  if left<n {break}
+  left-=n
+  year+=1
+ }
+ let leap=year%4==0 && (year%100!=0 || year%400==0)
+ let sizes:Vec<u64> = [31,if leap {29} else {28},31,30,31,30,31,31,30,31,30,31]
+ let month:u64=0
+ while month<11 && left>=sizes[month] {left-=sizes[month];month+=1}
+ // 1 January 1601 was a Monday.
+ [year,month+1,left+1,(days+1)%7,rest/3600,(rest/60)%60,rest%60]
+}
+priv fn smpcOut(mut b:Board,i:u64,v:u64) {b.smpc.reg[0x21+i*2]=v.to_u8()}
+priv fn smpcDone(mut b:Board) {
+ let c=b.smpc.command
+ b.smpc.at=NEVER
+ b.smpc.reg[0x63]=0
+ smpcOut(mut b,31,c&255)
+ if c==2 {b.wake=true} else if c==3 {b.rest=true}
+ else if c==6 {b.smpc.soundOn=true;wakeSatSound(mut b.side)}
+ else if c==7 {b.smpc.soundOn=false}
+ else if c==0x0e || c==0x0f {
+  b.wide=c==0x0e
+  b.rest=true
+  b.nmi=true
+ }
+ else if c==0x17 {for i in 0..4 {b.smpc.memory[i]=b.smpc.reg[1+i*2]}}
+ else if c==0x18 {b.nmi=true}
+ else if c==0x19 {b.smpc.reset=true} else if c==0x1a {b.smpc.reset=false}
+ else if c==0x10 && b.smpc.reg[1]!=0 {
+  let t=calendarOf(b.smpc.clock)
+  smpcOut(mut b,0,0x80|if b.smpc.reset {0} else {0x40})
+  smpcOut(mut b,1,satBcd(t[0]/100).to_u64())
+  smpcOut(mut b,2,satBcd(t[0]%100).to_u64())
+  smpcOut(mut b,3,(t[3]<<4)|t[1])
+  smpcOut(mut b,4,satBcd(t[2]).to_u64())
+  smpcOut(mut b,5,satBcd(t[4]).to_u64())
+  smpcOut(mut b,6,satBcd(t[5]).to_u64())
+  smpcOut(mut b,7,satBcd(t[6]).to_u64())
+  smpcOut(mut b,8,0)
+  smpcOut(mut b,9,b.area)
+  smpcOut(mut b,10,0x34|if b.wide {0x40} else {0})
+  smpcOut(mut b,11,0)
+  for i in 0..4 {smpcOut(mut b,12+i,b.smpc.memory[i].to_u64())}
+  b.smpc.more=(b.smpc.reg[3]&8)!=0
+  b.smpc.reg[0x61]=if b.smpc.more {0x6f} else {0x4f}
+  satSignal(mut b,7)
+ } else if (c==0x10 && (b.smpc.reg[3]&8)!=0) || c==0x110 {
+  let n:u64=0
+  for i in 0..2 {
+   let keys=satPad(b.smpc.pads[i])
+   smpcOut(mut b,n,0xf1)
+   smpcOut(mut b,n+1,2)
+   smpcOut(mut b,n+2,keys>>8)
+   smpcOut(mut b,n+3,keys&255)
+   n+=4
+  }
+  b.smpc.more=false
+  b.smpc.reg[0x61]=0xc0|(b.smpc.reg[3]>>4)
+  satSignal(mut b,7)
+ }
+}
+
+// Deals with everything whose time has come and finds the next moment.
+priv fn satEvents(mut b:Board,now:u64) {
+ for n in 0..3 {if b.scu.ends[n]<=now {b.scu.ends[n]=NEVER;satSignal(mut b,11-n)}}
+ if b.scu.timer1<=now {b.scu.timer1=NEVER;satSignal(mut b,4)}
+ if b.smpc.at<=now {smpcDone(mut b)}
+ if b.v1.done<=now {b.v1.done=NEVER;vdp1Ended(mut b.v1);satSignal(mut b,13)}
+ if b.cd.at<=now {satDrive(mut b,now)}
+ let next=b.smpc.at
+ for n in 0..3 {if b.scu.ends[n]<next {next=b.scu.ends[n]}}
+ if b.scu.timer1<next {next=b.scu.timer1}
+ if b.v1.done<next {next=b.v1.done}
+ if b.cd.at<next {next=b.cd.at}
+ b.due=next
+}
+priv fn vdp1Start(mut b:Board) {
+ let time=vdp1List(mut b.v1)
+ b.v1.done=b.now+time
+ satDue(mut b,b.v1.done)
+}
+priv fn satRun(mut s:Saturn,goal:u64) {
+ while s.now<goal {
+  let to=s.now+128
+  if to>goal {to=goal}
+  if s.b.due<to {to=if s.b.due>s.now {s.b.due} else {s.now+1}}
+  satAsk(mut s.b,mut s.master)
+  runSh2(mut s.master,mut s.b,s.fixed.rom,to)
+  if s.slave.held {s.slave.ticks=to} else {runSh2(mut s.slave,mut s.b,s.fixed.rom,to)}
+  if s.b.brain.run {
+   let steps=(to-s.now)/2
+   s.b.now=to
+   brainRun(mut s.b,steps)
+  }
+  s.now=to
+  s.b.now=to
+  if s.b.due<=to {satEvents(mut s.b,to)}
+  if s.b.capture!=0 {
+   if (s.b.capture&1)!=0 {shCapture(mut s.master)}
+   if (s.b.capture&2)!=0 && !s.slave.held {shCapture(mut s.slave)}
+   s.b.capture=0
+  }
+  if s.b.rest {s.b.rest=false;s.slave.held=true}
+  if s.b.wake {
+   s.b.wake=false
+   s.slave.ticks=to
+   startSh2(mut s.slave,true)
+   s.slave.held=false
+   s.slave.asleep=false
+   if s.own {slaveStart(mut s.b,mut s.slave)} else {
+    s.slave.pc=long(s.fixed.rom,0)
+    s.slave.r[15]=long(s.fixed.rom,4)
+   }
+  }
+ }
+}
+priv fn askSlave(mut s:Saturn,bit:u64) {
+ s.b.slaveAsk|=bit
+ s.slave.outer=if (s.b.slaveAsk&1)!=0 {6} else {2}
+ s.slave.outerVector=if s.slave.outer==6 {0x43} else {0x41}
+ if !s.slave.held {shLevel(mut s.slave)}
+}
+// Runs until the last line of the picture is done, so buttons are fresh for
+// the interrupt that follows.
+pub fn satFrame(mut s:Saturn) {
+ s.fixed.pcm.clear()
+ if satBusy(mut s) {return}
+ let lines=satLines(s.b)
+ for _ in 0..lines {
+  let tall=satTall(s.b)
+  let length=satLine(s.b)
+  let start=s.started
+  s.b.v2.line=s.line
+  s.b.v2.lineAt=start
+  s.b.v2.hblank=false
+  if s.line==0 {
+   s.b.scu.count=0
+   s.b.v2.vblank=false
+   s.b.v2.odd= !s.b.v2.odd
+   satSignal(mut s.b,1)
+   s.b.slaveAsk&=2
+   s.b.now=start
+   if vdp1Swap(mut s.b.v1) {vdp1Start(mut s.b)}
+  }
+  if s.line==tall {
+   s.b.v2.vblank=true
+   satSignal(mut s.b,0)
+   askSlave(mut s,1)
+  }
+  satRun(mut s,start+length*3/4)
+  if s.line<tall {drawSat(mut s.b,mut s.fixed.pixels,s.line,tall)}
+  s.b.v2.hblank=true
+  s.b.now=s.now
+  satSignal(mut s.b,2)
+  askSlave(mut s,2)
+  if s.b.scu.count==(s.b.scu.reg[0x24]&0x3ff).to_u64() && (s.b.scu.reg[0x26]&1)!=0 {satSignal(mut s.b,3)}
+  let match0=s.b.scu.count==(s.b.scu.reg[0x24]&0x3ff).to_u64()
+  if (s.b.scu.reg[0x26]&1)!=0 && ((s.b.scu.reg[0x26]&0x100)==0 || match0) {
+   s.b.scu.timer1=s.now+(s.b.scu.reg[0x25]&0x1ff).to_u64()*4
+   satDue(mut s.b,s.b.scu.timer1)
+  }
+  s.b.scu.count+=1
+  satRun(mut s,start+length)
+  s.b.slaveAsk&=1
+  satTune(mut s.b,mut s.fixed.pcm,length)
+  s.started=start+length
+  s.line+=1
+  if s.line>=lines {s.line=0}
+  if s.line==tall {break}
+ }
+}

@@ -2,10 +2,12 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.18.2, 29 December 2026)
+## Where things stand (0.19.5, 29 December 2026)
 
-- Blood Arcade is a retro game library and player for Windows x64. It covers fourteen systems including Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo and PC Engine CD.
-- 0.18.2 is on `claude/project-thread-h6eo0u` on GitHub and holds everything from `feature/neo-geo-0.17.0` too. Keep it separate from `main` until the user asks to merge.
+- Blood Arcade is a retro game library and player for Windows x64. It covers fifteen systems including Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD and Saturn.
+- `main` holds everything up to 0.18.2. 0.19.0 to 0.19.5 are on `claude/project-thread-h6eo0u` on GitHub. Keep it separate from `main` until the user asks to merge.
+- 0.19.0 is a first, early Saturn with our own BIOS in Blood. 0.19.2 fixes what 74 public homebrew demos showed, and all of them start. 0.19.4 fixes what stopped the first commercial games. Sonic 3D Blast (into Act 1) and Sega Rally (into a race) ran here. Panzer Dragoon Saga still needs the user's try. CLAUDE.md has the notes under 0.19.0, 0.19.2 and 0.19.4. 0.19.5 clears the old picture where Panzer Dragoon Saga asks for it. The user confirmed Sonic 3D Blast and Sega Rally.
+- 0.19.1 fixes three Mega-CD games the user reported. Silpheed was played to the end of a game here. Sonic CD plays on the user's PC. Batman Returns still needs the user's try. 0.19.3 fixes pausing in Silpheed.
 - 0.18.2 adds the drawing calls of our System Card (pcdraw.blood).
 - 0.18.1 fixes Neo Drift Out going back to its menu before a race, and a seam in shrunken Neo Geo scenery.
 - PC Engine CD is new in 0.18.0, with our own System Card in Blood. Only public test programs and our demo Paper Harbour have run, no commercial game. CLAUDE.md has the notes under 0.18.0.
@@ -42,7 +44,7 @@ blood test --release
 blood build --release -o "Blood Arcade.exe"
 ```
 
-- All 198 tests passed on Windows for 0.17.1. Of the 202 in 0.17.2, 201 passed on Linux. Of the 210 in 0.18.0, 209 passed there, 211 of the 212 in 0.18.1 and 212 of the 213 in 0.18.2. The OAuth PKCE test requires Windows libraries.
+- All 198 tests passed on Windows for 0.17.1. Of the 202 in 0.17.2, 201 passed on Linux. Of the 210 in 0.18.0, 209 passed there, 211 of the 212 in 0.18.1, 212 of the 213 in 0.18.2, 224 of the 225 in 0.19.0 and 225 of the 226 in 0.19.1 and 226 of the 227 in 0.19.2 and 227 of the 228 in 0.19.3 and 230 of the 231 in 0.19.4 and 231 of the 232 in 0.19.5. The OAuth PKCE test requires Windows libraries.
 - One test: `blood test --release "exact name of the test"`. While fixing something, repeat only what failed.
 - Blood compiles every .blood file below the folder. Do experiments in a copy outside the repo, or a stray file breaks the build.
 
