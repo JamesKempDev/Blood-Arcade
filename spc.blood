@@ -11,7 +11,7 @@ pub struct Spc {
  inbox:Vec<u64> = [], outbox:Vec<u64> = [], control:u64=0x80, pick:u64=0,
  goal:Vec<u64> = [], count:Vec<u64> = [], out:Vec<u64> = [],
  // How far the start-up loader is, and where it stores.
- boot:u64=0, to:u64=0, at:u64=0, halted:bool=false
+ boot:u64=0, to:u64=0, at:u64=0, halted:bool=false, seen:bool=false
 }
 const SPC_TIME:Vec<u8> = [
  2,8,4,5,3,4,3,6,2,6,5,4,5,4,6,8, 2,8,4,5,4,5,5,6,5,5,6,5,2,2,4,6, 2,8,4,5,3,4,3,6,2,6,5,4,5,4,5,4, 2,8,4,5,4,5,5,6,5,5,6,5,2,2,3,8,
@@ -40,8 +40,8 @@ priv fn spcBeat(mut q:Spc) {
 // The console's own loader takes a program from the main processor through the
 // mailboxes. This does the same work without its code.
 priv fn bootSpc(mut q:Spc) {
- q.ticks+=16
  if q.boot==0 {
+  q.ticks+=16
   for i in 0..0xf0 {q.ram[i]=0}
   q.s=0xef
   q.outbox[0]=0xaa
@@ -51,18 +51,22 @@ priv fn bootSpc(mut q:Spc) {
   return
  }
  let sign=q.inbox[0]
- if q.boot==1 {if sign==0xcc {openBlock(mut q)};return}
- // Each byte comes with its number, which is sent back once it is stored.
  let want=q.at&255
- if q.boot==2 {
-  if sign!=0 {return}
-  q.boot=3
- }
+ let news=if q.boot==1 {sign==0xcc} else if q.boot==2 {sign==0} else {((sign+256-want)&255)<128}
+ if !news && !q.seen {q.ticks+=5;return}
+ // Games write the number first and what belongs to it a moment later, so the
+ // rest is only read some cycles after the number.
+ if !q.seen {q.seen=true;q.ticks+=5;return}
+ q.seen=false
+ q.ticks+=18
+ if q.boot==1 {openBlock(mut q);return}
+ q.boot=3
+ // Each byte comes with its number, which is sent back once it is stored.
  if sign==want {
   q.ram[(q.to+q.at)&65535]=q.inbox[1].to_u8()
   q.outbox[0]=want
   q.at+=1
- } else if ((sign+256-want)&255)<128 {openBlock(mut q)}
+ } else {openBlock(mut q)}
 }
 priv fn openBlock(mut q:Spc) {
  q.to=q.inbox[2]|(q.inbox[3]<<8)

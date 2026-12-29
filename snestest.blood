@@ -271,9 +271,19 @@ test "the sound computer waits while a game takes its time" {
   snFrame(mut s)
   assert snRead(mut s,0x2140)==i
  }
- for (a,v) in [(0x2141u64,1u64),(0x2142,0),(0x2143,3),(0x2140,5)] {snWrite(mut s,a,v)}
+ // Then as games do it: the number and the byte in one go, number first.
+ for i in 3..2000 {
+  for _ in 0..i*7%61 {snIdle(mut s)}
+  snWrite(mut s,0x2140,i&255)
+  snWrite(mut s,0x2141,(i*37)&255)
+  let n:u64=0
+  while snRead(mut s,0x2140)!=(i&255) && n<1000 {n+=1}
+ }
+ for _ in 0..400 {snIdle(mut s)}
+ for i in 3..2000 {assert s.apu.ram[0x200+i].to_u64()==(i*37)&255}
+ for (a,v) in [(0x2142u64,0u64),(0x2143,3),(0x2140,0xd5),(0x2141,1)] {snWrite(mut s,a,v)}
  snFrame(mut s)
- assert snRead(mut s,0x2140)==5 && s.apu.ram[0x200]==0x50 && s.apu.ram[0x202]==0x52 && s.apu.to==0x300
+ assert snRead(mut s,0x2140)==0xd5 && s.apu.ram[0x200]==0x50 && s.apu.ram[0x202]==0x52 && s.apu.to==0x300
 }
 // Random numbers in every port and random bytes as a program. Nothing a game
 // does may stop the player.
