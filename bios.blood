@@ -123,6 +123,13 @@ pub fn readyMain(mut g:Mega) {
   putLong(mut g.ram,at+2,p[1])
  }
  g.cd.hook=0xfd0c
+ // The sound processor is left running, in a loop of its own. Some games ask
+ // for its memory without starting it first, and wait for the answer.
+ g.reset=false
+ g.held=false
+ startZ80(mut g.side.cpu)
+ g.side.ram[0]=0x18
+ g.side.ram[1]=0xfe
  plainPicture(mut g)
 }
 fn toVdp(mut g:Mega,v:u64) {megaWrite(mut g,0xc00004,v)}
@@ -587,7 +594,9 @@ priv fn loadDisc(mut g:Mega) {
  if long==0 || sp+long>0x8000 {long=0x8000-sp}
  for i in 0..long {g.cd.prg[0x6000+i]=discByte(g.disc,sp+i)}
  g.cd.regs[2]=0
- g.cd.regs[3]=1
+ // Nobody has handed the shared memory over yet. Some games wait for the
+ // second processor to do that and would go ahead too early otherwise.
+ g.cd.regs[3]=0
  // Clear the picture memory the logo used.
  g.vdp.ram=Vec.filled<u8>(65536,0)
  for i in 0..64 {g.vdp.colors[i]=0}

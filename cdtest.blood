@@ -214,6 +214,52 @@ test "Mega-CD messages reach their places once and games start with interrupts o
  routine(mut g,49)
  assert g.cd.regs[17]==0x55 && g.cd.regs[21]==0 && g.ram[0xfdde]==2 && g.ram[0xfde1]==0
 }
+test "Mega-CD processors hand memory over and the second one marks a byte in one step" {
+ // The first asks for the sound memory without starting that processor, then
+ // waits to be given the shared memory and gives it back. The second one marks
+ // a byte and hands over at almost the same moment.
+ let first:Vec<u8> = [
+   51,252,1,0,0,161,17,0,8,57,0,0,0,161,17,0,102,246,51,252,0,0,0,161,17,0,65,249,0,161,32,16,48,40,
+   0,24,102,250,66,104,0,8,16,57,0,161,32,3,2,0,0,7,12,0,0,1,102,240,8,249,0,1,0,161,32,3,16,57,0,
+   161,32,3,2,0,0,7,12,0,0,2,102,240,51,252,96,13,0,161,32,16,96,254
+ ]
+ let second:Vec<u8> = [
+   66,121,0,255,128,32,67,248,120,0,74,209,66,185,0,255,128,36,66,185,0,255,128,40,19,252,0,1,0,255,
+   128,3,16,57,0,255,128,3,2,0,0,7,12,0,0,1,102,240,16,57,0,255,128,3,2,0,0,7,12,0,0,2,102,240,19,
+   209,0,255,128,34,51,252,96,13,0,255,128,36,96,254
+ ]
+ let s=Session{}
+ assert bootDisc(mut s,[],Disc{})
+ for late in 0..60 {
+  let g=s.mega.clone()
+  readyMain(mut g)
+  g.cd.stage=7
+  g.cd.regs[3]=0
+  g.cpu=Cpu68{r:Vec.filled<u64>(16,0),pc:0xff1000,high:0x27}
+  g.cd.cpu=Cpu68{r:Vec.filled<u64>(16,0),pc:0x7000,high:0x27}
+  for i in 0..first.len() {g.ram[0x1000+i]=first[i]}
+  for i in 0..second.len() {g.cd.prg[0x7000+i]=second[i]}
+  g.cd.regs[0x20]=1
+  g.cd.running=true
+  g.cd.wanted=false
+  let start=g.ticks+late*7
+  let end=g.ticks+4000
+  while g.ticks<start {g.ticks+=4;cdCatch(mut g)}
+  while g.ticks<end {step68(mut g);cdCatch(mut g)}
+  assert g.cd.regs[0x10]==0x60 && g.cd.regs[0x11]==13 && g.cd.regs[0x24]==0x60 && g.cd.regs[0x25]==13
+  assert g.cd.regs[0x22]==128 && (g.cd.regs[3]&3)==2 && !g.held && !g.reset
+ }
+ // A quick answer stays hidden for a moment, so that the first one can see
+ // that the memory was gone.
+ let g=s.mega.clone()
+ g.cd.running=false
+ g.cd.regs[3]=1
+ megaWrite8(mut g,0xa12003,2)
+ g.cd.regs[3]=1
+ assert (megaRead8(mut g,0xa12003)&7)==2
+ g.ticks+=300
+ assert (megaRead8(mut g,0xa12003)&7)==1
+}
 // Triangles rise and fall by the same amount in every sample, so a lost,
 // repeated or held sample shows up at once.
 priv fn smooth(pcm:Vec<i64>)->bool {

@@ -791,8 +791,13 @@ priv fn misc68(mut g:Mega,op:u64) {
   if op==0x4afc || mode==1 || !writes68(mode,n) {illegal68(mut g,4);return}
   let v=read68(mut g,mode,n,0)
   plain68(mut g.cpu,v,0)
-  // The console's bus drops the write half of this instruction.
-  if mode==0 {setReg68(mut g.cpu,n,0,v|128)} else {g.ticks+=6;if g.flat {let a=g.cpu.at;megaWrite8(mut g,a&0xffffff,v|128)}}
+  // The Mega Drive's own bus drops the write half of this instruction. The
+  // second processor of the Mega-CD and the other boards here do write it.
+  if mode==0 {setReg68(mut g.cpu,n,0,v|128)}
+  else {
+   g.ticks+=6
+   if g.flat || g.sub || g.neo.on || g.scsp.on {let a=g.cpu.at;megaWrite8(mut g,a&0xffffff,v|128)}
+  }
   return
  }
  if k==6 && z>1 {many68(mut g,mode,n,z-1,true);return}

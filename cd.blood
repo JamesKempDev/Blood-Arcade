@@ -11,7 +11,7 @@ pub struct Cd {
  prg:Vec<u8> = [], word:Vec<u8> = [], saved:Vec<u8> = [], regs:Vec<u8> = [], data:Vec<u8> = [], dataRegs:Vec<u64> = [],
  // Interrupts waiting, one bit for each level.
  waiting:u64=0, bank:u64=0, hook:u64=0xffff, drawEnd:u64=0, drawing:bool=false,
- timerAt:u64=0, watchAt:u64=0, discAt:u64=0, moveEnd:u64=0, moving:bool=false,
+ timerAt:u64=0, givenAt:u64=0, watchAt:u64=0, discAt:u64=0, moveEnd:u64=0, moving:bool=false,
  // The chip that decodes sectors.
  which:u64=0, count:u64=0, from:u64=0, write:u64=0, block:u64=0, head:Vec<u64> = [], flags:u64=0xff, fresh:bool=false, control:u64=0, second:u64=0, ask:u64=0,
  // The drive: what it does, where it is and what it was last asked.
@@ -72,9 +72,16 @@ pub fn cdBusWrite8(mut g:Mega,a:u64,v:u64) {
  if at>=0x20000 {g.cd.prg[(g.cd.bank<<17)|(at&0x1ffff)]=v.to_u8()}
 }
 pub fn cdMain(mut g:Mega,r:u64)->u64 {
+ catchSub(mut g,0)
  if r<0x40 && r>=0x10 {return reg16(g.cd,r&0x3e)&if r>=0x30 {0} else {0xffff}}
  if r==0 {return flag((g.cd.regs[0x33]&4)!=0,0x8000)|flag((g.cd.waiting&4)!=0,256)|flag(g.cd.running,1)|flag(g.cd.wanted,2)}
- if r==2 {return (g.cd.regs[2].to_u64()<<8)|(g.cd.bank<<6)|(g.cd.regs[3]&7).to_u64()}
+ if r==2 {
+  let own=(g.cd.regs[3]&7).to_u64()
+  // Games hand the memory over and then look twice whether it is gone. If a
+  // screen interrupt falls between, a quick answer would hide that it ever was.
+  if own==1 && g.ticks<g.cd.givenAt+300 {own=2}
+  return (g.cd.regs[2].to_u64()<<8)|(g.cd.bank<<6)|own
+ }
  if r==4 {return g.cd.regs[4].to_u64()<<8}
  if r==6 {return g.cd.hook}
  if r==8 {return if (g.cd.regs[4]&7)==2 {hostWord(mut g.cd)} else {0}}
@@ -84,6 +91,7 @@ pub fn cdMain(mut g:Mega,r:u64)->u64 {
 }
 pub fn cdMainWrite(mut g:Mega,r:u64,v:u64) {
  // Writes arrive one byte at a time.
+ catchSub(mut g,0)
  if r==0 {if (v&1)!=0 && (g.cd.regs[0x33]&4)!=0 {g.cd.waiting|=4}}
  else if r==1 {
   let run=(v&1)!=0
@@ -100,7 +108,7 @@ pub fn cdMainWrite(mut g:Mega,r:u64,v:u64) {
  else if r==3 {
   g.cd.bank=(v>>6)&3
   if (g.cd.regs[3]&4)!=0 {if (v&2)==0 {g.cd.regs[3]|=2}}
-  else if (v&2)!=0 {g.cd.regs[3]=(g.cd.regs[3]&0xfc)|2}
+  else if (v&2)!=0 {if (g.cd.regs[3]&1)!=0 {g.cd.givenAt=g.ticks};g.cd.regs[3]=(g.cd.regs[3]&0xfc)|2}
  }
  else if r==6 {g.cd.hook=(g.cd.hook&255)|(v<<8)}
  else if r==7 {g.cd.hook=(g.cd.hook&0xff00)|v}
@@ -514,9 +522,12 @@ priv fn swapCpu(mut g:Mega) {
  g.sub= !g.sub
 }
 // Runs the second processor up to the present.
-pub fn cdCatch(mut g:Mega) {
+pub fn cdCatch(mut g:Mega) {catchSub(mut g,100)}
+// late is how far it may stay behind. Nothing when the main processor looks at
+// the registers between them, as games hand memory over within few cycles.
+priv fn catchSub(mut g:Mega,late:u64) {
  let goal=if g.cd.ratio {g.ticks*125/76} else {g.ticks*44/27}
- if g.cd.ticks+100>goal {return}
+ if g.cd.ticks+late>=goal {return}
  swapCpu(mut g)
  while g.ticks<goal {
   let stop=if goal>g.ticks+400 {g.ticks+400} else {goal}
@@ -608,7 +619,7 @@ pub fn validCd(now:Mega,g:Mega)->bool {
  if c.own!=now.cd.own || c.size!=0 || c.prg.len()!=0x80000 || c.word.len()!=0x40000 || c.saved.len()!=8192 || c.regs.len()!=128 || c.data.len()!=0x4000 || !within(c.dataRegs,16,255) ||
  !within(c.head,4,255) || c.stage>7 || (c.stage==2 && c.bios.bars.len()!=9) || c.waiting>127 || c.bank>3 || c.hook>65535 || c.which>15 || c.count>4096 || c.from>65535 || c.write>65535 || c.block>65535 || c.flags>255 || c.control>255 || c.second>255 || c.ask>255 ||
  c.state>15 || c.after>15 || c.wait>10000 || c.place<0 || c.place>450000 || c.report>4095 || c.scan>100 || c.scan<0-100 || c.volume>2047 || c.goal>2047 || c.slide>1024 || c.shut>1000 ||
- c.ticks>far+1000000 || c.discAt>c.ticks+1000000 || c.discAt+1000000<c.ticks || c.heardAt>c.ticks || c.heardAt+2000000<c.ticks || c.tones.len()>4096 || c.tones.len()%2!=0 || c.toneL.abs()>100000000000 || c.toneR.abs()>100000000000 || c.timerAt>c.ticks+1000000 || c.drawEnd>c.ticks+100000000 || c.watchAt>c.ticks+1000000 {return false}
+ c.ticks>far+1000000 || c.discAt>c.ticks+1000000 || c.discAt+1000000<c.ticks || c.heardAt>c.ticks || c.heardAt+2000000<c.ticks || c.tones.len()>4096 || c.tones.len()%2!=0 || c.toneL.abs()>100000000000 || c.toneR.abs()>100000000000 || c.timerAt>c.ticks+1000000 || c.drawEnd>c.ticks+100000000 || c.watchAt>c.ticks+1000000 || c.givenAt>1000000000000000 {return false}
  let p=c.cpu
  if !within(p.r,16,0xffffffff) || p.spare>0xffffffff || p.pc>0xffffffff || p.high>255 || p.f>31 || p.lost>0xffffffff || p.op>65535 || p.at>0xffffffff {return false}
  // A game that ran for hours keeps a fixed ratio between the two clocks.
