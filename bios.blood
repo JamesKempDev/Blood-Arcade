@@ -617,7 +617,8 @@ priv fn biosStep(mut g:Mega) {
    let entry=discEntry(g.disc.near)
    for i in 0..16 {g.cpu.r[i]=0}
    g.cpu.r[15]=0xfffd00
-   g.cpu.high=0x27
+   // Games count on screen interrupts being on from their first instruction.
+   g.cpu.high=0x20
    g.cpu.pc=0xff0000+entry
   } else if new {g.cd.waiting|=4&g.cd.regs[0x33].to_u64()}
   return

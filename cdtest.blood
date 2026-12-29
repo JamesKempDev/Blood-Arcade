@@ -187,3 +187,29 @@ test "the Virtua Racing chip multiplies, posts its answer and checks snapshots" 
  good.dram.clear()
  assert !validSvp(g.svp,good)
 }
+test "Mega-CD messages reach their places once and games start with interrupts on" {
+ let s=Session{}
+ assert bootDisc(mut s,[],Disc{})
+ let g=s.mega.clone()
+ routine(mut g,48)
+ // The other processor answers: ready, with its first reply waiting.
+ g.cd.regs[15]=3
+ g.cd.regs[36]=9
+ let places:Vec<u64> = [0,8,12,4]
+ for i in 0..4 {
+  g.cpu.r[0]=0x10+i
+  g.cpu.r[1]=0x20+i
+  routine(mut g,52+i)
+ }
+ routine(mut g,49)
+ for i in 0..4 {assert g.cd.regs[17+places[i]].to_u64()==0x10+i && g.cd.regs[19+places[i]].to_u64()==0x20+i}
+ assert g.ram[0xfdde]==2 && g.ram[0xfddf]==3 && g.ram[0xfdf4]==9 && (g.cd.regs[14]&1)==1
+ // Nothing new is sent or read until it has taken them.
+ g.cpu.r[0]=0x55
+ routine(mut g,52)
+ routine(mut g,49)
+ assert g.cd.regs[17]==0x10 && g.ram[0xfdde]==0 && g.ram[0xfde1]==0x55
+ g.cd.regs[15]=1
+ routine(mut g,49)
+ assert g.cd.regs[17]==0x55 && g.cd.regs[21]==0 && g.ram[0xfdde]==2 && g.ram[0xfde1]==0
+}

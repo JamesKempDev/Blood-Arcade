@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and Mega-CD. The current release is **0.9.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and Mega-CD. The current release is **0.9.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons and 0.9.1 disc loading. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading and 0.9.2 Mega-CD message fixes. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123 and 0.9.2 124, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -179,7 +179,7 @@ Session owns a handheld Machine, an Nes, a Sega and a Mega. Its kind (Core) says
 - QuickStart, DiscBios and FastDiscs are lines in orbit.ini. nes.local.json is unchanged, because older versions reject fields they do not know.
 - Rewind keeps a checkpoint every twelve frames for the add-ons and shows each three times as long.
 - SYSTEMS counts all systems. 
-- The SH-2 matched public instruction vectors apart from cases that depend on the test board. The SVP ran public samples. The test disc covers reading by processor and by transfer, saves, the scaling unit, the timer and the library routines. No commercial game or original BIOS was tested. The save cartridge and CD+G are not written.
+- The SH-2 matched public instruction vectors apart from cases that depend on the test board. The SVP ran public samples. The test disc covers reading by processor and by transfer, saves, the scaling unit, the timer and the library routines. No original BIOS was tested. The save cartridge and CD+G are not written.
 
 ### 0.9.1 disc loading
 
@@ -191,6 +191,14 @@ Session owns a handheld Machine, an Nes, a Sega and a Mega. Its kind (Core) says
 - wantDisc returns bytes 0 for a gap the file does not hold, which means silence.
 - A 470 MB zipped disc was indexed in about 5 seconds on Linux, and 400 random reads matched the unpacked image. Under Wine the picker, copying, indexing and playing from a ZIP worked. The download was run against a local server that dropped the line once. It was not run against Google Drive itself.
 - Library files that hold no game are no longer listed. 0.9.0 showed them as Game Boy games.
+
+### 0.9.2 Mega-CD start-up fixes
+
+- Final Fight CD (Europe) stopped at a black screen. Three faults in our own BIOS caused it. Games now start with the processor's interrupts on (SR 0x2000), as they rely on the screen interrupt from the first instruction.
+- Calls 0x350 to 0x35C each store one message in work memory at FDE0. Their places are 0 for the drive (0x350), 8 (0x354), 12 for sound (0x358) and 4 for the program (0x35C). The place for 0x354 is a guess, as the game does not use it.
+- Call 0x344 (trade in routine.blood) sends the messages once and copies the replies to FDF0 each time the second processor flips bit 1 of its flags. FDDF keeps those flags, and bit 1 of FDDE says that new replies arrived. This was worked out from how the game's code uses them.
+- The game then ran for 9,000 frames on Linux with scripted buttons: opening, title, character select and the first stage, with music, speech and disc loading. Sound was only checked for level, not heard. Nothing from the game is in the repo.
+- To debug such a stop, the .resume file is JSON with all processor and memory state.
 
 ## Local data and releases
 

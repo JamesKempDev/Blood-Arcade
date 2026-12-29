@@ -20,11 +20,22 @@ pub fn scramble(mut g:Mega) {
 }
 priv fn signal(mut g:Mega) {if (g.cd.regs[0x33]&4)!=0 {g.cd.waiting|=4}}
 priv fn trade(mut g:Mega) {
+ // The second processor flips bit 1 each time it has taken the messages and
+ // answered. Until then the last ones stay, and a message goes out only once.
+ let sub=g.cd.regs[15]
+ let flags=g.ram[0xfdde]
+ if (sub&1)!=0 {g.cd.regs[14]|=1}
+ if (sub&1)!=0 && ((sub^g.ram[0xfddf])&2)!=0 {
+  for i in 0..16 {
+   g.cd.regs[16+i]=g.ram[0xfde0+i]
+   g.ram[0xfde0+i]=0
+   g.ram[0xfdf0+i]=g.cd.regs[32+i]
+  }
+  g.cd.regs[14]^=2
+  g.ram[0xfddf]=sub
+  g.ram[0xfdde]=flags|2
+ } else {g.ram[0xfdde]=flags&253}
  signal(mut g)
- if (g.cd.regs[15]&1)==0 {return}
- for i in 0..16 {g.cd.regs[16+i]=g.ram[0xfde0+i]}
- for i in 0..16 {g.ram[0xfdf0+i]=g.cd.regs[32+i]}
- g.cd.regs[14]=(g.cd.regs[14]|1)^2
 }
 // The work at the start of each picture.
 pub fn pictureCall(mut g:Mega) {
@@ -298,9 +309,15 @@ pub fn routine(mut g:Mega,n:u64) {
  }
  else if n==46 {scramble(mut g);let r=get2(mut g,0xfffe2a);let m=d0&65535;g.cpu.r[0]=if m==0 {0} else {r%m}}
  else if n==47 {scramble(mut g)}
- else if n==48 {for i in 0..16 {g.cd.regs[16+i]=0;g.ram[0xfde0+i]=0};g.cd.regs[14]=0;put1(mut g,0xfffdde,0)}
+ else if n==48 {for i in 0..16 {g.cd.regs[16+i]=0;g.ram[0xfde0+i]=0};g.cd.regs[14]=0;put2(mut g,0xfffdde,0)}
  else if n==49 {trade(mut g)}
- else if n>=52 && n<=55 {let at=0xfffde0+(n-52)*4;put2(mut g,at,d0);put2(mut g,at+2,d1)}
+ else if n>=52 && n<=55 {
+  // Messages for the drive, then pads, sound and the program itself. The
+  // last two calls are not in the order of their places.
+  let at=0xfffde0+(if n==52 {0u64} else if n==53 {8} else if n==54 {12} else {4})
+  put2(mut g,at,d0)
+  put2(mut g,at+2,d1)
+ }
  else if n==56 {signal(mut g)}
  else if n==58 {put4(mut g,0xfffd08,a1)}
  else if n==61 {
