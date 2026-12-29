@@ -1,0 +1,239 @@
+namespace orbit
+
+// The small FM chip of the Japanese Master System and, with fewer voices, of
+// Konami's VRC7 board. Each voice is two operators: the first bends the phase
+// of the second. Its behaviour follows the published measurements of the real
+// chip by the openMSX YM2413 project.
+@derive(std.Json)
+pub struct TuneOp {
+ phase:u64=0, level:u64=127, stage:u64=4, out:i64=0, past:i64=0, held:bool=false,
+ // Taken from the instrument each time that changes.
+ mul:u64=1, trem:bool=false, vib:bool=false, holds:bool=false, scaled:bool=false, slope:u64=0, echo:u64=0, less:u64=0, half:bool=false,
+ attack:u64=0, decay:u64=0, floor:u64=0, release:u64=0
+}
+@derive(std.Json)
+pub struct Opll {
+ regs:Vec<u64> = [], ops:Vec<TuneOp> = [], at:u64=0, small:bool=false,
+ count:u64=0, noise:u64=1, wait:u64=0, sum:i64=0, taken:i64=0, last:i64=0, drift:i64=0
+}
+// Stages of an envelope: 0 fades out the note before, 1 rises, 2 falls to the
+// held level, 3 holds and 4 dies away.
+const VOICES:Vec<u64> = [
+ 0x71,0x61,0x1e,0x17,0xd0,0x78,0x00,0x17, 0x13,0x41,0x1a,0x0d,0xd8,0xf7,0x23,0x13, 0x13,0x01,0x99,0x00,0xf2,0xc4,0x21,0x23,
+ 0x11,0x61,0x0e,0x07,0x8d,0x64,0x70,0x27, 0x32,0x21,0x1e,0x06,0xe1,0x76,0x01,0x28, 0x31,0x22,0x16,0x05,0xe0,0x71,0x00,0x18,
+ 0x21,0x61,0x1d,0x07,0x82,0x81,0x11,0x07, 0x33,0x21,0x2d,0x13,0xb0,0x70,0x00,0x07, 0x61,0x61,0x1b,0x06,0x64,0x65,0x10,0x17,
+ 0x41,0x61,0x0b,0x18,0x85,0xf0,0x81,0x07, 0x33,0x01,0x83,0x11,0xea,0xef,0x10,0x04, 0x17,0xc1,0x24,0x07,0xf8,0xf8,0x22,0x12,
+ 0x61,0x50,0x0c,0x05,0xd2,0xf5,0x40,0x42, 0x01,0x01,0x55,0x03,0xe9,0x90,0x03,0x02, 0x41,0x41,0x89,0x03,0xf1,0xe4,0xc0,0x13]
+const KONAMI:Vec<u64> = [
+ 0x03,0x21,0x05,0x06,0xe8,0x81,0x42,0x27, 0x13,0x41,0x14,0x0d,0xd8,0xf6,0x23,0x12, 0x11,0x11,0x08,0x08,0xfa,0xb2,0x20,0x12,
+ 0x31,0x61,0x0c,0x07,0xa8,0x64,0x61,0x27, 0x32,0x21,0x1e,0x06,0xe1,0x76,0x01,0x28, 0x02,0x01,0x06,0x00,0xa3,0xe2,0xf4,0xf4,
+ 0x21,0x61,0x1d,0x07,0x82,0x81,0x11,0x07, 0x23,0x21,0x22,0x17,0xa2,0x72,0x01,0x17, 0x35,0x11,0x25,0x00,0x40,0x73,0x72,0x01,
+ 0xb5,0x01,0x0f,0x0f,0xa8,0xa5,0x51,0x02, 0x17,0xc1,0x24,0x07,0xf8,0xf8,0x22,0x12, 0x71,0x23,0x11,0x06,0x65,0x74,0x18,0x16,
+ 0x01,0x02,0xd3,0x05,0xc9,0x95,0x03,0x02, 0x61,0x63,0x0c,0x00,0x94,0xc0,0x33,0xf6, 0x21,0x72,0x0d,0x00,0xc1,0xd5,0x56,0x06]
+const DRUMS:Vec<u64> = [1,1,0x18,0x0f,0xdf,0xf8,0x6a,0x6d, 1,1,0,0,0xc8,0xd8,0xa7,0x68, 5,1,0,0,0xf8,0xaa,0x59,0x55]
+pub fn startOpll(mut o:Opll,small:bool) {
+ o=Opll{regs:Vec.filled<u64>(64,0),ops:Vec.filled<TuneOp>(18,TuneOp{}),small:small}
+ retune(mut o)
+}
+priv fn drumming(o:Opll)->bool {!o.small && (o.regs[14]&32)!=0}
+// Works out what the instrument registers mean for one voice.
+priv fn tuneVoice(mut o:Opll,i:u64) {
+ let drum=drumming(o) && i>=6
+ let pick=o.regs[48+i]>>4
+ let set=if drum {let b=(i-6)*8;DRUMS[b..b+8].to_vec()} else if pick==0 {o.regs[0..8].to_vec()}
+ else {let b=(pick-1)*8;if o.small {KONAMI[b..b+8].to_vec()} else {VOICES[b..b+8].to_vec()}}
+ for k in 0..2 {
+  let e=o.ops[i*2+k].clone()
+  let f=set[k]
+  let m=f&15
+  e.trem=(f&128)!=0
+  e.vib=(f&64)!=0
+  e.holds=(f&32)!=0
+  e.scaled=(f&16)!=0
+  // Twice the multiple. A few of the numbers repeat.
+  e.mul=if m==0 {1} else if m==11 {20} else if m==13 {24} else if m==14 {30} else {m*2}
+  e.slope=set[2+k]>>6
+  e.echo=set[3]&7
+  e.half=((set[3]>>(3+k))&1)==1
+  e.attack=set[4+k]>>4
+  e.decay=set[4+k]&15
+  e.floor=set[6+k]>>4
+  e.release=set[6+k]&15
+  // Levels count in steps of 0.375 decibels.
+  let loud=o.regs[48+i]&15
+  e.less=if k==1 {loud*8} else if drum && i>6 {(o.regs[48+i]>>4)*8} else {(set[2]&63)*2}
+  o.ops[i*2+k]=move e
+ }
+}
+pub fn retune(mut o:Opll) {for i in 0..9 {tuneVoice(mut o,i)}}
+pub fn opllWrite(mut o:Opll,v:u64) {
+ let r=o.at&63
+ // Numbers past the ninth voice reach the voices again.
+ if r>=16 && (r&15)>8 {r-=9}
+ if o.small && r>=16 && (r&15)>5 {return}
+ let was=o.regs[r]
+ o.regs[r]=v
+ if was==v {return}
+ if r>=48 {tuneVoice(mut o,r-48)} else if r<8 || r==14 {retune(mut o)}
+ if r==14 || (r>=32 && r<48) {keys(mut o)}
+}
+// Whether each operator's note is held. The first of a pair only lets go when
+// it is a drum of its own.
+priv fn keys(mut o:Opll) {
+ let drums=drumming(o)
+ let d=o.regs[14]
+ for i in 0..9 {
+  let on=(o.regs[32+i]&16)!=0
+  for k in 0..2 {
+   let bit:u64=if i==6 {16} else if i==7 {if k==0 {1} else {8}} else if k==0 {4} else {2}
+   let now=on || (drums && i>5 && (d&bit)!=0)
+   let n=i*2+k
+   if now && !o.ops[n].held {o.ops[n].stage=0}
+   if !now && o.ops[n].held && (k==1 || (drums && i>6)) {o.ops[n].stage=4}
+   o.ops[n].held=now
+  }
+ }
+}
+priv fn moves(part:u64,i:u64)->u64 {
+ let row:u64=if part==0 {0xaa} else if part==1 {0xba} else if part==2 {0xee} else {0xfe}
+ (row>>(i&7))&1
+}
+// rate runs from 0 to 63. count is shared by the whole chip.
+priv fn envelopeStep(mut e:TuneOp,rate:u64,count:u64) {
+ let high=rate>>2
+ let part=rate&3
+ if high==0 {return}
+ if e.stage==1 {
+  let by:u64=0
+  if high<12 {
+   // Slow rises move on four samples in a row, then rest.
+   let shift=13-high
+   if ((count&((1<<shift)-1))>>2)!=0 || moves(part,count>>shift)==0 {return}
+   by=4
+  } else {by=16-high-moves(part,(count&12)>>1)}
+  let less=(e.level>>by)+1
+  e.level=if less>=e.level {0} else {e.level-less}
+  return
+ }
+ let by:u64=2
+ if high<13 {
+  let shift=13-high
+  if (count&((1<<shift)-1))!=0 {return}
+  by=moves(part,count>>shift)
+ } else if high==13 {by=moves(part,((count&12)>>1)|(count&1))}
+ else if high==14 {by=moves(part,(count&12)>>1)+1}
+ e.level=if e.level+by>127 {127} else {e.level+by}
+}
+priv fn moveOp(mut e:TuneOp,high:u64,sus:bool,count:u64) {
+ let rate:u64=if e.stage==0 {12} else if e.stage==1 {e.attack} else if e.stage==2 {e.decay}
+ else if e.stage==3 {if e.holds {0} else {e.release}} else if sus {5} else if e.holds {e.release} else {7}
+ let v=if rate==0 {0} else {rate*4+if e.scaled {high} else {high>>2}}
+ envelopeStep(mut e,if v>63 {63} else {v},count)
+ if e.stage==1 && (e.level==0 || rate==15) {e.level=0;e.stage=2}
+ if e.stage==2 && (e.level>>3)>=e.floor {e.stage=3}
+}
+// phase is in 1/1024 of a turn and less in steps of 0.375 decibels.
+priv fn waveOut(t:FmTables,phase:u64,half:bool,less:u64)->i64 {
+ let below=(phase&512)!=0
+ if (below && half) || less>=124 {return 0}
+ let i=phase&255
+ let v=t.sine[if (phase&256)!=0 {255-i} else {i}]+less*16
+ let x=((t.power[v&255]<<1)>>(v>>8)).to_i64()
+ if below {0-x} else {x}
+}
+// High notes can be quieter. This is for a slope of 3 decibels per octave.
+priv fn quieter(fnum:u64,block:u64,slope:u64)->u64 {
+ if slope==0 {return 0}
+ let steps:Vec<u64> = [0,24,32,37,40,43,45,47,48,50,51,52,53,54,55,56]
+ let by=8*(7-block)
+ let v=steps[fnum>>5]
+ let x=if v>by {v-by} else {0}
+ if slope==1 {x/2} else if slope==2 {x} else {x*2}
+}
+priv fn turnBy(phase:u64,by:i64)->u64 {((phase.to_i64()+by+1048576)&1023).to_u64()}
+// One sample of the whole chip, once for every 72 clock ticks.
+priv fn opllStep(mut o:Opll,t:FmTables)->i64 {
+ o.count+=1
+ if (o.noise&1)==1 {o.noise^=0x800302}
+ o.noise>>=1
+ let hiss=(o.noise&1)==1
+ // The volume swings through 26 half steps, 3.7 times a second.
+ let turn=(o.count>>6)%210
+ let swing=(if turn<7 {0} else if turn<107 {(turn-3)/4} else if turn<110 {26} else {(213-turn)/4})/2
+ let bend=(o.count>>10)&7
+ let drums=drumming(o)
+ let m7=o.ops[14].phase>>9
+ let c8=o.ops[17].phase>>9
+ // Two of the drums mix bits of two phases into a metallic sound.
+ let metal=((c8>>5)&1)!=((c8>>3)&1) && ((m7>>7)&1)!=((m7>>2)&1) && ((c8>>5)&1)!=((m7>>3)&1)
+ let sum:i64=0
+ let count:u64=if o.small {6} else {9}
+ for i in 0..count {
+  let alone=drums && i>6
+  if !alone && o.ops[i*2+1].stage==4 && o.ops[i*2+1].level>=124 {continue}
+  let mid=o.regs[32+i]
+  let fnum=o.regs[16+i]|((mid&1)<<8)
+  let block=(mid>>1)&7
+  let high=(block<<1)|(fnum>>8)
+  let sus=(mid&32)!=0
+  let a=o.ops[i*2].clone()
+  let b=o.ops[i*2+1].clone()
+  // A new note starts once the old one has faded.
+  if b.stage==0 && b.level>=124 {b.stage=1;b.phase=0;if !alone {a.stage=1;a.phase=0}}
+  if alone && a.stage==0 && a.level>=124 {a.stage=1;a.phase=0}
+  moveOp(mut a,high,sus,o.count)
+  moveOp(mut b,high,sus,o.count)
+  let top=(fnum>>6).to_i64()
+  let by=if (bend&3)==0 {0} else if (bend&3)==2 {top} else {top/2}
+  if bend>4 {by=0-by}
+  let steady=fnum*2
+  let bent=(steady.to_i64()+by).to_u64()
+  a.phase=(a.phase+((((if a.vib {bent} else {steady})*a.mul)<<block)>>2))&0x7ffff
+  b.phase=(b.phase+((((if b.vib {bent} else {steady})*b.mul)<<block)>>2))&0x7ffff
+  let lessA=a.level+a.less+if a.trem {swing} else {0}
+  let lessB=b.level+b.less+if b.trem {swing} else {0}
+  if a.level>=124 {lessA=124}
+  if b.level>=124 {lessB=124}
+  if alone {
+   // Single drums are put out twice, which doubles them.
+   let pa=if i==7 {if hiss {if metal {0xd0} else {0x234}} else if metal {0x34} else {0x2d0}} else {a.phase>>9}
+   let pb=if i==7 {if (m7&256)==0 {if hiss {0x100} else {0}} else if hiss {0x200} else {0x300}} else if metal {0x100} else {0x300}
+   sum+=(waveOut(t,pa,false,lessA)/16+waveOut(t,pb,false,lessB)/16)*2
+  } else {
+   lessA+=quieter(fnum,block,a.slope)
+   lessB+=quieter(fnum,block,b.slope)
+   let back=if a.echo==0 {0} else {(a.out+a.past)/(1u64<<(8-a.echo)).to_i64()}
+   let m=waveOut(t,turnBy(a.phase>>9,back),a.half,lessA)/2
+   a.past=a.out
+   a.out=m
+   let x=waveOut(t,turnBy(b.phase>>9,m*2),b.half,lessB)/16
+   sum+=if drums && i==6 {x*2} else {x}
+  }
+  o.ops[i*2]=move a
+  o.ops[i*2+1]=move b
+ }
+ sum
+}
+// Runs for some clock ticks and collects samples for the mixer.
+pub fn opllRun(mut o:Opll,t:FmTables,ticks:u64) {
+ o.wait+=ticks
+ while o.wait>=72 {
+  o.wait-=72
+  o.last=opllStep(mut o,t)
+  o.sum+=o.last
+  o.taken+=1
+ }
+}
+// The mean since the last call.
+pub fn opllTake(mut o:Opll)->i64 {
+ let v=if o.taken>0 {o.sum/o.taken} else {o.last}
+ o.sum=0
+ o.taken=0
+ v
+}
+pub fn validOpll(o:Opll)->bool {
+ if !within(o.regs,64,255) || o.ops.len()!=18 || o.at>255 || o.noise>0xffffff || o.count>1000000000000000 || o.wait>400 || o.taken<0 || o.taken>1000 ||
+ !quiet(o.sum,10000000) || !quiet(o.last,10000) || !quiet(o.drift,100000000) {return false}
+ for e in o.ops {if e.phase>0x7ffff || e.level>127 || e.stage>4 || !quiet(e.out,4096) || !quiet(e.past,4096) {return false}}
+ true
+}

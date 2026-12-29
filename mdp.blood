@@ -7,7 +7,7 @@ pub struct Mdp {
  ram:Vec<u8> = [],colors:Vec<u16> = [],slide:Vec<u16> = [],regs:Vec<u64> = [],list:Vec<u8> = [],screen:Vec<u16> = [],
  a:u64=0,code:u64=0,second:bool=false,fill:bool=false,busy:u64=0,fetched:u64=0,
  line:u64=0,lines:u64=262,start:u64=0,span:u64=488,part:u64=0,phase:u64=0,count:u64=0,lineIrq:bool=false,frame:bool=false,
- over:bool=false,hit:bool=false,odd:bool=false,latched:u64=0,wide:u64=320,tall:u64=224,mask:bool=false,under:bool=false
+ over:bool=false,hit:bool=false,odd:bool=false,latched:u64=0,shot:bool=false,outside:bool=false,wide:u64=320,tall:u64=224,mask:bool=false,under:bool=false
 }
 // Work space for the line being drawn, left out of snapshots.
 @derive(std.Json)
@@ -21,8 +21,8 @@ pub fn startMdp(mut v:Mdp) {
  v.regs[1]=4
 }
 pub fn startStrips(mut s:Strips) {s=Strips{back:Vec.filled<u8>(400,0),front:Vec.filled<u8>(400,0),figures:Vec.filled<u8>(400,0)}}
-pub fn mdpLevel(v:Mdp)->u64 {if v.frame && (v.regs[1]&32)!=0 {6} else if v.lineIrq && (v.regs[0]&16)!=0 {4} else {0}}
-pub fn mdpTaken(mut v:Mdp,level:u64) {if level==6 {v.frame=false} else if level==4 {v.lineIrq=false}}
+pub fn mdpLevel(v:Mdp)->u64 {if v.frame && (v.regs[1]&32)!=0 {6} else if v.lineIrq && (v.regs[0]&16)!=0 {4} else if v.outside && (v.regs[11]&8)!=0 {2} else {0}}
+pub fn mdpTaken(mut v:Mdp,level:u64) {if level==6 {v.frame=false} else if level==4 {v.lineIrq=false} else if level==2 {v.outside=false}}
 priv fn listBase(v:Mdp)->u64 {(v.regs[5]&if v.wide==320 {126} else {127})<<9}
 // Every byte written also feeds the copy of the sprite list kept in the chip.
 priv fn pokeMdp(mut v:Mdp,a:u64,x:u64) {
@@ -182,7 +182,7 @@ priv fn beam(g:Mega)->u64 {
  if (g.vdp.regs[12]&2)!=0 {v=if (g.vdp.regs[12]&4)!=0 {((v<<1)&0xfe)|((v>>7)&1)} else {(v&0xfe)|((v>>8)&1)}}
  ((v&255)<<8)|h
 }
-pub fn mdpBeam(g:Mega)->u64 {if (g.vdp.regs[0]&2)!=0 {g.vdp.latched} else {beam(g)}}
+pub fn mdpBeam(g:Mega)->u64 {if (g.vdp.regs[0]&2)!=0 || g.vdp.shot {g.vdp.latched} else {beam(g)}}
 pub fn mdpStatus(mut g:Mega)->u64 {
  g.vdp.second=false
  let t=since(g)
@@ -203,9 +203,12 @@ pub fn mdpRun(mut g:Mega) {
    if g.vdp.line==g.vdp.tall {
     g.vdp.frame=true
     g.vdp.mask=true
+    g.vdp.shot=false
+    g.vdp.outside=false
     g.side.ring=true
     g.done=true
    } else if g.vdp.line==g.vdp.tall+1 {g.side.ring=false}
+   if g.gun.kind!=0 {gunBeam(mut g)}
    if g.vdp.line<g.vdp.tall {drawMdp(mut g.vdp,mut g.fixed.strips)}
    if g.mars.there {marsLine(mut g)}
   }

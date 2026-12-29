@@ -97,7 +97,7 @@ priv fn longLE(z:Vec<u8>,at:u64)->u64 {le(z,at)+65536*le(z,at+2)}
 pub struct Loaded {data:Vec<u8> = [],name:str=""}
 priv fn gameName(z:Vec<u8>,from:u64,to:u64)->str {
  let name=lower(std.text.from_utf8_slice(z[from..to]) ?? "")
- for ext in [".gb",".gbc",".nes",".sms",".gg",".md",".gen",".smd",".68k",".bin"] {if name.ends_with(ext) && name.len()>=ext.len() {return name}}
+ for ext in [".gb",".gbc",".nes",".sms",".gg",".md",".gen",".smd",".68k",".bin",".pce"] {if name.ends_with(ext) && name.len()>=ext.len() {return name}}
  ""
 }
 priv fn unpack(z:Vec<u8>)->Vec<u8> {

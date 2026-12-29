@@ -1,0 +1,78 @@
+namespace orbit
+
+// PC Engine snapshots and save files, with the same names and rules as the
+// other machines. A snapshot never holds the cartridge image.
+pub fn pcePoint(mut e:Pce)->Pce {
+ let fixed=std.mem.replace(mut e.fixed,PceParts{})
+ let point=e.clone()
+ e.fixed=move fixed
+ point
+}
+pub fn validPce(now:Pce,e:Pce)->bool {
+ if e.fixed.rom.len()!=0 || e.fixed.flat.len()!=0 || e.bad || e.name!=now.name || e.board!=now.board || e.size!=now.size || e.ram.len()!=8192 || e.extra.len()!=now.extra.len() ||
+ e.save.len()!=2048 || !within(e.mpr,8,255) || e.held>255 || e.bank>3 || e.line>262 || e.phase>2 || e.reload>127 || e.count>127 || e.masked>7 || e.bus>255 ||
+ e.turn>5 || e.lines>3 || e.ticks>1000000000000000 || e.start>e.ticks || e.ticks-e.start>100000 || e.due>e.ticks+LINE_TICKS || e.beat>e.ticks+3072 ||
+ (e.running && e.beat+100000<e.ticks) {return false}
+ let c=e.cpu
+ if c.a>255 || c.x>255 || c.y>255 || c.s>255 || c.p>255 || c.pc>65535 {return false}
+ let v=e.vdc
+ if v.ram.len()!=32768 || !within(v.regs,32,65535) || v.list.len()!=256 || v.screen.len()!=ROW*ROWS || !within(v.wides,ROWS,ROW) || v.pick>31 || v.buffer>65535 ||
+ v.stat>127 || v.raster>2000 || v.scroll>511 || v.moving>600000 || v.moveAt>e.ticks+600000 || v.listAt>e.ticks+10000 {return false}
+ for x in v.screen {if x>1023 {return false}}
+ if e.vce.colors.len()!=512 || e.vce.at>511 || e.vce.control>255 {return false}
+ for x in e.vce.colors {if x>511 {return false}}
+ validWsg(e.psg) && e.psg.seen<=e.ticks/6 && e.ticks/6-e.psg.seen<200000
+}
+pub fn installPce(mut now:Pce,move e:Pce) {
+ let fixed=std.mem.replace(mut now.fixed,PceParts{})
+ // The player owns these choices, not the snapshot.
+ let abroad=now.abroad
+ let six=now.six
+ let tap=now.tap
+ now=move e
+ now.abroad=abroad
+ now.six=six
+ now.tap=tap
+ now.fixed=move fixed
+ now.changed=true
+ pceMap(mut now)
+ paintPce(mut now)
+}
+pub fn savePce(mut e:Pce,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+ let point=pcePoint(mut e)
+ std.sys.Fs.write("${e.name}.$ext",std.bytes.of_str(std.json.encode(point)))?
+}
+pub fn recallPce(mut e:Pce,ext:str)->bool needs {std.sys.Fs} {
+ let data=std.sys.Fs.read_text("${e.name}.$ext") ?? ""
+ let .Ok(state)=(try std.json.decode<Pce>(data)) else {return false}
+ if !validPce(e,state) {return false}
+ installPce(mut e,move state)
+ true
+}
+// Each game has the 2 KB save memory of the console's add-on to itself. The
+// file appears once the game stores something.
+pub fn restorePce(mut e:Pce,path:str)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ if std.sys.Fs.exists("$path.sav")? {
+  let data=std.sys.Fs.read("$path.sav")?
+  if data.len()!=2048 {return false}
+  e.save=move data
+  e.battery=true
+ }
+ e.name=path.clone()
+ true
+}
+pub fn persistPce(mut e:Pce) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if !e.battery || !e.changed || e.name.is_empty() {return}
+ std.sys.Fs.write_atomic("${e.name}.sav",e.save)?
+ e.changed=false
+}
+pub fn pceChoices(mut e:Pce,w:Wanted) {
+ e.six=w.six
+ e.tap=w.tap
+}
+// The finished picture of a stored snapshot.
+pub fn pceShot(e:Pce)->Vec<u32> {
+ let rgb=Vec.new<u32>()
+ for i in 0..512 {rgb.push(pceColor(i.to_u32()))}
+ pcePixels(e.vdc,rgb)
+}

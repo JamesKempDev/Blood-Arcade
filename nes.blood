@@ -5,7 +5,7 @@ namespace orbit
 // by one clock, so instructions get their timing from the accesses they make.
 @derive(std.Json)
 pub struct Nes {
- cpu:Cpu=Cpu{}, ppu:Ppu=Ppu{}, apu:Apu=Apu{}, pak:Pak=Pak{}, chip:Chip=Chip{}, fixed:Parts=Parts{},
+ cpu:Cpu=Cpu{}, ppu:Ppu=Ppu{}, apu:Apu=Apu{}, pak:Pak=Pak{}, chip:Chip=Chip{}, tune:Opll=Opll{}, fixed:Parts=Parts{},
  ram:Vec<u8> = [], open:u64=0, pad:u64=0, shift:u64=0, pad2:u64=0, shift2:u64=0,
  gun:bool=false, trigger:u64=0, aimX:u64=999, aimY:u64=999, strobe:bool=false,
  ticks:u64=0, done:bool=false, bad:bool=false,
@@ -15,6 +15,7 @@ pub struct Nes {
 // finished picture and the sound waiting to be played.
 @derive(std.Json)
 pub struct Parts {
+ fm:FmTables=FmTables{},
  rom:Vec<u8> = [], rgb:Vec<u32> = [], pulse:Vec<i64> = [], low:Vec<i64> = [],
  pixels:Vec<u32> = [], pcm:Vec<i16> = []
 }
@@ -27,6 +28,8 @@ pub fn loadNes(mut n:Nes,rom:Vec<u8>)->bool {
  startPpu(mut n.ppu)
  startApu(mut n.apu)
  startChip(mut n.chip)
+ startOpll(mut n.tune,true)
+ if n.pak.kind==85 {n.fixed.fm=fmTables()}
  resetCpu(mut n)
  paint(mut n)
  true

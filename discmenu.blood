@@ -70,6 +70,8 @@ priv fn startDisc(mut a:App,mut next:Session,i:u64)->bool needs {std.sys.Fs} {
  next.mega.cd.bios.quick=a.quickStart
  next.mega.cd.fast=hurried(a,a.keys[i])
  a.wanted=wantedDisc(next)
+ a.wanted.kind=segaGun(a.names[i],"Mega-CD")
+ a.wanted.gun=a.wanted.kind!=0
  true
 }
 // A saved state can belong to a later disc of the same game.

@@ -1,0 +1,381 @@
+namespace orbit
+
+// PC Engine processor: a fast relative of the 6502 with a paged address space,
+// block transfers and a flag that turns arithmetic towards zero page. Every
+// memory access and every idle cycle passes through the bus as it happens.
+@derive(Copy,std.Json)
+pub struct Huc {
+ a:u64=0, x:u64=0, y:u64=0, s:u64=255, p:u64=4, pc:u64=0,
+ // The interrupt flag as the processor saw it before the last instruction.
+ off:bool=true, slow:bool=true
+}
+// Bits: carry 1, zero 2, interrupt off 4, decimal 8, break 16, memory 32,
+// overflow 64, negative 128.
+priv fn setHuc(mut c:Huc,bit:u64,on:bool) {c.p=if on {c.p|bit} else {c.p&(255-bit)}}
+priv fn marks(mut c:Huc,v:u64) {c.p=(c.p&125)|(v&128)|flag((v&255)==0,2)}
+priv fn hucNext(mut e:Pce)->u64 {
+ let pc=e.cpu.pc
+ e.cpu.pc=(pc+1)&65535
+ pceRead(mut e,pc)
+}
+priv fn hucWord(mut e:Pce)->u64 {let lo=hucNext(mut e);lo|(hucNext(mut e)<<8)}
+priv fn pushHuc(mut e:Pce,v:u64) {
+ let s=e.cpu.s
+ e.cpu.s=(s+255)&255
+ pceWrite(mut e,0x2100+s,v)
+}
+priv fn popHuc(mut e:Pce)->u64 {
+ let s=(e.cpu.s+1)&255
+ e.cpu.s=s
+ pceRead(mut e,0x2100+s)
+}
+priv fn zeroWord(mut e:Pce,z:u64)->u64 {
+ let lo=pceRead(mut e,0x2000+(z&255))
+ lo|(pceRead(mut e,0x2000+((z+1)&255))<<8)
+}
+// Works out an operand's address and spends the idle cycle that follows.
+// 0 zero page, 1 with X, 2 with Y, 3 absolute, 4 with X, 5 with Y,
+// 6 indirect with X, 7 indirect then Y, 8 indirect.
+priv fn hucPlace(mut e:Pce,mode:u64)->u64 {
+ let a:u64=0
+ if mode<3 {
+  let z=hucNext(mut e)
+  a=0x2000+((z+if mode==1 {e.cpu.x} else if mode==2 {e.cpu.y} else {0})&255)
+ } else if mode<6 {
+  let w=hucWord(mut e)
+  a=(w+if mode==4 {e.cpu.x} else if mode==5 {e.cpu.y} else {0})&65535
+ } else {
+  let z=hucNext(mut e)
+  pceSpend(mut e,1)
+  let w=zeroWord(mut e,if mode==6 {z+e.cpu.x} else {z})
+  a=if mode==7 {(w+e.cpu.y)&65535} else {w}
+ }
+ pceSpend(mut e,1)
+ a
+}
+priv fn hucAdd(mut e:Pce,a:u64,v:u64)->u64 {
+ let c=e.cpu.p&1
+ if (e.cpu.p&8)==0 {
+  let r=a+v+c
+  setHuc(mut e.cpu,1,r>255)
+  setHuc(mut e.cpu,64,((a^r)&(v^r)&128)!=0)
+  return r&255
+ }
+ pceSpend(mut e,1)
+ let lo=(a&15)+(v&15)+c
+ if lo>9 {lo=((lo+6)&15)|16}
+ let r=(a&240)+(v&240)+lo
+ if r>0x9f {r+=0x60}
+ setHuc(mut e.cpu,1,r>255)
+ r&255
+}
+priv fn hucSub(mut e:Pce,a:u64,v:u64)->u64 {
+ let borrow=1-(e.cpu.p&1)
+ let r=a+256-v-borrow
+ let c=r>255
+ if (e.cpu.p&8)==0 {
+  setHuc(mut e.cpu,64,((a^v)&(a^r)&128)!=0)
+  setHuc(mut e.cpu,1,c)
+  return r&255
+ }
+ pceSpend(mut e,1)
+ // Each digit borrows from the next one at most once.
+ let lo=(a&15)+32-(v&15)-borrow
+ let hi=(a&240)+512-(v&240)
+ if lo<32 {lo=((lo+26)&15)|16}
+ let t=hi+lo-32
+ if t<512 {t-=0x60}
+ r=t
+ setHuc(mut e.cpu,1,c)
+ r&255
+}
+priv fn hucCompare(mut c:Huc,a:u64,v:u64) {
+ setHuc(mut c,1,a>=v)
+ marks(mut c,a+256-v)
+}
+// ORA, AND, EOR, ADC, LDA, CMP and SBC. memory is set after SET, which makes
+// the first four work on a zero page byte instead of the accumulator.
+priv fn hucMath(mut e:Pce,op:u64,v:u64,memory:bool) {
+ let far=memory && op<4
+ let x=e.cpu.x
+ let a=if far {pceRead(mut e,0x2000+x)} else {e.cpu.a}
+ if op==6 {hucCompare(mut e.cpu,a,v);return}
+ let r=if op==0 {a|v} else if op==1 {a&v} else if op==2 {a^v} else if op==3 {hucAdd(mut e,a,v)} else if op==5 {v} else {hucSub(mut e,a,v)}
+ marks(mut e.cpu,r)
+ if far {pceSpend(mut e,1);pceWrite(mut e,0x2000+x,r)} else {e.cpu.a=r}
+}
+// ASL, ROL, LSR, ROR, then DEC and INC at 6 and 7.
+priv fn hucShift(mut c:Huc,op:u64,v:u64)->u64 {
+ let old=c.p&1
+ let r=if op==0 {v*2} else if op==1 {v*2+old} else if op==2 {v/2} else if op==3 {v/2+old*128} else if op==6 {v+255} else {v+1}
+ if op<2 {setHuc(mut c,1,v>=128)} else if op<4 {setHuc(mut c,1,(v&1)==1)}
+ marks(mut c,r)
+ r&255
+}
+priv fn hucModify(mut e:Pce,op:u64,mode:u64) {
+ let a=hucPlace(mut e,mode)
+ let v=pceRead(mut e,a)
+ pceSpend(mut e,1)
+ pceWrite(mut e,a,hucShift(mut e.cpu,op,v))
+}
+priv fn hucBranch(mut e:Pce,take:bool) {
+ let by=hucNext(mut e)
+ if !take {return}
+ pceSpend(mut e,2)
+ e.cpu.pc=(e.cpu.pc+by+if by>127 {65280} else {0})&65535
+}
+priv fn hucBits(mut c:Huc,v:u64,a:u64) {c.p=(c.p&0x3d)|(v&0xc0)|flag((v&a)==0,2)}
+priv fn hucLoad(mut e:Pce,mode:u64)->u64 {
+ if mode==9 {return hucNext(mut e)}
+ let a=hucPlace(mut e,mode)
+ pceRead(mut e,a)
+}
+priv fn hucStore(mut e:Pce,mode:u64,v:u64) {
+ let a=hucPlace(mut e,mode)
+ pceWrite(mut e,a,v)
+}
+// The five block transfers. Either end can rise, fall, stay or alternate.
+priv fn hucBlock(mut e:Pce,op:u64) {
+ pushHuc(mut e,e.cpu.y)
+ pushHuc(mut e,e.cpu.a)
+ pushHuc(mut e,e.cpu.x)
+ let from=hucWord(mut e)
+ let to=hucWord(mut e)
+ let left=hucWord(mut e)
+ if left==0 {left=65536}
+ pceSpend(mut e,4)
+ let turn:u64=0
+ while left>0 {
+  pceSpend(mut e,1)
+  let v=pceRead(mut e,from)
+  pceSpend(mut e,1)
+  pceWrite(mut e,to,v)
+  pceSpend(mut e,2)
+  let next:u64=if turn==0 {1} else {65535}
+  if op==0xc3 {from+=65535;to+=65535} else {
+   from+=if op==0xf3 {next} else {1u64}
+   to+=if op==0x73 || op==0xf3 {1u64} else if op==0xe3 {next} else {0}
+  }
+  from&=65535
+  to&=65535
+  turn^=1
+  left-=1
+ }
+ e.cpu.x=popHuc(mut e)
+ e.cpu.a=popHuc(mut e)
+ e.cpu.y=popHuc(mut e)
+}
+priv fn hucEnter(mut e:Pce,vector:u64,flags:u64) {
+ let pc=e.cpu.pc
+ pushHuc(mut e,pc>>8)
+ pushHuc(mut e,pc&255)
+ pushHuc(mut e,flags)
+ e.cpu.p=(e.cpu.p&0xd7)|4
+ let lo=pceRead(mut e,vector)
+ e.cpu.pc=lo|(pceRead(mut e,vector+1)<<8)
+}
+pub fn hucInterrupt(mut e:Pce,vector:u64) {
+ pceSpend(mut e,3)
+ let p=e.cpu.p&0xef
+ hucEnter(mut e,vector,p)
+}
+pub fn stepHuc(mut e:Pce) {
+ let memory=(e.cpu.p&32)!=0
+ e.cpu.off=(e.cpu.p&4)!=0
+ let op=hucNext(mut e)
+ e.cpu.p&=0xdf
+ let c=e.cpu
+ let low=op&31
+ // The regular block: one operation in the top bits, one mode in the rest.
+ if (op&3)==1 || low==0x12 {
+  let mode:u64=if low==1 {6} else if low==5 {0} else if low==9 {9} else if low==0x0d {3} else if low==0x11 {7} else if low==0x12 {8} else if low==0x15 {1} else if low==0x19 {5} else {4}
+  if op==0x89 {let v=hucNext(mut e);hucBits(mut e.cpu,v,c.a);return}
+  if (op>>5)==4 {hucStore(mut e,mode,c.a);return}
+  let v=hucLoad(mut e,mode)
+  hucMath(mut e,op>>5,v,memory)
+  return
+ }
+ if low==0x0f || low==0x1f {
+  let z=hucNext(mut e)
+  pceSpend(mut e,1)
+  let v=pceRead(mut e,0x2000+z)
+  pceSpend(mut e,1)
+  hucBranch(mut e,((v>>((op>>4)&7))&1)==(op>>7))
+  return
+ }
+ if (op&15)==7 {
+  let z=0x2000+hucNext(mut e)
+  pceSpend(mut e,2)
+  let v=pceRead(mut e,z)
+  let bit:u64=1<<((op>>4)&7)
+  pceSpend(mut e,1)
+  pceWrite(mut e,z,if op>=128 {v|bit} else {v&(255-bit)})
+  return
+ }
+ if low==0x10 {
+  let which=op>>6
+  let on=(c.p&if which==0 {128} else if which==1 {64} else if which==2 {1} else {2})!=0
+  hucBranch(mut e,on==((op&32)!=0))
+  return
+ }
+ // Shifts and counting in memory, where X and Y loads do not take the place.
+ if (op&7)==6 && (op<0x80 || op>=0xc0) {
+  hucModify(mut e,op>>5,if low==6 {0} else if low==0x0e {3} else if low==0x16 {1} else {4})
+  return
+ }
+ if (op&0x9f)==0x0a {pceSpend(mut e,1);let r=hucShift(mut e.cpu,op>>5,c.a);e.cpu.a=r;return}
+ if op==0x73 || op==0xc3 || op==0xd3 || op==0xe3 || op==0xf3 {hucBlock(mut e,op);return}
+ if op==0x83 || op==0x93 || op==0xa3 || op==0xb3 {
+  let mask=hucNext(mut e)
+  pceSpend(mut e,2)
+  let v=hucLoad(mut e,if op==0x83 {0} else if op==0x93 {3} else if op==0xa3 {1} else {4})
+  hucBits(mut e.cpu,v,mask)
+  return
+ }
+ match op {
+  0x00 => {
+   let _=hucNext(mut e)
+   pceSpend(mut e,1)
+   hucEnter(mut e,0xfff6,(c.p&0xdf)|16)
+  }
+  0x20 => {
+   let to=hucWord(mut e)
+   pceSpend(mut e,2)
+   let pc=(e.cpu.pc+65535)&65535
+   pushHuc(mut e,pc>>8)
+   pushHuc(mut e,pc&255)
+   e.cpu.pc=to
+  }
+  0x44 => {
+   let by=hucNext(mut e)
+   pceSpend(mut e,4)
+   let pc=(e.cpu.pc+65535)&65535
+   pushHuc(mut e,pc>>8)
+   pushHuc(mut e,pc&255)
+   e.cpu.pc=(pc+1+by+if by>127 {65280} else {0})&65535
+  }
+  0x40 => {
+   pceSpend(mut e,3)
+   e.cpu.p=popHuc(mut e)&0xef
+   let lo=popHuc(mut e)
+   e.cpu.pc=lo|(popHuc(mut e)<<8)
+   e.cpu.off=(e.cpu.p&4)!=0
+  }
+  0x60 => {
+   pceSpend(mut e,4)
+   let lo=popHuc(mut e)
+   e.cpu.pc=((lo|(popHuc(mut e)<<8))+1)&65535
+  }
+  0x80 => {hucBranch(mut e,true)}
+  0x4c => {let to=hucWord(mut e);pceSpend(mut e,1);e.cpu.pc=to}
+  0x6c => {hucJump(mut e,0)}
+  0x7c => {hucJump(mut e,c.x)}
+  0x08 => {pceSpend(mut e,1);pushHuc(mut e,(c.p&0xdf)|16)}
+  0x48 => {pceSpend(mut e,1);pushHuc(mut e,c.a)}
+  0xda => {pceSpend(mut e,1);pushHuc(mut e,c.x)}
+  0x5a => {pceSpend(mut e,1);pushHuc(mut e,c.y)}
+  0x28 => {pceSpend(mut e,2);e.cpu.p=popHuc(mut e)&0xef}
+  0x68 => {pceSpend(mut e,2);let v=popHuc(mut e);e.cpu.a=v;marks(mut e.cpu,v)}
+  0xfa => {pceSpend(mut e,2);let v=popHuc(mut e);e.cpu.x=v;marks(mut e.cpu,v)}
+  0x7a => {pceSpend(mut e,2);let v=popHuc(mut e);e.cpu.y=v;marks(mut e.cpu,v)}
+  0x18 => {pceSpend(mut e,1);setHuc(mut e.cpu,1,false)}
+  0x38 => {pceSpend(mut e,1);setHuc(mut e.cpu,1,true)}
+  0x58 => {pceSpend(mut e,1);setHuc(mut e.cpu,4,false)}
+  0x78 => {pceSpend(mut e,1);setHuc(mut e.cpu,4,true)}
+  0xb8 => {pceSpend(mut e,1);setHuc(mut e.cpu,64,false)}
+  0xd8 => {pceSpend(mut e,1);setHuc(mut e.cpu,8,false)}
+  0xf8 => {pceSpend(mut e,1);setHuc(mut e.cpu,8,true)}
+  0xf4 => {pceSpend(mut e,1);setHuc(mut e.cpu,32,true)}
+  0x1a => {pceSpend(mut e,1);let r=hucShift(mut e.cpu,7,c.a);e.cpu.a=r}
+  0x3a => {pceSpend(mut e,1);let r=hucShift(mut e.cpu,6,c.a);e.cpu.a=r}
+  0xe8 => {pceSpend(mut e,1);let r=hucShift(mut e.cpu,7,c.x);e.cpu.x=r}
+  0xc8 => {pceSpend(mut e,1);let r=hucShift(mut e.cpu,7,c.y);e.cpu.y=r}
+  0xca => {pceSpend(mut e,1);let r=hucShift(mut e.cpu,6,c.x);e.cpu.x=r}
+  0x88 => {pceSpend(mut e,1);let r=hucShift(mut e.cpu,6,c.y);e.cpu.y=r}
+  0xaa => {pceSpend(mut e,1);e.cpu.x=c.a;marks(mut e.cpu,c.a)}
+  0xa8 => {pceSpend(mut e,1);e.cpu.y=c.a;marks(mut e.cpu,c.a)}
+  0x8a => {pceSpend(mut e,1);e.cpu.a=c.x;marks(mut e.cpu,c.x)}
+  0x98 => {pceSpend(mut e,1);e.cpu.a=c.y;marks(mut e.cpu,c.y)}
+  0xba => {pceSpend(mut e,1);e.cpu.x=c.s;marks(mut e.cpu,c.s)}
+  0x9a => {pceSpend(mut e,1);e.cpu.s=c.x}
+  0x02 => {pceSpend(mut e,2);e.cpu.x=c.y;e.cpu.y=c.x}
+  0x22 => {pceSpend(mut e,2);e.cpu.a=c.x;e.cpu.x=c.a}
+  0x42 => {pceSpend(mut e,2);e.cpu.a=c.y;e.cpu.y=c.a}
+  0x62 => {pceSpend(mut e,1);e.cpu.a=0}
+  0x82 => {pceSpend(mut e,1);e.cpu.x=0}
+  0xc2 => {pceSpend(mut e,1);e.cpu.y=0}
+  0x54 => {pceSpend(mut e,2);e.cpu.slow=true}
+  0xd4 => {pceSpend(mut e,2);e.cpu.slow=false}
+  0x03 => {let v=hucNext(mut e);pceSpend(mut e,1);physWrite(mut e,0x1fe000,v)}
+  0x13 => {let v=hucNext(mut e);pceSpend(mut e,1);physWrite(mut e,0x1fe002,v)}
+  0x23 => {let v=hucNext(mut e);pceSpend(mut e,1);physWrite(mut e,0x1fe003,v)}
+  0x43 => {
+   let m=hucNext(mut e)
+   pceSpend(mut e,2)
+   if m!=0 {e.held=0}
+   for i in 0..8 {if (m&(1<<i))!=0 {e.held|=e.mpr[i]}}
+   e.cpu.a=e.held
+  }
+  0x53 => {
+   let m=hucNext(mut e)
+   pceSpend(mut e,3)
+   for i in 0..8 {if (m&(1<<i))!=0 {e.mpr[i]=c.a}}
+   if m!=0 {e.held=c.a}
+  }
+  0x04 => {hucTestSet(mut e,0,true)}
+  0x0c => {hucTestSet(mut e,3,true)}
+  0x14 => {hucTestSet(mut e,0,false)}
+  0x1c => {hucTestSet(mut e,3,false)}
+  0x24 => {let v=hucLoad(mut e,0);hucBits(mut e.cpu,v,c.a)}
+  0x2c => {let v=hucLoad(mut e,3);hucBits(mut e.cpu,v,c.a)}
+  0x34 => {let v=hucLoad(mut e,1);hucBits(mut e.cpu,v,c.a)}
+  0x3c => {let v=hucLoad(mut e,4);hucBits(mut e.cpu,v,c.a)}
+  0x64 => {hucStore(mut e,0,0)}
+  0x74 => {hucStore(mut e,1,0)}
+  0x9c => {hucStore(mut e,3,0)}
+  0x9e => {hucStore(mut e,4,0)}
+  0x86 => {hucStore(mut e,0,c.x)}
+  0x8e => {hucStore(mut e,3,c.x)}
+  0x96 => {hucStore(mut e,2,c.x)}
+  0x84 => {hucStore(mut e,0,c.y)}
+  0x8c => {hucStore(mut e,3,c.y)}
+  0x94 => {hucStore(mut e,1,c.y)}
+  0xa2 => {hucTake(mut e,9,true)}
+  0xa6 => {hucTake(mut e,0,true)}
+  0xae => {hucTake(mut e,3,true)}
+  0xb6 => {hucTake(mut e,2,true)}
+  0xbe => {hucTake(mut e,5,true)}
+  0xa0 => {hucTake(mut e,9,false)}
+  0xa4 => {hucTake(mut e,0,false)}
+  0xac => {hucTake(mut e,3,false)}
+  0xb4 => {hucTake(mut e,1,false)}
+  0xbc => {hucTake(mut e,4,false)}
+  0xe0 => {let v=hucLoad(mut e,9);hucCompare(mut e.cpu,c.x,v)}
+  0xe4 => {let v=hucLoad(mut e,0);hucCompare(mut e.cpu,c.x,v)}
+  0xec => {let v=hucLoad(mut e,3);hucCompare(mut e.cpu,c.x,v)}
+  0xc0 => {let v=hucLoad(mut e,9);hucCompare(mut e.cpu,c.y,v)}
+  0xc4 => {let v=hucLoad(mut e,0);hucCompare(mut e.cpu,c.y,v)}
+  0xcc => {let v=hucLoad(mut e,3);hucCompare(mut e.cpu,c.y,v)}
+  _ => {pceSpend(mut e,1)}
+ }
+}
+priv fn hucJump(mut e:Pce,by:u64) {
+ let at=(hucWord(mut e)+by)&65535
+ pceSpend(mut e,2)
+ let lo=pceRead(mut e,at)
+ e.cpu.pc=lo|(pceRead(mut e,(at+1)&65535)<<8)
+}
+priv fn hucTake(mut e:Pce,mode:u64,intoX:bool) {
+ let v=hucLoad(mut e,mode)
+ if intoX {e.cpu.x=v} else {e.cpu.y=v}
+ marks(mut e.cpu,v)
+}
+priv fn hucTestSet(mut e:Pce,mode:u64,on:bool) {
+ let at=hucPlace(mut e,mode)
+ let v=pceRead(mut e,at)
+ let a=e.cpu.a
+ let r=if on {v|a} else {v&(255-a)}
+ e.cpu.p=(e.cpu.p&0x3d)|(v&0xc0)|flag((v&a)==0,2)
+ pceSpend(mut e,1)
+ pceWrite(mut e,at,r)
+}

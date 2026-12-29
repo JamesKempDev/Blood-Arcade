@@ -225,6 +225,12 @@ pub fn apuTick(mut n:Nes) {
  low+=n.apu.dmc.level
  n.apu.sum+=n.fixed.pulse[square]+n.fixed.low[low]
  let kind=n.pak.kind
+ if kind==85 {
+  // This chip has a crystal of its own, close to twice the console's speed.
+  n.tune.wait+=2
+  if n.tune.wait>=72 {opllRun(mut n.tune,n.fixed.fm,0);n.tune.sum=0;n.tune.taken=0}
+  n.apu.sum+=n.tune.last*20
+ }
  if chipKind(kind) {n.apu.sum+=chipLevel(mut n.chip,kind)}
  n.apu.taken+=1
  n.apu.phase+=32768

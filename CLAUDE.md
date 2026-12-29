@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and Mega-CD. The current release is **0.9.3**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD and PC Engine. The current release is **0.10.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes and 0.9.3 sound fixes. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124 and 0.9.3 126, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126 and 0.10.0 144, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -65,10 +65,16 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | chd.blood, lzma.blood, flac.blood, zstd.blood, chdtest.blood | CHD images and their packing |
 | intake.blood, fetch.blood | File picker, copying games in, progress box, disc downloads from Drive |
 | cdtest.blood | A test disc and tests for the 32X and Mega-CD |
+| serial.blood | Save memory chip of some Mega Drive cartridges, and which games have one |
+| opll.blood, opllt.blood | FM chip of the Master System sound unit and of VRC7, tests |
+| guns.blood | Light Phaser, Menacer and Justifier |
+| pce.blood, huc.blood | PC Engine memory, ports, pads, boards, and its processor |
+| vdc.blood, wsg.blood | PC Engine picture, event timing, frame loop, and sound |
+| pcestate.blood, pcedemo.blood, pcetest.blood | PC Engine snapshots and save files, the Neon Orchard demo, tests |
 | state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
-Session owns a handheld Machine, an Nes, a Sega and a Mega. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
+Session owns a handheld Machine, an Nes, a Sega, a Mega and a Pce. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
 
 ## Important implementation details
 
@@ -209,6 +215,21 @@ Session owns a handheld Machine, an Nes, a Sega and a Mega. Its kind (Core) says
 - The Wine check used PulseAudio with a null sink and parec on its monitor. In ten seconds of a sine from an audio CD, 0.9.2 had about 750 ms of silence and 3,800 clicks. 0.9.3 had none of either, and the noise went from 8 dB to about 43 dB below the tone.
 - Snapshots from 0.9.2 and earlier still load.
 
+### 0.10.0 saves, sound chips, light guns and PC Engine
+
+- more.local.json holds PadChoice per game: pad, FM sound and multitap. nes.local.json keeps the gun and TV choices, because older versions reject fields they do not know. Wanted carries what the cartridge or name asks for.
+- serial.blood finds the chip from the product number, or from the header for boards without one. A .sav of the wrong size is copied to .sav.old before it is replaced. States from before 0.10.0 still load.
+- THREE lists games that misread a six-button pad. The player can override it.
+- opll.blood follows the openMSX measurements of the YM2413. Patches 1 to 15 differ between the two chips. Loudness against the other channels follows hardware surveys for VRC7 (about 10 dB over a pulse wave) and is a guess for the Master System. Nothing was compared with a recording by ear.
+- Port F2 only answers as an FM unit while s.unit is set. Games look for it once, at start-up.
+- The Light Phaser pulls TH low when the beam is near the aim on a bright spot, and stores the line position. On the Mega Drive gunBeam raises the level 2 interrupt and stores the counters. The offsets in gunBeam differ per game and come from published notes. No commercial light gun game was tested.
+- The PC Engine counts time in ticks of 21.48 MHz. pceSpend adds them for each access and calls pceCatch when e.due is reached. Change e.due through pceDue whenever something could happen earlier.
+- The line interrupt comes at the end of the visible part of the line before. drawVdc draws a whole line at its start. A write to the vertical scroll takes effect on the next line plus one, as on the console.
+- A frame ends as the display ends, so input is fresh for the frame interrupt. The picture is as wide as its widest line, 240 lines tall, or 480 with each line twice for the 512-dot mode. shotArea works the shape out from the length.
+- e.fixed.flat turns memory into 2 MB of plain RAM, for processor tests only. The SingleStepTests huc6280 vectors matched in 51,199 of 51,200 cases with cycle counts. The one left is a block transfer over its own code or stack. Block transfers over 4000 cycles were skipped.
+- .pce files have no header, so only the name tells them apart. DEMOS is 10, the new system is last in systemNames because Drive shortcuts are stored by position.
+- pcedemo.blood stores one assembled program. Its scenery is calculated when the cartridge is built.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
@@ -219,6 +240,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Test commercial NES, Sega, Mega Drive, 32X and Mega-CD games on the user's PC and fix what turns up. After that, serial memory saves and a three-button pad choice would help some Mega Drive games. The Master System FM sound unit, light guns and VRC7 sound for the NES are also open.
+Test commercial NES, Sega, Mega Drive, 32X, Mega-CD and PC Engine games on the user's PC and fix what turns up. The PlayStation and the Super Nintendo were suggested as the next systems.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

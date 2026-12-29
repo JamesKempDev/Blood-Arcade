@@ -8,7 +8,7 @@ namespace orbit
 pub struct Setup {key:str="",gun:u64=0,tv:u64=0}
 // What the cartridge itself asks for.
 @derive(Copy)
-pub struct Wanted {gun:bool=false,pal:bool=false,home:bool=false}
+pub struct Wanted {gun:bool=false,pal:bool=false,home:bool=false,three:bool=false,six:bool=false,tap:bool=true,fm:bool=false,kind:u64=0}
 pub fn setupPath()->str {"nes.local.json"}
 pub fn readSetups()->Vec<Setup> needs {std.sys.Fs} {
  std.json.decode<Vec<Setup>>(std.sys.Fs.read_text(setupPath()) ?? "[]") ?? []
@@ -26,6 +26,30 @@ pub fn keepSetup(mut all:Vec<Setup>,s:Setup) {
 }
 pub fn wantsGun(s:Setup,w:Wanted)->bool {if s.gun==0 {w.gun} else {s.gun==1}}
 pub fn wantsPal(s:Setup,w:Wanted)->bool {if s.tv==0 {w.pal} else {s.tv==2}}
+// Later choices have a file of their own, as older versions would refuse new
+// fields in the other one. For the pad of a Mega Drive game 1 is six buttons
+// and 2 is three, and for a PC Engine game six and two. For FM sound and the
+// multitap 1 is on and 2 is off.
+@derive(std.Json)
+pub struct PadChoice {key:str="",pad:u64=0,fm:u64=0,tap:u64=0}
+pub fn padPath()->str {"more.local.json"}
+pub fn readPads()->Vec<PadChoice> needs {std.sys.Fs} {
+ std.json.decode<Vec<PadChoice>>(std.sys.Fs.read_text(padPath()) ?? "[]") ?? []
+}
+pub fn padFor(all:Vec<PadChoice>,key:str)->PadChoice {
+ for p in all {if p.key==key && p.pad<3 && p.fm<3 && p.tap<3 {return p.clone()}}
+ PadChoice{key:key.clone()}
+}
+pub fn keepPad(mut all:Vec<PadChoice>,p:PadChoice) {
+ let rest=Vec.new<PadChoice>()
+ for old in all {if old.key!=p.key {rest.push(old.clone())}}
+ if p.pad!=0 || p.fm!=0 || p.tap!=0 {rest.push(p.clone())}
+ all=move rest
+}
+priv fn wantsThree(a:App)->bool {
+ let pad=padFor(a.pads,a.nes.key).pad
+ if pad==0 {a.wanted.three} else {pad==2}
+}
 pub fn wantedBy(s:Session,rom:Vec<u8>,name:str)->Wanted {
  if s.system=="NES" {return Wanted{gun:gunRom(rom,name),pal:europeanRom(rom,name)}}
  let home=nameRegion(name)
@@ -34,11 +58,16 @@ pub fn wantedBy(s:Session,rom:Vec<u8>,name:str)->Wanted {
   let all=megaRegions(rom)
   let mine:u64=if home=="Europe" {4} else if home=="Japan" {1} else if home=="America" {2} else {0}
   if mine==0 || (all!=0 && (all&mine)==0) {mine=if (all&2)!=0 || all==0 {2} else if (all&1)!=0 {1} else {4}}
-  return Wanted{pal:mine==4,home:mine==1}
+  return Wanted{pal:mine==4,home:mine==1,three:threeButton(rom),gun:segaGun(name,s.system)!=0,kind:segaGun(name,s.system)}
  }
- Wanted{pal:home=="Europe",home:home=="Japan"}
+ if s.system=="PC Engine" {return Wanted{six:rom.len()>1048576}}
+ Wanted{pal:home=="Europe",home:home=="Japan",gun:segaGun(name,s.system)!=0}
 }
-priv fn applySetup(a:App,mut m:Session) {tune(mut m,Wanted{gun:wantsGun(a.nes,a.wanted),pal:wantsPal(a.nes,a.wanted),home:a.wanted.home})}
+priv fn wantsSix(a:App)->bool {
+ let pad=padFor(a.pads,a.nes.key).pad
+ if pad==0 {a.wanted.six} else {pad==1}
+}
+priv fn applySetup(a:App,mut m:Session) {tune(mut m,Wanted{gun:wantsGun(a.nes,a.wanted),pal:wantsPal(a.nes,a.wanted),home:a.wanted.home,three:wantsThree(a),fm:padFor(a.pads,a.nes.key).fm!=2,kind:a.wanted.kind,six:wantsSix(a),tap:padFor(a.pads,a.nes.key).tap!=2})}
 priv fn aiming(a:App,m:Session)->bool {a.active>=0 && !a.paused && !a.rewinding && hasGun(m)}
 // Where the game picture sits in the window.
 priv fn gameArea(view:Viewport,large:bool,width:i32,height:i32)->Viewport {
@@ -55,21 +84,86 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
  if m.system=="Mega-CD" {discPanel(mut a,mut m,p);return}
  let d=p.dc
  let nes=m.system=="NES"
+ let mega=megaFamily(m.system)
+ let master=m.system=="Master System"
+ let card=m.system=="PC Engine"
  label(d,757,104,22,0xffffff,"${m.system} setup")
  let gun=if wantsGun(a.nes,a.wanted) {"On"} else {"Off"}
  let speed=if wantsPal(a.nes,a.wanted) {"50 Hz"} else {"60 Hz"}
+ let more=padFor(a.pads,a.nes.key)
  let changed=false
- let top:i32=if nes {208} else {150}
- if nes && settingsButton(p,150,"Light gun",if a.nes.gun==0 {"Auto  $gun"} else {gun}) {a.nes.gun=(a.nes.gun+1)%3;changed=true}
- if settingsButton(p,top,"TV standard",if a.nes.tv==0 {"Auto  $speed"} else {speed}) {a.nes.tv=(a.nes.tv+1)%3;changed=true}
- if settingsButton(p,top+58,"Your controls",if a.swapPads {"Player 2"} else {"Player 1"}) {a.swapPads= !a.swapPads}
+ let y:i32=150
+ if nes || mega || master {
+  if settingsButton(p,y,"Light gun",if a.nes.gun==0 {"Auto  $gun"} else {gun}) {a.nes.gun=(a.nes.gun+1)%3;changed=true}
+  y+=58
+ }
+ if mega || card {
+  let shown=if card {if wantsSix(a) {"6"} else {"2"}} else if wantsThree(a) {"3"} else {"6"}
+  if settingsButton(p,y,"Pad buttons",if more.pad==0 {"Auto  $shown"} else {shown}) {
+   more.pad=(more.pad+1)%3
+   keepPad(mut a.pads,more)
+   changed=true
+  }
+  y+=58
+ }
+ if master {
+  if settingsButton(p,y,"FM sound",if more.fm==2 {"Off"} else {"On"}) {
+   more.fm=if more.fm==2 {0} else {2}
+   keepPad(mut a.pads,more)
+   changed=true
+   a.status="Restart the game to change its sound"
+  }
+  y+=58
+ }
+ if card {
+  if settingsButton(p,y,"Multitap",if more.tap==2 {"Off"} else {"On"}) {
+   more.tap=if more.tap==2 {0} else {2}
+   keepPad(mut a.pads,more)
+   changed=true
+  }
+  y+=58
+ }
+ if !card {
+ if settingsButton(p,y,"TV standard",if a.nes.tv==0 {"Auto  $speed"} else {speed}) {a.nes.tv=(a.nes.tv+1)%3;changed=true}
+ y+=58
+ }
+ if settingsButton(p,y,"Your controls",if a.swapPads {"Player 2"} else {"Player 1"}) {a.swapPads= !a.swapPads}
+ y+=71
  if changed {changedSetup(mut a,mut m)}
- let help:Vec<str> = if nes {["Aim the light gun with the mouse.","Left click fires. Right click fires","away from the screen."]} else {[if megaFamily(m.system) {"Auto asks the cartridge. If a game"} else {"Auto goes by the file name. If a game"},"looks wrong or runs too fast, try the","other standard."]}
- for i in 0..3 {label(d,760,top+129+i.to_i32()*24,15,0xb5b6d0,help[i])}
- label(d,760,421,15,0xb5b6d0,"European games run at 50 Hz.")
- label(d,760,457,15,0xb5b6d0,"A second controller is player 2.")
- label(d,760,481,15,0xb5b6d0,"F6 sets the keys for both players.")
+ let help:Vec<str> = if nes || (master && hasGun(m)) || (mega && hasGun(m)) {["Aim the light gun with the mouse.","Left click fires. Right click fires","away from the screen."]}
+ else if mega {["Auto asks the cartridge. If a game","misreads the controller or looks wrong,","try the other choices."]}
+ else if master {["Many games have better music for the FM","chip. The light gun uses the mouse.",""]}
+ else if card {["The multitap lets two people play. Turn","it off if one player's buttons go wrong.",""]}
+ else {["Auto goes by the file name. If a game","looks wrong or runs too fast, try the","other standard."]}
+ for i in 0..3 {label(d,760,y+i.to_i32()*24,15,0xb5b6d0,help[i])}
+ if y<380 && !card {label(d,760,421,15,0xb5b6d0,"European games run at 50 Hz.")}
+ let low:i32=if y<380 {457} else {472}
+ label(d,760,low,15,0xb5b6d0,"A second controller is player 2.")
+ label(d,760,low+24,15,0xb5b6d0,"F6 sets the keys for both players.")
  if btn(p,754,554,292,"Back to playback     F7",true) {a.settings=false;a.setup=false}
+}
+test "three-button pads hide the extra buttons and are kept per game" {
+ let g=Mega{}
+ assert loadMega(mut g,megaDemo())
+ for three in [false,true] {
+  g.three=three
+  g.pad=0xf40
+  g.ticks+=100000
+  megaWrite8(mut g,0xa10009,0x40)
+  let marked=false
+  for _ in 0..4 {
+   megaWrite8(mut g,0xa10003,0x40)
+   if (megaRead8(mut g,0xa10003)&15)!=15 {marked=true}
+   megaWrite8(mut g,0xa10003,0)
+   if (megaRead8(mut g,0xa10003)&3)==0 {marked=true}
+  }
+  assert marked!=three
+ }
+ let all=Vec.new<PadChoice>()
+ keepPad(mut all,PadChoice{key:"Saves/1",pad:2})
+ assert padFor(all,"Saves/1").pad==2 && padFor(all,"Saves/2").pad==0
+ keepPad(mut all,PadChoice{key:"Saves/1"})
+ assert all.len()==0
 }
 test "NES choices are kept per game and follow the cartridge by default" {
  provide {std.sys.MemFs} {

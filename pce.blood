@@ -1,0 +1,212 @@
+namespace orbit
+
+// PC Engine: memory, ports, timer, controllers, cartridge boards and the frame
+// loop. Time is counted in ticks of the 21.48 MHz crystal. A picture line is
+// 1365 ticks and a fast processor cycle three.
+@derive(std.Json)
+pub struct Pce {
+ cpu:Huc=Huc{}, vdc:Vdc=Vdc{}, vce:Vce=Vce{}, psg:Wsg=Wsg{}, fixed:PceParts=PceParts{},
+ ram:Vec<u8> = [], extra:Vec<u8> = [], save:Vec<u8> = [], mpr:Vec<u64> = [], held:u64=0, board:u64=0, bank:u64=0,
+ ticks:u64=0, line:u64=0, start:u64=0, phase:u64=0, due:u64=0,
+ // Timer, interrupt switches and the last byte on the inner bus.
+ reload:u64=0, count:u64=0, running:bool=false, beat:u64=0, rang:bool=false, masked:u64=0, bus:u64=255,
+ pad:u64=0, pad2:u64=0, turn:u64=0, lines:u64=0, extended:bool=false, six:bool=false, tap:bool=true, abroad:bool=false,
+ unlocked:bool=false, battery:bool=false, changed:bool=false, done:bool=false, shown:bool=false, bad:bool=false, size:u64=0, name:str=""
+}
+// Left out of snapshots.
+@derive(std.Json)
+pub struct PceParts {rom:Vec<u8> = [], map:Vec<u64> = [], rgb:Vec<u32> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = [], flat:Vec<u8> = []}
+pub const PCE_CLOCK:u64=21477270
+const LINE_TICKS:u64=1365
+
+// Some files begin with 512 bytes from a copier.
+priv fn pceStart(rom:Vec<u8>)->u64 {if rom.len()%8192==512 {512} else {0}}
+pub fn pceFits(rom:Vec<u8>)->bool {let n=rom.len()-pceStart(rom);n>=8192 && n<=4194304}
+priv fn backwards(v:u8)->u8 {
+ let x=v.to_u64()
+ let r:u64=0
+ for i in 0..8 {if (x&(1<<i))!=0 {r|=128>>i}}
+ r.to_u8()
+}
+// American cartridges have their data lines the other way round, and some
+// files keep that order. The start address then points outside the last page.
+priv fn pceImage(rom:Vec<u8>)->Vec<u8> {
+ let from=pceStart(rom)
+ let out=rom.slice(from,rom.len())
+ while out.len()%8192!=0 {out.push(255)}
+ if out[0x1fff]<0xe0 && backwards(out[0x1fff])>=0xe0 {for i in 0..out.len() {out[i]=backwards(out[i])}}
+ out
+}
+// American games check that they are in an American console and stop if not.
+priv fn pceAbroad(image:Vec<u8>)->bool {
+ let end=if image.len()<65536 {image.len()} else {65536}
+ for i in 0..end-8 {
+  if image[i]==0xad && image[i+1]==0 && image[i+2]==0x10 && image[i+3]==0x29 && image[i+4]==0x40 && image[i+5]==0xf0 {return true}
+ }
+ false
+}
+// 1 is Populous with its own memory, 2 the large Street Fighter II board.
+priv fn pceBoard(image:Vec<u8>)->u64 {
+ if image.len()>1048576 {return 2}
+ let mark=std.bytes.of_str("POPULOUS")
+ if image.len()>0x1f40 {
+  let same=true
+  for i in 0..8 {if image[0x1f26+i]!=mark[i] {same=false}}
+  if same {return 1}
+ }
+ 0
+}
+pub fn pceBoardName(rom:Vec<u8>)->str {
+ let k=pceBoard(pceImage(rom))
+ if k==1 {"Populous board"} else if k==2 {"Street Fighter II board"} else {"HuCard"}
+}
+// Where each of the 128 cartridge pages finds its data.
+priv fn pceMap(mut e:Pce) {
+ let n=e.size/8192
+ for i in 0..128 {
+  let p=if n==48 {if i<64 {i&31} else {32+(i&15)}} else if n==96 {if i<64 {i} else {64+(i&31)}} else {i%n}
+  if e.board==2 && i>=64 {p=(64+e.bank*64+(i&63))%n}
+  e.fixed.map[i]=p*8192
+ }
+ if e.board==1 {for i in 0..4 {e.fixed.map[64+i]=MARK+i*8192}}
+}
+pub fn loadPce(mut e:Pce,rom:Vec<u8>)->bool {
+ if !pceFits(rom) {return false}
+ let image=pceImage(rom)
+ let board=pceBoard(image)
+ e=Pce{ram:Vec.filled<u8>(8192,0),save:freshSave(),mpr:Vec.filled<u64>(8,0),board:board,size:image.len(),abroad:pceAbroad(image),
+ six:board==2,extra:if board==1 {Vec.filled<u8>(32768,0)} else {[]},
+ fixed:PceParts{rom:move image,map:Vec.filled<u64>(128,0),pixels:Vec.filled<u32>(61440,0xff000000)}}
+ for i in 0..512 {e.fixed.rgb.push(pceColor(i.to_u32()))}
+ pceMap(mut e)
+ startVdc(mut e.vdc)
+ startWsg(mut e.psg)
+ e.vce=Vce{colors:Vec.filled<u16>(512,0)}
+ for i in 0..7 {e.mpr[i]=255}
+ e.mpr[1]=0xf8
+ e.due=1
+ e.cpu.pc=pcePeek(e,0xfffe)|(pcePeek(e,0xffff)<<8)
+ true
+}
+// The save memory other cartridges share, empty but formatted.
+priv fn freshSave()->Vec<u8> {
+ let v=Vec.filled<u8>(2048,0)
+ let head:Vec<u8> = [72,85,66,77,0,0x88,0x10,0x80]
+ for i in 0..8 {v[i]=head[i]}
+ v
+}
+// Looks at a byte without any effect. Ports read as 255.
+pub fn pcePeek(e:Pce,a:u64)->u64 {
+ let b=e.mpr[a>>13]
+ let low=a&8191
+ if b<128 {
+  let at=e.fixed.map[b]+low
+  return if at>=MARK {e.extra[at-MARK].to_u64()} else {e.fixed.rom[at].to_u64()}
+ }
+ if b>=0xf8 && b<0xfc {e.ram[low].to_u64()} else {255}
+}
+pub fn pceSpend(mut e:Pce,n:u64) {
+ e.ticks+=if e.cpu.slow {n*12} else {n*3}
+ if e.ticks>=e.due {pceCatch(mut e)}
+}
+pub fn pceRead(mut e:Pce,a:u64)->u64 {
+ pceSpend(mut e,1)
+ let b=e.mpr[a>>13]
+ let low=a&8191
+ if e.fixed.flat.len()!=0 {return e.fixed.flat[b*8192+low].to_u64()}
+ if b<128 {
+  let at=e.fixed.map[b]+low
+  return if at>=MARK {e.extra[at-MARK].to_u64()} else {e.fixed.rom[at].to_u64()}
+ }
+ if b>=0xf8 && b<0xfc {return e.ram[low].to_u64()}
+ if b==0xff {return portRead(mut e,low)}
+ if b==0xf7 && e.unlocked && low<2048 {return e.save[low].to_u64()}
+ 255
+}
+pub fn pceWrite(mut e:Pce,a:u64,v:u64) {
+ let b=e.mpr[a>>13]
+ physWrite(mut e,b*8192+(a&8191),v)
+}
+pub fn physWrite(mut e:Pce,a:u64,v:u64) {
+ pceSpend(mut e,1)
+ if e.fixed.flat.len()!=0 {e.fixed.flat[a]=v.to_u8();return}
+ let b=a>>13
+ let low=a&8191
+ if b>=0xf8 && b<0xfc {e.ram[low]=v.to_u8();return}
+ if b==0xff {portWrite(mut e,low,v);return}
+ if b==0xf7 {
+  if e.unlocked && low<2048 && e.save[low]!=v.to_u8() {e.save[low]=v.to_u8();e.changed=true;e.battery=true}
+  return
+ }
+ if b<128 {
+  let at=e.fixed.map[b]+low
+  if at>=MARK {e.extra[at-MARK]=v.to_u8()}
+  else if e.board==2 && b==0 && low>=0x1ff0 && low<0x1ff8 {
+   let bank=low&3
+   if bank!=e.bank {e.bank=bank;pceMap(mut e)}
+  }
+ }
+}
+priv fn portRead(mut e:Pce,a:u64)->u64 {
+ if a<0x800 {
+  // The two picture chips are slower and hold the processor for a cycle.
+  pceSpend(mut e,1)
+  return if a<0x400 {vdcRead(mut e.vdc,a&3)} else {vceRead(mut e.vce,a&7)}
+ }
+ if a<0xc00 {return e.bus}
+ if a<0x1000 {e.bus=(e.bus&128)|e.count}
+ else if a<0x1400 {e.bus=padRead(e)}
+ else if a<0x1800 {
+  let r=a&3
+  if r==2 {e.bus=(e.bus&0xf8)|e.masked} else if r==3 {e.bus=(e.bus&0xf8)|flag(e.vdc.irq,2)|flag(e.rang,4)}
+ } else {
+  if a==0x1803 {e.unlocked=false}
+  return 255
+ }
+ e.bus
+}
+priv fn portWrite(mut e:Pce,a:u64,v:u64) {
+ if a<0x800 {
+  pceSpend(mut e,1)
+  if a<0x400 {vdcWrite(mut e.vdc,a&3,v);if e.vdc.moving>0 {pceSoon(mut e)}} else {vceWrite(mut e.vce,a&7,v)}
+  return
+ }
+ if a<0x1800 {e.bus=v}
+ if a<0xc00 {wsgRun(mut e.psg,e.ticks,mut e.fixed.pcm);wsgWrite(mut e.psg,a&15,v)}
+ else if a<0x1000 {
+  if (a&1)==0 {e.reload=v&127} else {
+   let on=(v&1)==1
+   if on && !e.running {e.count=e.reload;e.beat=e.ticks+3072}
+   e.running=on
+   pceSoon(mut e)
+  }
+ } else if a<0x1400 {padWrite(mut e,v)}
+ else if a<0x1800 {if (a&3)==2 {e.masked=v&7} else if (a&3)==3 {e.rang=false}}
+ else if a==0x1807 {if (v&128)!=0 {e.unlocked=true}}
+}
+// One nibble at a time: directions while the select line is high, buttons
+// while it is low. A multitap moves to the next pad each time select rises.
+priv fn padRead(e:Pce)->u64 {
+ let high=(if e.abroad {0} else {64})|0xb0
+ if (e.lines&2)!=0 {return high}
+ let who=if e.tap {e.turn} else {0}
+ let p=if who==0 {e.pad} else if who==1 {e.pad2} else {0}
+ if who>4 {return high|15}
+ let select=(e.lines&1)!=0
+ if e.six && e.extended {
+  // Every other scan shows the four extra buttons under an impossible stick.
+  return high|if select {0} else {15^(((p>>8)&15))}
+ }
+ let v=if select {flag((p&4)!=0,1)|flag((p&1)!=0,2)|flag((p&8)!=0,4)|flag((p&2)!=0,8)}
+ else {flag((p&16)!=0,1)|flag((p&32)!=0,2)|flag((p&64)!=0,4)|flag((p&128)!=0,8)}
+ high|(15^v)
+}
+priv fn padWrite(mut e:Pce,v:u64) {
+ let before=e.lines
+ e.lines=v&3
+ if (v&2)!=0 {
+  if (before&2)==0 {e.extended= !e.extended}
+  e.turn=0
+ } else if (v&1)!=0 && (before&3)==0 && e.turn<5 {e.turn+=1}
+}
+priv fn pceSoon(mut e:Pce) {pceDue(mut e)}
