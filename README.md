@@ -1,4 +1,4 @@
-# Blood Arcade 0.17.1 for Windows x64
+# Blood Arcade 0.17.2 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -243,7 +243,7 @@ Press **Enter** for P1 Start or **P** for P2 Start. Open **F6 → Neo Geo** to c
 
 Games default to the AES home console. To try the MVS arcade board, press **F7**, change **Machine**, return to the library and choose **Details → Restart**. In MVS, tap **Shift** for a P1 coin or **Y** for a P2 coin, then press that player’s Start. On a controller, release **Back** before pressing **Start** to avoid pausing. The choice is saved per game. Snapshots from one mode cannot load in the other. Battery data and the virtual card are local to the cartridge.
 
-This is an experimental first release tested with Sky Relay and generated chip sets. Commercial compatibility is unverified. Some games may stall or show incorrect menus, graphics or sound. Firmware services, raster timing, sprite shrinking and YM2610 sound are incomplete. Encrypted cartridges, special protection boards, split sets requiring a parent, unusual chip layouts and Neo Geo CD are unsupported.
+Metal Slug X, Neo Drift Out, Pulstar and Alpha Mission II start and play as a home console and as an arcade machine. Other games may still stall or show wrong pictures or sound. Encrypted games, special boards and sets that need another set are refused.
 
 ### Game Boy Advance
 

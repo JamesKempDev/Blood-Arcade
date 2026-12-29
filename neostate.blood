@@ -14,6 +14,8 @@ pub fn installNeo(mut now:Mega,move s:Mega) {
  now=move s
  now.fixed=move board;now.side.fixed=move sound
  now.side.fixed.pcm.clear()
+ // States from before the watchdog say nothing about it.
+ now.neo.fed=now.ticks
  now.changed=true
 }
 pub fn validNeo(now:Mega,s:Mega)->bool {

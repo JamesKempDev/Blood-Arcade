@@ -9,7 +9,8 @@ pub struct Neo {
  vram:Vec<u64> = [],palette:Vec<u64> = [],pixels:Vec<u32> = [],
  address:u64=0,modulo:u64=1,colors:u64=0,dark:bool=false,locked:bool=true,cardA:bool=true,cardB:bool=true,
  mode:u64=0,line:u64=0,frame:u64=0,animate:u64=0,delay:u64=0,pending:u64=0,
- reload:u64=0,alarm:u64=0,deadline:u64=0,lastCoin:u64=0,credits:u64=0,unknown:u64=0
+ reload:u64=0,alarm:u64=0,deadline:u64=0,lastCoin:u64=0,credits:u64=0,unknown:u64=0,
+ coined:bool=false,asked:u64=0,turn:u64=0,fed:u64=0
 }
 pub fn loadNeo(mut g:Mega,r:Vec<u8>)->bool {
  if !neoFits(r) {return false}
@@ -28,6 +29,14 @@ pub fn loadNeo(mut g:Mega,r:Vec<u8>)->bool {
  reset68(mut g)
  neoMode(mut g,false)
  true
+}
+// An arcade board starts over when a game stops writing to its watchdog for
+// about an eighth of a second. Some games test for that on purpose.
+const NG_WATCH:u64=1622016
+priv fn ngRestart(mut g:Mega) {
+ g.neo.fed=g.ticks
+ g.neo.vectors=true;g.neo.pending=0;g.neo.alarm=0;g.neo.locked=true
+ reset68(mut g)
 }
 priv fn neoMode(mut g:Mega,arcade:bool) {
  g.neo.arcade=arcade
@@ -50,6 +59,7 @@ priv fn neoRead(mut g:Mega,a:u64)->u64 {
  let area=a>>20
  if area==0 || area==2 {
   if a<128 && g.neo.vectors {return ngVector(a)}
+  if a>=0x2fffe0 && a<0x2ffff0 && ngGuarded(g) {return ngGuard(mut g)}
   let off=if area==0 {a} else {g.neo.bank+(a&0xfffff)}
   if off+1>=g.fixed.cart.program.len() {return 65535}
   return ngWord(g.fixed.cart.program,off)
@@ -57,7 +67,11 @@ priv fn neoRead(mut g:Mega,a:u64)->u64 {
  if area==1 {return ngWord(g.ram,a&65534)}
  if area>=4 && area<8 {return g.neo.palette[g.neo.colors+((a>>1)&4095)]}
  if area>=8 && area<12 {return 0xff00|g.sram[65536+((a>>1)&2047)].to_u64()}
- if area==12 {return if (a&0x1ffff)<128 {ngVector(a&126)} else {0x4e75}}
+ if area==12 {
+  // Games ask here which machine and country they run on.
+  if (a&0x1ffff)==0x400 {return if g.neo.arcade {0x8001} else {1}}
+  return if (a&0x1ffff)<128 {ngVector(a&126)} else {0x4e75}
+ }
  if area==13 && g.neo.arcade {return ngWord(g.sram,a&65534)}
  if area!=3 {return 65535}
  match (a>>17)&7 {
@@ -80,6 +94,16 @@ priv fn neoRead(mut g:Mega,a:u64)->u64 {
   _=>65535
  }
 }
+// Metal Slug X carries a small chip that hands out a table of the program one
+// bit at a time. Without the right bits the game shows a warning and stops.
+priv fn ngGuarded(g:Mega)->bool {
+ g.fixed.cart.program.len()>0xdfdd2 && ngWord(g.fixed.cart.program,0x108)==0x250
+}
+priv fn ngGuard(mut g:Mega)->u64 {
+ let i=if g.neo.asked==0xfff {(ngWord(g.ram,0xf00a)+65535)&65535} else {g.neo.turn}
+ if g.neo.asked==1 {g.neo.turn=(g.neo.turn+1)&32767} else if g.neo.asked!=0xfff {return 0}
+ (g.fixed.cart.program[0xdedd2+((i>>3)&4095)].to_u64()>>(7-(i&7)))&1
+}
 priv fn ngSwitch(mut g:Mega,a:u64) {
  let on=(a&16)!=0
  match a&14 {
@@ -91,8 +115,14 @@ priv fn ngSwitch(mut g:Mega,a:u64) {
 priv fn ngTimer(mut g:Mega) {g.neo.alarm=g.ticks+2*(g.neo.reload+1)}
 priv fn neoWrite(mut g:Mega,a:u64,v:u64) {
  let area=a>>20
+ if a>=0x300000 && a<0x320000 {g.neo.fed=g.ticks;return}
  if area==1 {ngPut(mut g.ram,a&65534,v)}
- else if a>=0x2ffff0 && area==2 {
+ else if a>=0x2fffe0 && a<0x2ffff0 && ngGuarded(g) {
+  match a&14 {
+   0=>{g.neo.asked=0},2 | 4=>{g.neo.asked|=v&65535},
+   10=>{g.neo.asked=0;g.neo.turn=0},_=>{}
+  }
+ } else if a>=0x2ffff0 && area==2 {
   let bank=((v&7)+1)*0x100000
   g.neo.bank=if bank<g.fixed.cart.program.len() {bank} else {0x100000}
  } else if area>=4 && area<8 {g.neo.palette[g.neo.colors+((a>>1)&4095)]=v&65535}
@@ -153,6 +183,7 @@ pub fn neoFrame(mut g:Mega) {
      if (g.neo.mode&128)!=0 {ngTimer(mut g)} else {g.neo.alarm=0}
     }
     step68(mut g)
+    if g.neo.arcade && g.ticks>g.neo.fed+NG_WATCH {ngRestart(mut g)}
    }
    while g.side.ticks*3<g.neo.deadline {stepZ80(mut g.side)}
   }

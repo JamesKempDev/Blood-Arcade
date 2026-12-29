@@ -207,3 +207,79 @@ test "Neo Geo Start edges reach each player independently" {
  ngPoll(mut g)
  assert megaRead8(mut g,0x380000)==11 && g.ram[0xfdad]==4 && g.ram[0xfdb4]==2
 }
+// The demo with entry points for a credit and for Start, as real games have.
+// Start notes its players at 100100, a coin counts at 100102, and the end of
+// the demonstration only returns.
+priv fn skyEntries()->Vec<u8> {
+ let r=neoDemo()
+ let p:u64=4096
+ let hooks:Vec<u64> = [0x128,0x3c00,0x12e,0x3c10,0x134,0x3c12]
+ for i in 0..3 {ngPut(mut r,p+hooks[2*i],0x4ef9);ngPutLong(mut r,p+hooks[2*i]+2,hooks[2*i+1])}
+ let code:Vec<u64> = [0x13f9,0x10,0xfdb4,0x10,0x100,0x4e75,0,0,0x4e75,0x5239,0x10,0x102,0x4e75]
+ for i in 0..code.len() {ngPut(mut r,p+0x3c00+2*i,code[i])}
+ // The demo sleeps until a picture interrupt. Its handler reads the inputs.
+ ngPutLong(mut r,p+100,0x3c20)
+ let frame:Vec<u64> = [0x48e7,0xfffe,0x33fc,4,0x3c,0xc,0x4eb9,0xc0,0x44a,0x4cdf,0x7fff,0x4e73]
+ for i in 0..frame.len() {ngPut(mut r,p+0x3c20+2*i,frame[i])}
+ r
+}
+test "Neo Geo home games start with Start and without a coin" {
+ let g=Mega{}
+ assert loadNeo(mut g,skyEntries())
+ for _ in 0..3 {neoFrame(mut g)}
+ assert g.ram[0xfdae]==2 && g.ram[0x100]==0
+ g.pad=128;neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0x100]==1 && g.neo.unknown==0
+ g.pad=0;g.pad2=128;neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0x100]==2 && g.ram[0xfdae]==2
+}
+test "Neo Geo arcade games go from the demonstration to the title and start" {
+ let g=Mega{}
+ assert loadNeo(mut g,skyEntries())
+ neoMode(mut g,true)
+ for _ in 0..3 {neoFrame(mut g)}
+ g.pad=128;neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0xfdae]==2 && g.ram[0x100]==0
+ g.pad=64;neoFrame(mut g);neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0x102]==1 && g.ram[0xfdae]==3 && g.neo.credits==1
+ g.pad=128;neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0x100]==1
+ g.ram[0x100]=0;g.pad=0
+ for _ in 0..1900 {neoFrame(mut g)}
+ assert g.ram[0x100]==1 && g.ram[0xfdda]==0
+}
+test "Neo Geo tells games the machine and hands out protected bits" {
+ let g=Mega{}
+ assert loadNeo(mut g,neoDemo())
+ assert megaRead8(mut g,0xc00400)==0 && megaRead8(mut g,0xc00401)==1
+ neoMode(mut g,true)
+ assert megaRead8(mut g,0xc00400)==128
+ assert megaRead(mut g,0x2fffe0)==65535
+ g.fixed.cart.program=Vec.filled<u8>(0x100000,0)
+ ngPut(mut g.fixed.cart.program,0x108,0x250)
+ g.fixed.cart.program[0xdedd2]=0xa5;g.fixed.cart.program[0xdedd3]=0x0f
+ megaWrite(mut g,0x2fffea,0);megaWrite(mut g,0x2fffe2,1)
+ let v:u64=0
+ for _ in 0..16 {v=v*2+megaRead(mut g,0x2fffe0)}
+ assert v==0xa50f
+ megaWrite(mut g,0x2fffe0,0);megaWrite(mut g,0x2fffe2,0xf0f);megaWrite(mut g,0x2fffe4,0xff)
+ ngPut(mut g.ram,0xf00a,1);assert megaRead(mut g,0x2fffe0)==1
+ ngPut(mut g.ram,0xf00a,2);assert megaRead(mut g,0x2fffe0)==0
+}
+test "Neo Geo arcade board starts over when its watchdog is not fed" {
+ let r=skyEntries()
+ // The first call counts itself at 100110 and then waits without the watchdog.
+ ngPutLong(mut r,4096+292,0x3c60)
+ let code:Vec<u64> = [0x4a39,0x10,0xfdae,0x6606,0x5239,0x10,0x110,0x60fe,0x4ef9,0,0x200]
+ code[3]=0x6608
+ for i in 0..code.len() {ngPut(mut r,4096+0x3c60+2*i,code[i])}
+ ngPutLong(mut r,4096+0x10e,0x100200);ngPut(mut r,4096+0x112,16)
+ let g=Mega{}
+ assert loadNeo(mut g,r)
+ for _ in 0..20 {neoFrame(mut g)}
+ assert g.ram[0x110]==1 && g.ram[0xfdae]==0
+ assert loadNeo(mut g,r)
+ neoMode(mut g,true)
+ for _ in 0..20 {neoFrame(mut g)}
+ assert g.ram[0x110]==1 && g.ram[0xfdae]==2 && ngWord(g.sram,0x124)==1
+}

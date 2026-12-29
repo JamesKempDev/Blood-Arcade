@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance and Neo Geo. The current version is **0.17.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance and Neo Geo. The current version is **0.17.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. The 0.16.0 GBA work and 0.16.1 keypad fix are on `feature/gba-0.16.0` based on 0.15.5. The 0.17.0 Neo Geo branch is `feature/neo-geo-0.17.0`, based on 0.16.1. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -400,6 +400,16 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - The user reached a P1/P2 Start prompt in a real game. Confirm gameplay next. Defaults are Enter / P for Start and Shift / Y for coins in MVS. Release Back before pressing Start on controller.
 - F6 → Neo Geo shows both players through bindingGrid in remap.blood. The additional rows reference the shared Player 2 profile. Polling, reset, copy and serialized profile sizes are unchanged. The panel and Start / Select rows follow the player swap.
 - All 198 Windows tests passed, including remapping, persistence and independent hardware and firmware Start edges. Verified P2 Start remapping in Sky Relay. No BIOS changes.
+
+### 0.17.2 Neo Geo games start
+
+- The user could not start any game, and Metal Slug X showed "This ROM cartridge is for use with original SNK boards only". The user lent four games. Working copies were deleted. Ask again for any other game.
+- PLAYER_START (0x128) must be called at home too, without credits. In arcade mode a credit calls DEMO_END (0x12e), which usually only returns, and the firmware itself then starts the title (request 3). 0.17.1 called DEMO_END in every frame and never got further. COIN_SOUND (0x134) is called first, and the title counts down thirty seconds and then starts player 1. NG_MORE and NG_TITLE are return points of our own.
+- Metal Slug X has a chip at 2FFFE0 to 2FFFEF that hands out a table of the program bit by bit (ngGuard). It is recognised by game number 0x250.
+- Arcade boards have a watchdog (NG_WATCH, writes to 300001 feed it). Pulstar starves it on purpose during request 0 and shows the same warning if nothing happens. After the restart the firmware must find the game in the backup memory and skip request 0. ngKnown keeps that list: D00124 for number and block, D00220 for settings, D00320 for the block of the game. Older .sav files are moved over.
+- C00400 and C00401 answer with machine and country. Calendar calls give a fixed valid day, because games refuse an invalid month.
+- Run headless for about 900 frames at home and in arcade mode: Metal Slug X, Neo Drift Out, Pulstar and Alpha Mission II reached their games, and Metal Slug X ran through part of the first mission with music and speech playing. Sound was only checked for level. Bootleg sets such as lans2004 are refused.
+- States saved on the warning screen keep it. Use Restart.
 
 ## Local data and releases
 
