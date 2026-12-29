@@ -1,0 +1,84 @@
+namespace orbit
+
+// Comet Cove. Build a self-contained cartridge with a mode 3 coastline,
+// two 16x16 objects and a VBlank-driven ARM program. No host game callbacks.
+priv fn gaCode(mut rom:Vec<u8>,start:u64,words:Vec<u64>) {
+ for i in 0..words.len() {gaSet(mut rom,start+4*i,4,words[i])}
+}
+priv fn gaLoad(mut rom:Vec<u8>,at:u64,r:u64,v:u64) {
+ gaSet(mut rom,at,4,0xe59f01f8|(r<<12))
+ gaSet(mut rom,at+512,4,v)
+}
+pub fn gbaDemo()->Vec<u8> {
+ let rom=Vec.filled<u8>(131072,0)
+ gaSet(mut rom,0,4,0xea00002e)
+ rom[178]=150;rom[189]=81
+ for y in 0..160 {
+  for x in 0..240 {
+   let dx=x.to_i64()-172
+   let dy=y.to_i64()-77
+   let v=4+y/5+(4+y/10)*32+(12+y/7)*1024
+   if (x*317+y*173+x*y*29)%887==0 && y<65 {v=0x7bff}
+   if dx*dx+dy*dy<676 && (y<80 || y%6!=0) {v=0x239f}
+   let ridge=if x<90 {x/2} else if x>195 {(240-x)/2} else {45u64}
+   if y>62+ridge+(x*13%23)/4 {v=0x44e7}
+   if y>82+ridge/2+(x*3%17)/4 {v=0x3084}
+   if y>111 {
+    v=0x5185-(y-111)/6*1024
+    if (x*17+y*47+(y/3)*9)%61<8 {v=0x6e29}
+    if dx*dx<(y.to_i64()-80)*8 && (x/7+y*9)%5<2 {v=0x41ff}
+   }
+   if y>=154 {v=if y==154 {0x6baf} else {0x2083}}
+   gaSet(mut rom,4096+(y*240+x)*2,2,v)
+  }
+ }
+ for i in 0..2 {
+  for y in 0..16 {for x in 0..16 {
+   let u=if x<8 {x} else {15-x}
+   let v=if y<8 {y} else {15-y}
+   let ink:u64=0
+   if i==0 {
+    if y>=4 && y<13 && u>=(y-4)/3 {ink=if y<6 {1} else if y<10 {2} else {3}}
+    if u>=4 && y>=1 && y<4 {ink=1}
+   } else if u+v>=10 || u==7 || v==7 {ink=if u+v>=12 {1} else {4}}
+   let pos=2048+i*128+(y/8*2+x/8)*32+y%8*4+x%8/2
+   rom[pos]|=(ink<<(4*(x&1))).to_u8()
+  }}
+ }
+ gaCode(mut rom,2304,[0x7fff0000,0x758b7f40,0x00000dff,0])
+ // Set up the bitmap, tiles and palette with CpuFastSet.
+ gaLoad(mut rom,192,0,0x08001000);gaLoad(mut rom,196,1,0x06000000)
+ gaLoad(mut rom,200,2,19200);gaSet(mut rom,204,4,0xef0c0000)
+ gaLoad(mut rom,208,0,0x08000800);gaLoad(mut rom,212,1,0x06014000)
+ gaLoad(mut rom,216,2,64);gaSet(mut rom,220,4,0xef0c0000)
+ gaLoad(mut rom,224,0,0x08000900);gaLoad(mut rom,228,1,0x05000200)
+ gaLoad(mut rom,232,2,8);gaSet(mut rom,236,4,0xef0c0000)
+ gaLoad(mut rom,240,4,0x04000000);gaLoad(mut rom,244,5,0x07000000)
+ gaLoad(mut rom,248,0,0x1443)
+ gaCode(mut rom,252,[
+  0xe1c400b0,0xe3a00008,0xe1c400b4,0xe3a00001,0xe5840200,
+  0xe3a06070,0xe3a07050,0xe3a08000,0xe3a09000
+ ])
+ gaLoad(mut rom,288,10,0x04000130)
+ gaLoad(mut rom,292,11,0x4000)
+ gaLoad(mut rom,296,0,512);gaLoad(mut rom,300,1,516)
+ gaCode(mut rom,304,[0xe1c500b4,0xe1c510bc,0xe3a02084,0xe1c520b0])
+ gaLoad(mut rom,320,0,0x03007ffc);gaLoad(mut rom,324,1,0x080001e0)
+ gaCode(mut rom,328,[0xe5801000,0xe3a00080,0xe5c40084])
+ gaLoad(mut rom,340,0,0x1177);gaSet(mut rom,344,4,0xe1c408b0)
+ // Read active-low arrows, move the boat, count catches in r9.
+ gaCode(mut rom,348,[
+  0xef050000,0xe1da00b0,0xe3100010,0x02866003,0xe3100020,0x02466003,
+  0xe3560000,0xb3a06000,0xe35600e0,0xc3a060e0,
+  0xe2888002,0xe3580084,0x1a000008,
+  0xe0460007,0xe280000e,0xe350001c,0x92899001,0x8a000003,
+  0xe3a000c1,0xe5c40063,0xe3a000c6,0xe5c40065,
+  0xe3580096,0x22877053,0x220770df,0x23a08000,
+  0xe186000b,0xe1c500b2,0xe187100b,0xe1c510ba,0xe1c580b8,
+  0xeaffffdf
+ ])
+ // IRQ acknowledges VBlank and updates the firmware event word.
+ gaLoad(mut rom,480,1,0x03007ff8)
+ gaCode(mut rom,484,[0xe3a02001,0xe1c120b0,0xe2800c02,0xe1c020b2,0xe12fff1e])
+ return rom
+}

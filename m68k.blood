@@ -313,6 +313,7 @@ pub fn step68(mut g:Mega) {
   return
  }
  if g.cpu.stopped {g.ticks+=4;return}
+ if g.neo.on && (g.cpu.pc&0xf00000)==0xc00000 {neoBios(mut g);return}
  let tracing=(g.cpu.high&128)!=0 && !g.flat
  let op=word68(mut g)
  g.cpu.op=op

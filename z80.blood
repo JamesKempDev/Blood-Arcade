@@ -206,7 +206,10 @@ pub fn stepZ80(mut s:Sega) {
  }
  if s.cpu.halted {spend(mut s,4);return}
  let op=opcode(mut s)
+ let prefixAt=s.ticks
  while op==0xdd || op==0xfd {
+  // A cartridge with a repeating prefix must still yield to the board.
+  if s.board==9 && s.ticks-prefixAt>=256 {return}
   s.cpu.index=if op==0xdd {1} else {2}
   op=opcode(mut s)
  }
@@ -348,7 +351,7 @@ priv fn highOps(mut s:Sega,y:u64,z:u64) {
    let port=inline8(mut s)
    let a=s.cpu.r[7]
    spend(mut s,4)
-   s.cpu.r[7]=segaIn(mut s,port)
+   s.cpu.r[7]=segaIn(mut s,if s.board==9 {port|(a<<8)} else {port})
    s.cpu.wz=(a*256+port+1)&65535
   } else if y==4 {
    let sp=s.cpu.sp
@@ -433,7 +436,7 @@ priv fn extended(mut s:Sega) {
   spend(mut s,4)
   s.cpu.wz=(bc+1)&65535
   if z==0 {
-   let v=segaIn(mut s,port)
+   let v=segaIn(mut s,if s.board==9 {bc} else {port})
    if y!=6 {s.cpu.r[y]=v}
    let c=s.cpu.r[6]&1
    setF(mut s.cpu,signsP(v)|c)
@@ -528,7 +531,7 @@ priv fn blockOps(mut s:Sega,y:u64,z:u64) {
   let k:u64=0
   if z==2 {
    spend(mut s,4)
-   v=segaIn(mut s,port)
+   v=segaIn(mut s,if s.board==9 {bc} else {port})
    store(mut s,hl,v)
    s.cpu.wz=(bc+step)&65535
    s.cpu.r[0]=(s.cpu.r[0]+255)&255

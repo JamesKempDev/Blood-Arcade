@@ -1,0 +1,266 @@
+namespace orbit
+
+// ARM7TDMI. r15 always points to the next fetch. Operand reads add the
+// remaining pipeline stage. Flags live in CPSR so MRS and exception returns
+// see exactly the same state as conditional execution.
+const A32:u64=0xffffffff
+const AN:u64=0x80000000
+const AZ:u64=0x40000000
+const AC:u64=0x20000000
+const AV:u64=0x10000000
+
+priv fn gaSigned(x:u64)->i64 {((x&A32)^AN).to_i64()-2147483648}
+@overflow(wrap)
+priv fn gaExtend(x:u64,sign:u64)->u64 {((x^sign)-sign)&A32}
+priv fn gaRot(x:u64,n:u64)->u64 {((x>>(n&31))|(x<<(32-(n&31))))&A32}
+priv fn gaReg(g:Gba,i:u64)->u64 {
+ if i==15 {(g.r[15]+(if (g.ps&32)!=0 {2u64} else {4}))&A32} else {g.r[i]}
+}
+priv fn gaPut(mut g:Gba,i:u64,v:u64) {
+ if i==15 {g.r[i]=v&(if (g.ps&32)!=0 {0xfffffffeu64} else {0xfffffffcu64});g.cost+=2}
+ else {g.r[i]=v&A32}
+}
+priv fn gaBank(p:u64)->u64 {match p&31 {17=>1,18=>2,19=>3,23=>4,27=>5,_=>0}}
+priv fn gaStatus(mut g:Gba,p:u64) {
+ let a=gaBank(g.ps)
+ let b=gaBank(p)
+ if a!=b {
+  if a==1 || b==1 {for i in 8..13 {let v=g.r[i];g.r[i]=g.bank[4+i];g.bank[4+i]=v}}
+  for i in 0..2 {g.bank[a*2+i]=g.r[13+i];g.r[13+i]=g.bank[b*2+i]}
+ }
+ g.ps=p&A32
+}
+priv fn gaCond(g:Gba,c:u64)->bool {
+ let z=(g.ps&AZ)!=0
+ let same=((g.ps^(g.ps<<3))&AN)==0
+ let carry=(g.ps&AC)!=0
+ let ok=match c>>1 {0=>z,1=>carry,2=>(g.ps&AN)!=0,3=>(g.ps&AV)!=0,4=>carry && !z,5=>same,6=>same && !z,_=>true}
+ ok==((c&1)==0)
+}
+priv fn gaNZ(mut g:Gba,v:u64) {
+ g.ps=(g.ps&0x3fffffff)|(v&AN)|(if (v&A32)==0 {AZ} else {0})
+}
+priv fn gaCarry(mut g:Gba,c:u64) {g.ps=(g.ps&0xdfffffff)|((c&1)<<29)}
+priv fn gaShift(mut g:Gba,v:u64,k:u64,amount:u64,imm:bool,flags:bool)->u64 {
+ let n=amount
+ if n==0 && (!imm || k==0) {return v}
+ if n==0 {n=32}
+ let c:u64=0
+ let x:u64=0
+ if k==0 {
+  if n<=32 {c=v>>(32-n);x=(v<<n)&A32}
+ } else if k==1 {
+  if n<=32 {c=v>>(n-1);x=v>>n}
+ } else if k==2 {
+  if n>31 {n=32}
+  c=v>>(n-1)
+  x=(v>>n)|(if (v&AN)!=0 {A32^(A32>>n)} else {0})
+ } else {
+  x=if imm && amount==0 {((g.ps&AC)<<2)|(v>>1)} else {gaRot(v,n)}
+  c=if imm && amount==0 {v} else {x>>31}
+ }
+ if flags {gaCarry(mut g,c)}
+ x
+}
+// Subtraction is addition with the complemented operand and inverted borrow.
+@overflow(wrap)
+priv fn gaAlu(mut g:Gba,k:u64,a:u64,b:u64,flags:bool)->u64 {
+ let x=a
+ let y=b
+ let carry=(g.ps>>29)&1
+ let arithmetic=k>=2 && k<=7 || k==10 || k==11
+ if k==3 || k==7 {x=b;y=a}
+ if k==2 || k==3 || k==6 || k==7 || k==10 {y^=A32}
+ let v=match k {
+  0=>x&y,8=>x&y,1=>x^y,9=>x^y,12=>x|y,13=>y,14=>x&(A32^y),15=>y^A32,
+  _=>x+y+(if k==5 || k==6 || k==7 {carry} else if k==2 || k==3 || k==10 {1} else {0})
+ }
+ if flags {
+  gaNZ(mut g,v)
+  if arithmetic {g.ps=(g.ps&0xcfffffff)|((v>>32)<<29)|(((x^v)&(y^v)&AN)>>3)}
+ }
+ v&A32
+}
+priv fn gaBx(mut g:Gba,v:u64) {g.ps=(g.ps&0xffffffdf)|((v&1)<<5);gaPut(mut g,15,v)}
+priv fn gaTransfer(mut g:Gba,d:u64,a:u64,w:u64,load:bool,signed:bool) {
+ if load {
+  let v=gaRead(mut g,a,if signed && (a&1)!=0 {1} else {w})
+  if signed {v=gaExtend(v,if w==1 || (a&1)!=0 {128} else {32768})}
+  else if w!=1 {v=gaRot(v,8*(a&(w-1)))}
+  gaPut(mut g,d,v)
+  g.cost+=1
+ } else {
+  let v=if d==15 {g.r[15]+8} else {g.r[d]}
+  gaWrite(mut g,a,w,v)
+ }
+}
+@overflow(wrap)
+priv fn gaBlock(mut g:Gba,b:u64,mask:u64,up:bool,pre:bool,load:bool,back:bool,user:bool) {
+ let n:u64=0
+ for i in 0..16 {n+=(mask>>i)&1}
+ let list=if mask==0 {32768u64} else {mask}
+ if mask==0 {n=16}
+ let base=gaReg(g,b)
+ let end=(if up {base+4*n} else {base-4*n})&A32
+ let at=(if up {base} else {end})+(if up==pre {4u64} else {0})
+ let p=g.ps
+ let restore=user && load && (list&32768)!=0
+ if user && !restore {gaStatus(mut g,(p&0xffffffe0)|31)}
+ for i in 0..16 {
+  if (list&(1<<i))==0 {continue}
+  if load {let v=gaRead(mut g,at&A32,4);gaPut(mut g,i,v)}
+  else {
+   let v=if i==15 {g.r[15]+8} else if i==b && back && (list&((1<<i)-1))!=0 {end} else {g.r[i]}
+   gaWrite(mut g,at&A32,4,v)
+  }
+  at+=4
+ }
+ if user && !restore {gaStatus(mut g,p)}
+ if back && (!load || (list&(1<<b))==0) {gaPut(mut g,b,end)}
+ if restore {let saved=g.sps[gaBank(p)];gaStatus(mut g,saved)}
+ if load {g.cost+=1}
+}
+@overflow(wrap)
+priv fn gaArm(mut g:Gba,o:u64) {
+ if o>>28!=14 && !gaCond(g,o>>28) {return}
+ let k=(o>>21)&15
+ let d=(o>>12)&15
+ let b=(o>>16)&15
+ let m=o&15
+ let r=(o>>8)&15
+ let flags=(o&0x100000)!=0
+ let imm=(o&0x2000000)!=0
+ let a=gaReg(g,b)
+ let x=gaReg(g,m)
+ let group=(o>>25)&7
+ if group==5 {
+  if (o&0x1000000)!=0 {g.r[14]=g.r[15]}
+  let v=g.r[15]+4+(gaExtend(o&0xffffff,0x800000)<<2)
+  gaPut(mut g,15,v)
+  return
+ }
+ if group==7 && (o&0x1000000)!=0 {gbaBios(mut g,(o>>16)&255);return}
+ if group==4 {gaBlock(mut g,b,o&65535,(o&0x800000)!=0,(o&0x1000000)!=0,flags,(o&0x200000)!=0,(o&0x400000)!=0);return}
+ if group>=6 {return}
+ if (o&0xffffff0)==0x12fff10 {gaBx(mut g,x);return}
+ if (o&0xf8000f0)==0x800090 {
+  let y=g.r[r]
+  let v=x*y
+  if (o&0x400000)!=0 {if x>=AN {v-=y<<32};if y>=AN {v-=x<<32}}
+  if (o&0x200000)!=0 {v+=(g.r[b]<<32)|g.r[d]}
+  g.r[d]=v&A32;g.r[b]=v>>32
+  if flags {g.ps=(g.ps&0x3fffffff)|((v>>32)&AN)|(if v==0 {AZ} else {0})}
+  g.cost+=4
+  return
+ }
+ if (o&0xfc000f0)==0x90 {
+  let v=(x*g.r[r]+(if (o&0x200000)!=0 {g.r[d]} else {0}))&A32
+  g.r[b]=v
+  if flags {gaNZ(mut g,v)}
+  g.cost+=2
+  return
+ }
+ if (o&0xfb00ff0)==0x1000090 {
+  let w=if (o&0x400000)!=0 {1u64} else {4}
+  gaTransfer(mut g,d,a,w,true,false);gaWrite(mut g,a,w,x);return
+ }
+ let half=group==0 && (o&0x90)==0x90
+ if half || group>=2 {
+  let kind=(o>>5)&3
+  let offset=if half {if (o&0x400000)!=0 {r*16+m} else {x}} else if imm {gaShift(mut g,x,kind,(o>>7)&31,true,false)} else {o&4095}
+  let next=(if (o&0x800000)!=0 {a+offset} else {a-offset})&A32
+  let pre=(o&0x1000000)!=0
+  let w=if half {if kind==2 {1u64} else {2}} else if (o&0x400000)!=0 {1} else {4}
+  gaTransfer(mut g,d,if pre {next} else {a},w,flags,half && kind>=2)
+  if (!pre || (o&0x200000)!=0) && (!flags || b!=d) {gaPut(mut g,b,next)}
+  return
+ }
+ let bank=gaBank(g.ps)
+ let saved=(o&0x400000)!=0
+ if (o&0xfbf0fff)==0x10f0000 {g.r[d]=if saved {g.sps[bank]} else {g.ps};return}
+ if (o&0xdb0f000)==0x120f000 {
+  let v=if imm {gaRot(o&255,2*r)} else {x}
+  let mask=if (b&8)!=0 {0xf0000000u64} else {0}
+  if (b&1)!=0 && (g.ps&31)!=16 {mask|=255}
+  if saved {g.sps[bank]=(g.sps[bank]&(A32^mask))|(v&mask)}
+  else {gaStatus(mut g,(g.ps&(A32^mask))|(v&mask))}
+  return
+ }
+ let byReg= !imm && (o&16)!=0
+ let sh=flags && (k<2 || k==8 || k==9 || k>=12)
+ let y=gaRot(o&255,r*2)
+ if imm {if sh && r!=0 {gaCarry(mut g,y>>31)}}
+ else {
+  if byReg {g.cost+=1}
+  let amount=if byReg {g.r[r]&255} else {(o>>7)&31}
+  y=gaShift(mut g,(x+(if byReg && m==15 {4u64} else {0}))&A32,(o>>5)&3,amount,!byReg,sh)
+ }
+ let v=gaAlu(mut g,k,(a+(if byReg && b==15 {4u64} else {0}))&A32,y,flags)
+ if k>=8 && k<=11 {return}
+ if d==15 && flags && bank!=0 {let p=g.sps[bank];gaStatus(mut g,p)}
+ gaPut(mut g,d,v)
+}
+// Thumb uses the same ALU and memory paths, including unaligned word rotation.
+@overflow(wrap)
+priv fn gaThumb(mut g:Gba,o:u64) {
+ let d=o&7
+ let b=(o>>3)&7
+ let m=(o>>6)&7
+ let r=(o>>8)&7
+ let k=(o>>6)&15
+ let x=g.r[d]
+ let y=g.r[b]
+ let n=o&255
+ let pc=g.r[15]+2
+ if o<0x1800 {
+  let v=gaShift(mut g,y,o>>11,(o>>6)&31,true,true)
+  g.r[d]=v;gaNZ(mut g,v)
+ } else if o<0x2000 {
+  let z=if (o&1024)!=0 {m} else {g.r[m]}
+  let v=gaAlu(mut g,if (o&512)!=0 {2} else {4},y,z,true)
+  g.r[d]=v
+ } else if o<0x4000 {
+  let op=match (o>>11)&3 {0=>13u64,1=>10,2=>4,_=>2}
+  let a=g.r[r]
+  let v=gaAlu(mut g,op,a,n,true)
+  if op!=10 {g.r[r]=v}
+ } else if o<0x4400 {
+  if k>=2 && k<=4 || k==7 {
+   let v=gaShift(mut g,x,if k==7 {3} else {k-2},y&255,false,true)
+   g.r[d]=v;gaNZ(mut g,v);g.cost+=1
+  } else if k==13 {
+   let v=(x*y)&A32
+   g.r[d]=v;gaNZ(mut g,v);g.cost+=2
+  } else {
+   let v=gaAlu(mut g,if k==9 {2} else {k},if k==9 {0} else {x},y,true)
+   if k!=8 && k!=10 && k!=11 {g.r[d]=v}
+  }
+ } else if o<0x4800 {
+  let dst=d|((o>>4)&8)
+  let a=gaReg(g,dst)
+  let z=gaReg(g,(o>>3)&15)
+  match r&3 {0=>gaPut(mut g,dst,a+z),1=>{let _=gaAlu(mut g,10,a,z,true)},2=>gaPut(mut g,dst,z),_=>gaBx(mut g,z)}
+ } else if o<0x5000 {gaTransfer(mut g,r,(pc&0xfffffffc)+4*n,4,true,false)}
+ else if o<0x6000 {
+  let t=(o>>9)&7
+  gaTransfer(mut g,d,(y+g.r[m])&A32,if t==0 || t==4 {4} else if t==1 || t==5 || t==7 {2} else {1},t>=3,t==3 || t==7)
+ } else if o<0x9000 {
+  let w=if o>=0x8000 {2u64} else if (o&4096)!=0 {1} else {4}
+  gaTransfer(mut g,d,(y+w*((o>>6)&31))&A32,w,(o&2048)!=0,false)
+ } else if o<0xa000 {
+  let a=(g.r[13]+4*n)&A32
+  gaTransfer(mut g,r,a,4,(o&2048)!=0,false)
+ } else if o<0xb000 {g.r[r]=((if (o&2048)!=0 {g.r[13]} else {pc&0xfffffffc})+4*n)&A32}
+ else if o<0xb100 {g.r[13]=(g.r[13]+(if n>=128 {0x100000000-4*(n&127)} else {4*n}))&A32}
+ else if (o&0xf600)==0xb400 {
+  let pop=(o&2048)!=0
+  let list=n|(if (o&256)==0 {0u64} else if pop {32768} else {16384})
+  gaBlock(mut g,13,list,pop,!pop,pop,true,false)
+ } else if o>=0xc000 && o<0xd000 {gaBlock(mut g,r,n,true,false,(o&2048)!=0,true,false)}
+ else if o>=0xd000 && o<0xe000 {
+  let c=(o>>8)&15
+  if c==15 {gbaBios(mut g,n)} else if gaCond(g,c) {gaPut(mut g,15,pc+2*gaExtend(n,128))}
+ } else if o>=0xe000 && o<0xe800 {gaPut(mut g,15,pc+2*gaExtend(o&2047,1024))}
+ else if o>=0xf000 && o<0xf800 {g.r[14]=(pc+4096*gaExtend(o&2047,1024))&A32}
+ else if o>=0xf800 {let dest=g.r[14]+2*(o&2047);g.r[14]=g.r[15]|1;gaPut(mut g,15,dest)}
+}

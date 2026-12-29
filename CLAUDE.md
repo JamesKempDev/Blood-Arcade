@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and Super Nintendo. The current release is **0.15.5**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance and Neo Geo. The current version is **0.17.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. The 0.16.0 GBA work and 0.16.1 keypad fix are on `feature/gba-0.16.0` based on 0.15.5. The 0.17.0 Neo Geo branch is `feature/neo-geo-0.17.0`, based on 0.16.1. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 AGENTS.md is the short version of this handoff for GPT and Codex. Keep both up to date.
 
@@ -25,7 +25,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161, 0.14.1 162, 0.15.0 170, 0.15.1 174, 0.15.2 177, 0.15.3 177, 0.15.4 178 and 0.15.5 178, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152, 0.13.0 155, 0.13.1 156, 0.13.2 157, 0.14.0 161, 0.14.1 162, 0.15.0 170, 0.15.1 174, 0.15.2 177, 0.15.3 177, 0.15.4 178 and 0.15.5 178, with the same exception. All 187 tests for 0.16.0 and 188 for 0.16.1 and 196 for 0.17.0 passed on Windows. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -34,6 +34,12 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | Files | Responsibility |
 | --- | --- |
 | package.blood, main.blood | Build manifest, Win32/GDI shell, input, library, player, slot screen, settings, fullscreen and frame pacing |
+| arm7.blood, gba.blood, gbabios.blood | GBA CPU, memory, DMA, timers, cartridge backup and original high-level firmware |
+| gbavideo.blood, gbaaudio.blood, gbartc.blood, gbastate.blood | Scanlines, PCM and legacy sound, serial clock and GBA snapshots |
+| gbademo.blood, gbatest.blood | Comet Cove cartridge generator and GBA regression tests |
+| neo.blood, neocart.blood, neobios.blood | Neo Geo memory and timing, NeoSD and chip ZIP loaders, original high-level firmware |
+| neovideo.blood, neosound.blood, neostate.blood | Sprite and FIX layers, Z80 ports and YM2610, snapshots, card and battery saves |
+| neodemo.blood, neotest.blood | Sky Relay cartridge and generated board tests |
 | session.blood | Current handheld adapter, frame batching, checkpoint capture, restoration and validation calls |
 | display.blood | Display preferences, aspect and integer layout, measured presentation FPS and emulation speed |
 | controls.blood | Input model: button lists, bindings, reserved shortcuts, profile storage, stick and trigger folding, menu repeat, turbo |
@@ -345,7 +351,7 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce, a Psx and a Snes
 
 - Super Mario World and Star Fox closed the player as they started. While a game loads its sound program, bootSpc compared two numbers with an unsigned subtraction that went below zero whenever the game paused for more than 16 cycles between bytes. The demo and the public programs never paused there. Blood stops the program on such an overflow, so write (a+256-b), not (a-b+256).
 - Random stress runs (snStorm in snestest.blood) reproduced it. They also found a frame that never ended when a game changes the picture height on every line, now covered by s.ended. Run snStorm with other seeds after changing the core.
-- Neither game was at hand here. The fault is real and fits both games, but it is not confirmed as the only reason they stopped.
+- Neither game was available during the 0.15.2 investigation. The user later confirmed both start in 0.15.5. This does not isolate which fix resolved each crash.
 
 ### 0.15.3 Super Nintendo sound loader
 
@@ -361,13 +367,43 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce, a Psx and a Snes
 
 ### 0.15.5 status of the maths chip
 
+- The user also confirmed that Star Fox and Super Mario World start in 0.15.5. Gameplay, sound and save restoration still need checking. Try the first stage of Star Fox for Super FX rendering and timing, then a level of Super Mario World as a comparison without Super FX.
+
 - In Super Mario Kart the map, the camera and the karts jumped about for the first 40 frames of a race. The chip's command for the rows of a floor (0x0a) goes on until 0x8000 is written over the last number. The game takes that 0x8000 from a 16-bit read of the chip's status. We answered 0x8484, so the command never ended and swallowed the next ones.
 - The status has two halves. Reads now take turns: 0 first, then 0x80, or 0x84 while the chip waits for a command (late in dsp.blood). floorRow no longer gives 0x8000 as its last number by itself.
 - The user lent the game for this check, and it was deleted afterwards. Ask again for any other game. With scripted buttons it ran from the start through 28 seconds of a race on Linux: menus, fade-in, map, rear view and pause looked right in stills. Sound was not checked. The user then confirmed that it runs perfectly.
 
+### 0.16.0 Game Boy Advance
+
+- Twelfth system, thirteenth demo. The sidebar and page heading read **GB Advance** to leave room for the cloud icon and Link folder. The system identifier stays **Game Boy Advance**. GBA is appended before the Player 2 profile so the existing Drive bookmarks retain their indices. Check the parallel names, systems, keys and metadata arrays in scan when adding another demo. Both bumpers belong to GBA, so controller shortcuts use Back.
+- The cartridge loader accepts .gba files up to 32 MiB, single-game ZIPs and 7z entries. The in-memory Drive download limit is 33 MiB. The tests exercise ZIP extraction and cartridge identity. Live Drive remains unverified. The user later reported good graphics in real GBA games.
+- Boot enters ARM system mode at 08000000. The built-in firmware handles the IRQ trampoline, waits, reset, maths, affine setup, memory copies, bit unpacking and decompression. It does not contain Nintendo code or require a BIOS image. Inspect g.unknown for an unsupported SWI and g.waiting for blocked interrupt waits. r15 points to the next fetch between instructions.
+- Each frame has 228 lines of 1232 cycles. The first 160 produce 240-pixel rows. Reset affine references before independently testing the same scanline. Audio at 32768 Hz crosses a sample boundary every 512 cycles. Check for crossings even when a scheduler step does not land exactly on a boundary.
+- SRAM is the default. Flash and EEPROM use cartridge markers. EEPROM requests finish at DMA boundaries and the save allocation is 8 KiB. RTC reads use Windows UTC seconds since 1601. Save slots and resume have sealed JSON with the pixel buffer and ROM identity. Immutable ROM data, drawing scratch and queued host audio stay outside the point. Rewind defaults to one point per six frames.
+- The original Comet Cove demo uses ARM instructions, CpuFastSet, IRQ, VBlankIntrWait, mode 3, sprites and keypad input. An isolated Windows run showed 59.8 FPS and 100% speed while steering the boat. This was a muted visual check of Comet Cove only. Tests also exercise Thumb, sound DMA, save devices, the clock, modes 0–5 and restoring a session. Bus timing, audio and the BIOS service set are approximate. Clock setting, link play and sensor accessories are absent.
+
+### 0.16.1 Game Boy Advance keypad
+
+The player maps keyboard and controller directions to Right, Left, Up and Down in bits 0–3. Shift all four together into bits 4–7 before inverting KEYINPUT. The original separate shifts reversed Up and Down even though F6 showed the correct bindings. The new regression test checks all ten default bindings against the emulated register and checks release. Comet Cove only uses horizontal movement, so playing it alone missed this bug. Preserve user profiles.
+
+### 0.17.0 Neo Geo
+
+- System thirteen, demo fourteen. Neo Geo uses Core.Neo in session.blood and shares the Blood 68000 and Z80 through Mega and Sega. Keep Mega.size zero to avoid direct Mega Drive instruction fetches. Sega.board 9 enables Neo Geo sound. Other boards retain their own I/O. No external core, firmware, sample library or shader is needed.
+- Accept .neo files with six little-endian region sizes at offset 4 and data from 4096, or one ZIP with numbered P, S, M, paired C and optional V chips. The ZIP reader checks lengths and CRC, interleaves sprite lanes and assembles a cartridge in memory. Program byte order follows the cartridge signature and USER jump. The 2 MiB half swap is detected by looking in both halves. Other layouts may fail. The cap is 128 MiB. No encrypted games, split sets, special protection chips or Neo Geo CD.
+- AES is the default. F7 stores MVS as PadChoice.pad 1 on the cartridge key and applies it at launch. Restart is required. Mode mismatch rejects old snapshots. The firmware starts USER request 0 for initialization, 2 for attract and 3 for an MVS title with credit. Inspect g.neo.unknown and RAM FD80, FD82, FDAE, FDAF and FDB4 for startup faults. Some BIOS calls including message output are incomplete.
+- The board schedules 264 lines of 768 main CPU cycles. The visible lines are 16–239. Sprite columns are composed before FIX. Pixel-level shrinking, raster IRQ timing, FM, SSG and ADPCM remain approximate. Z80 bank reads need the high byte of the port. The player samples at 32768 Hz.
+- Each game has local MVS backup RAM, virtual card data, a private directory and a mirrored score block in a 71713-byte .sav. This is not an interchange card image. Snapshots detach all cartridge regions, audio buffers and FM tables. Six slots, quick save, resume and rewind use the shared player.
+- All eight new tests use generated data. The muted Windows smoke test showed about 59 FPS at 100% speed in Sky Relay. The Neo Geo tab filtered correctly and the F7 MVS choice persisted through Details → Restart. Sky Relay runs code on both CPUs. The ZIP fixture splits its cartridge into chips, reverses the P lanes and verifies reconstruction and CRC rejection. Real cartridges and live Drive transfers remain unverified. Ask before borrowing a game.
+
+### 0.17.1 Neo Geo Start controls
+
+- The user reached a P1/P2 Start prompt in a real game. Confirm gameplay next. Defaults are Enter / P for Start and Shift / Y for coins in MVS. Release Back before pressing Start on controller.
+- F6 → Neo Geo shows both players through bindingGrid in remap.blood. The additional rows reference the shared Player 2 profile. Polling, reset, copy and serialized profile sizes are unchanged. The panel and Start / Select rows follow the player swap.
+- All 198 Windows tests passed, including remapping, persistence and independent hardware and firmware Start edges. Verified P2 Start remapping in Sky Relay. No BIOS changes.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. The last user-facing copy is under `%USERPROFILE%\Documents\Codex\2026-12-28\do-y\outputs\Blood Arcade`. The sibling portable archive is Blood-Arcade-Windows.zip. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. The new portable archive is `Blood-Arcade-0.17.0-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 
@@ -375,6 +411,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and above all Super Nintendo games on the user's PC and fix what turns up. Then the rarer Super Nintendo chips (CX4, S-DD1, SPC7110, DSP-2 to DSP-4), if the user has such games.
+Start with a user-approved early unencrypted Neo Geo cartridge. Check AES and MVS startup, coin and Start, graphics, sound and card saves. Return to GBA when requested. Check gameplay, audio, battery saves, rewind and restart. Test commercial NES, Sega, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and above all Super Nintendo games on the user's PC and fix what turns up. Then the rarer Super Nintendo chips (CX4, S-DD1, SPC7110, DSP-2 to DSP-4), if the user has such games.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

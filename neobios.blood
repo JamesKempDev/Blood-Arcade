@@ -1,0 +1,164 @@
+namespace orbit
+
+// Original cartridge firmware. The public jump table is handled on entry
+// to the system ROM address range. No firmware binary is loaded or copied.
+priv fn ngCredits(mut g:Mega) {
+ let n=g.neo.credits
+ g.sram[0x34]=((n/10)*16+n%10).to_u8()
+ g.sram[0x35]=g.sram[0x34]
+}
+priv fn ngCoins(mut g:Mega) {
+ let coins=((g.pad>>6)&1)|((g.pad2>>5)&2)
+ if g.neo.arcade && (coins&(3^g.neo.lastCoin))!=0 && g.neo.credits<99 {
+  g.neo.credits+=1;ngCredits(mut g)
+ }
+ g.neo.lastCoin=coins
+}
+priv fn ngPoll(mut g:Mega) {
+ for i in 0..2 {
+  let at=0xfd94+i*6
+  let old=g.ram[at+2]
+  let v=ngPad(if i==0 {g.pad} else {g.pad2}).to_u8()
+  let edge=v&(255^old)
+  g.ram[at]=1;g.ram[at+1]=old;g.ram[at+2]=v;g.ram[at+3]=edge
+  g.ram[at+4]=edge
+  if old!=v {g.ram[at+5]=16}
+  else if g.ram[at+5]>1 {g.ram[at+5]-=1}
+  else {g.ram[at+4]=v;g.ram[at+5]=8}
+ }
+ let start=(ngStart(g.pad)|(ngStart(g.pad2)<<2))&(if g.neo.arcade {5u64} else {15})
+ let edge=start&(255^g.ram[0xfdac].to_u64())
+ g.ram[0xfdac]=start.to_u8();g.ram[0xfdad]=edge.to_u8()
+ g.ram[0xfedc]=start.to_u8();g.ram[0xfedd]=edge.to_u8()
+ g.ram[0xfdb4]=((edge&1)|((edge&4)>>1)).to_u8()
+}
+priv fn ngUser(mut g:Mega,request:u64) {
+ g.cpu.r[15]=0x10f300
+ g.cpu.high=0x27
+ g.neo.vectors=false
+ g.neo.pending=0
+ g.ram[0xfd80]=128
+ g.ram[0xfdae]=request.to_u8()
+ g.ram[0xfdaf]=if request==0 {0} else {1}
+ push68(mut g,0xc00444,2)
+ g.cpu.pc=0x122
+}
+priv fn ngRte(mut g:Mega) {
+ let sr=pop68(mut g,1)
+ let pc=pop68(mut g,2)
+ setStatus(mut g.cpu,sr)
+ g.cpu.pc=pc
+}
+priv fn neoBios(mut g:Mega) {
+ let id=g.cpu.pc&0x1ffff
+ g.ticks+=24
+ if id>=0x402 && id<=0x432 {
+  let arcade=g.neo.arcade
+  neoMode(mut g,arcade)
+  g.ram[0xfd94]=1;g.ram[0xfd9a]=1
+  let dip=ngLong(g.fixed.cart.program,0x11a)
+  if dip!=0 && dip+32<=g.fixed.cart.program.len() {
+   for i in 0..16 {g.ram[0xfd84+i]=g.fixed.cart.program[dip+16+i]}
+  }
+  ngCredits(mut g)
+  if arcade && ngScores(mut g,false) {ngUser(mut g,2)} else {ngUser(mut g,0)}
+  return
+ }
+ if id==0x444 {
+  if g.neo.arcade {let _=ngScores(mut g,true)}
+  let request=if g.neo.arcade && g.neo.credits>0 {3u64} else {2}
+  if request==3 {g.ram[0xfdda]=0x30;g.ram[0xfddb]=59}
+  ngUser(mut g,request)
+  return
+ }
+ if id==0x438 || id==0x43e {
+  g.neo.pending&=if id==0x438 {3} else {5}
+  if id==0x438 {ngPoll(mut g)}
+  ngRte(mut g)
+  return
+ }
+ if id==0x44a {
+  ngPoll(mut g)
+  if g.neo.arcade && g.neo.credits>0 && g.ram[0xfdae]==2 && g.ram[0xfdaf]<2 && ngWord(g.fixed.cart.program,0x12e)==0x4ef9 {
+   g.cpu.pc=0x12e
+   return
+  }
+  if g.neo.arcade && g.neo.credits>0 && g.ram[0xfdb4]!=0 && ngWord(g.fixed.cart.program,0x128)==0x4ef9 {
+   g.cpu.pc=0x128
+   return
+  }
+ } else if id==0x450 || id==0x456 {
+  for i in 0..2 {
+   let cost=g.ram[0xfdb0+i].to_u64()
+   if cost>g.neo.credits {g.ram[0xfdb0+i]=0}
+   else if id==0x456 {g.neo.credits-=cost}
+  }
+  ngCredits(mut g)
+ } else if id==0x4c2 {
+  for i in 0x7000..0x7500 {g.neo.vram[i]=255}
+ } else if id==0x4c8 {
+  for i in 0x8000..0x8600 {g.neo.vram[i]=0}
+ } else if id==0x468 {
+  let answer=ngCard(mut g)
+  g.ram[0xfdc6]=answer.to_u8()
+ } else if id!=0x4ce && id!=0x4d4 {g.neo.unknown=id}
+ g.cpu.pc=pop68(mut g,2)
+}
+// Private per-cartridge card directory, backed by the same 2 KiB address
+// space as direct card I/O. Compact after replacement to avoid fragmentation.
+priv fn ngCard(mut g:Mega)->u64 {
+ let command=g.ram[0xfdc4]
+ let addr=ngLong(g.ram,0xfdc8)
+ let bytes=ngWord(g.ram,0xfdcc)
+ let id=ngWord(g.ram,0xfdd0)&15
+ let sizes:Vec<u64> = []
+ let used:u64=0
+ let mask:u64=0
+ let start:u64=0
+ if command==0 {
+  for i in 65536..67616 {g.sram[i]=0}
+  g.changed=true
+  return 0
+ }
+ for i in 0..16 {
+  let n=ngWord(g.sram,67584+2*i)
+  if n!=0 {mask|=1<<i}
+  if i==id {start=used}
+  used+=n;sizes.push(n)
+ }
+ if used>2048 {return 0x83}
+ if command==1 {ngPut(mut g.ram,0xfdd0,mask);return 0}
+ if command==2 || command==3 {
+  if addr<0x100000 || addr+bytes>0x110000 || bytes==0 {return 0x82}
+ }
+ if command==2 {
+  if bytes>sizes[id] {return 0x82}
+  for j in 0..bytes {g.ram[addr-0x100000+j]=g.sram[65536+start+j]}
+  return 0
+ }
+ if command!=3 && command!=4 {return 0x82}
+ let n=if command==3 {bytes} else {0u64}
+ let rest=used-start-sizes[id]
+ if start+n+rest>2048 {return 0x84}
+ let tail=g.sram.slice(65536+start+sizes[id],65536+used)
+ for j in 0..n {g.sram[65536+start+j]=g.ram[addr-0x100000+j]}
+ for j in 0..rest {g.sram[65536+start+n+j]=tail[j]}
+ ngPut(mut g.sram,67584+id*2,n)
+ g.changed=true
+ 0
+}
+// Games declare a block in work RAM for their high scores and rankings.
+// Mirror that block at SYSTEM_RETURN and restore it before the next demo.
+priv fn ngScores(mut g:Mega,save:bool)->bool {
+ let addr=ngLong(g.fixed.cart.program,0x10e)
+ let size=ngWord(g.fixed.cart.program,0x112)
+ if addr<0x100000 || addr+size>0x10f300 || size==0 || size>4096 {return false}
+ if save {
+  for i in 0..size {g.sram[67616+i]=g.ram[addr-0x100000+i]}
+  g.sram[71712]=1;g.changed=true
+ } else {
+  if g.sram[71712]!=1 {return false}
+  for i in 0..size {g.ram[addr-0x100000+i]=g.sram[67616+i]}
+ }
+ true
+}

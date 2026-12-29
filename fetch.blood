@@ -36,7 +36,7 @@ pub fn plainName(s:str)->str {
  std.text.from_utf8(b.slice(0,n)) ?? "disc"
 }
 // Cartridges are small enough to load at once. Discs are fetched to the PC.
-pub fn bulky(name:str,size:u64)->bool {discName(name) || (size>0x1000000 && (name.lower().ends_with(".zip") || isSeven(name)))}
+pub fn bulky(name:str,size:u64)->bool {discName(name) || (size>0x2100000 && (name.lower().ends_with(".zip") || isSeven(name)))}
 // Works out the files to get for item n of the folder on show. note says why
 // if there is nothing to do.
 pub fn planFetch(c:Cloud,n:u64,sheet:str,mut note:str)->Fetch {

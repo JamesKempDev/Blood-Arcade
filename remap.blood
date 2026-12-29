@@ -105,6 +105,36 @@ priv fn gameInput(mut a:App,mine:u64,controls:Vec<Control>,tapped:u64,buttons:u3
 priv fn openRemap(mut a:App,system:str) {
  a.remap=Remap{open:true,system:profileFor(a.profiles,system)}
 }
+// Extra Neo Geo rows edit the shared second pad directly. Only real
+// profiles participate in polling, copy, reset and serialization.
+priv struct GridRow {name:str,owner:u64,index:u64}
+priv fn bindingGrid(a:App)->Vec<GridRow> {
+ let owner=a.remap.system
+ let system=a.profiles[owner].system.clone()
+ let controls=controlsFor(system)
+ let rows=Vec.new<GridRow>()
+ for i in 0..controls.len() {
+  if system=="Neo Geo" && (controls[i].mask==64 || controls[i].mask==128) {continue}
+  rows.push(GridRow{name:controls[i].name.clone(),owner:owner,index:i})
+ }
+ if system=="Neo Geo" {
+  let other=profileFor(a.profiles,secondPlayer())
+  for i in 0..2 {
+   let slot=if (i==0)==a.swapPads {other} else {owner}
+   let pad=controlsFor(a.profiles[slot].system)
+   rows.push(GridRow{name:"P${i+1} Select / Coin",owner:slot,index:rowOf(pad,64,false)})
+   rows.push(GridRow{name:"P${i+1} Start",owner:slot,index:rowOf(pad,128,false)})
+  }
+ }
+ rows
+}
+priv fn neoKeyPair(a:App,mask:u64)->str {
+ let one=profileFor(a.profiles,"Neo Geo")
+ let two=profileFor(a.profiles,secondPlayer())
+ let first=keyLabel(a.profiles[one].binds[rowOf(controlsFor("Neo Geo"),mask,false)].key)
+ let second=keyLabel(a.profiles[two].binds[rowOf(controlsFor(secondPlayer()),mask,false)].key)
+ if a.swapPads {"$second / $first"} else {"$first / $second"}
+}
 priv fn bindKey(mut a:App,key:i32,now:u64) {
  let taken=reservedKey(key)
  if !taken.is_empty() {
@@ -115,25 +145,29 @@ priv fn bindKey(mut a:App,key:i32,now:u64) {
   return
  }
  if !bindableKey(key) {a.remap.message="That key is not supported. Try another key.";a.remap.since=now;return}
- let controls=controlsFor(a.profiles[a.remap.system].system)
- let row=a.remap.row
- let other=assignKey(mut a.profiles[a.remap.system],row,key)
- a.remap.message=if other==row {"${controls[row].name} is now ${keyName(key)}."} else {"${controls[row].name} is now ${keyName(key)}. ${controls[other].name} took its old key."}
+ let grid=bindingGrid(a)
+ let cell=grid[a.remap.row]
+ let row=cell.index
+ let controls=controlsFor(a.profiles[cell.owner].system)
+ let other=assignKey(mut a.profiles[cell.owner],cell.index,key)
+ a.remap.message=if other==row {"${cell.name} is now ${keyName(key)}."} else {"${cell.name} is now ${keyName(key)}. ${controls[other].name} took its old key."}
  a.remap.capture=false
 }
 priv fn bindPad(mut a:App,pad:u32,now:u64) {
  let taken=reservedPad(pad,a.profiles[a.remap.system].system)
  if !taken.is_empty() {a.remap.message="$taken already uses that button. Try another one.";a.remap.since=now;return}
- let controls=controlsFor(a.profiles[a.remap.system].system)
- let row=a.remap.row
- let other=assignPad(mut a.profiles[a.remap.system],row,pad)
- a.remap.message=if other==row {"${controls[row].name} is now ${padName(pad)}."} else {"${controls[row].name} is now ${padName(pad)}. ${controls[other].name} took its old button."}
+ let grid=bindingGrid(a)
+ let cell=grid[a.remap.row]
+ let row=cell.index
+ let controls=controlsFor(a.profiles[cell.owner].system)
+ let other=assignPad(mut a.profiles[cell.owner],cell.index,pad)
+ a.remap.message=if other==row {"${cell.name} is now ${padName(pad)}."} else {"${cell.name} is now ${padName(pad)}. ${controls[other].name} took its old button."}
  a.remap.capture=false
 }
 // Captures one press, or moves around the grid. The keys used here are fixed,
 // so a poor mapping can always be cleared or reset.
 priv fn remapInput(mut a:App,k:u64,e:u32,now:u64) {
- let count=controlsFor(a.profiles[a.remap.system].system).len()
+ let count=bindingGrid(a).len()
  if a.remap.capture {
   if k==27 || now-a.remap.since>8000 || (a.remap.col==0 && (e&PAD_B)!=0) {
    a.remap.capture=false
@@ -166,12 +200,16 @@ priv fn remapInput(mut a:App,k:u64,e:u32,now:u64) {
  }
  if k==13 || (e&PAD_A)!=0 {remapPress(mut a,row,col,now);return}
  if (k==46 || (e&PAD_X)!=0) && row<count {
-  if col==0 {let _=assignKey(mut a.profiles[a.remap.system],row,0)} else {let _=assignPad(mut a.profiles[a.remap.system],row,0)}
+  let grid=bindingGrid(a)
+  let cell=grid[row]
+  if col==0 {let _=assignKey(mut a.profiles[cell.owner],cell.index,0)} else {let _=assignPad(mut a.profiles[cell.owner],cell.index,0)}
   a.remap.message="Cleared."
  }
 }
 priv fn showSystem(mut a:App,system:u64) {
  a.remap.system=system
+ a.remap.row=0
+ a.remap.col=0
  a.remap.ask=0
  a.remap.capture=false
  a.remap.message=""
@@ -181,7 +219,7 @@ priv fn remapPress(mut a:App,row:u64,col:u64,now:u64) {
  let controls=controlsFor(system)
  a.remap.row=row
  a.remap.col=col
- if row<controls.len() {
+ if row<bindingGrid(a).len() {
   a.remap.ask=0
   a.remap.capture=true
   a.remap.since=now
@@ -243,19 +281,20 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
   let on=a.remap.system==j
   let hover=hit(q,left,84,each-5,38)
   box(d,left,84,each-5,38,14,if on {0xeb3654} else if hover {0x393945} else {0x252631})
-  label(d,left+5,96,11,0xffffff,a.profiles[j].system)
+  let title=a.profiles[j].system.clone()
+  label(d,left+5,96,11,0xffffff,if title=="Game Boy Advance" {"GBA"} else if title=="Game Boy Color" {"GB Color"} else if title=="Super Nintendo" {"SNES"} else if title=="Master System" {"Master Sys"} else {title.clone()})
   if hover && q.click {showSystem(mut a,j)}
  }
  label(d,x+16,133,14,0xaaaac1,"Tab or LB / RB switches system")
  label(d,x+322,133,14,0x9092a6,"KEYBOARD")
  label(d,x+650,133,14,0x9092a6,"CONTROLLER")
- let controls=controlsFor(a.profiles[a.remap.system].system)
+ let controls=bindingGrid(a)
  let count=controls.len()
  let step:i32=if count>10 {420/count.to_i32()} else {41}
  for i in 0..count {
   let y=155+i.to_i32()*step
   let here=a.remap.row==i
-  let b=a.profiles[a.remap.system].binds[i]
+  let b=a.profiles[controls[i].owner].binds[controls[i].index]
   label(d,x+16,y+(step-25)/2,17,if here {0xff849a} else {0xe0e0ef},controls[i].name)
   let hearKey=here && a.remap.col==0 && a.remap.capture
   let hearPad=here && a.remap.col==1 && a.remap.capture
@@ -267,6 +306,7 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
  if btn(q,x+272,583,300,if a.remap.ask==1 {"Replace ${otherSystem(a)}?"} else {"Copy to ${otherSystem(a)}"},last && a.remap.col==1) {remapPress(mut a,count,1,now)}
  if btn(q,x+584,583,240,if a.remap.ask==2 {"Reset to defaults?"} else {"Reset to defaults"},last && a.remap.col==2) {remapPress(mut a,count,2,now)}
  let help=if a.remap.capture {if a.remap.col==0 {"Listening for a key.     Esc or controller B cancels."} else {"Listening for a controller button.     Esc cancels."}} else {"Enter / A   Change       Delete / X   Clear       Esc / B   Back       The left stick follows the D-pad."}
+ if !a.remap.capture && a.profiles[a.remap.system].system=="Neo Geo" {help="Enter / A   Change       Delete / X   Clear       Player 2 bindings are shared across systems. Reset affects Neo Geo only."}
  label(d,x,634,16,0xff8ca0,a.remap.message)
  label(d,x,663,15,0xaaaac1,help)
 }
@@ -396,4 +436,31 @@ test "on-screen letters feed the library search" {
  a.tab=TAB_SETTINGS
  openTypist(mut a)
  assert !a.typist.open
+}
+test "Neo Geo Start rows edit the active players and preserve shared bindings" {
+ let a=App{names:[],profiles:loadProfiles([],false)}
+ openRemap(mut a,"Neo Geo")
+ let one=a.remap.system
+ let two=profileFor(a.profiles,secondPlayer())
+ assert neoKeyPair(a,128)=="Enter / P"
+ remapPress(mut a,9,0,100)
+ remapInput(mut a,49,0,101)
+ remapPress(mut a,11,0,102)
+ remapInput(mut a,50,0,103)
+ assert neoKeyPair(a,128)=="1 / 2"
+ let saved=loadProfiles(mappings(a.profiles).lines(),false)
+ assert saved[one].binds.len()==10 && saved[two].binds[7].key==50
+ remapPress(mut a,11,1,104)
+ remapInput(mut a,0,PAD_L3,105)
+ assert a.profiles[two].binds[7].pad==PAD_L3 && a.profiles[one].binds[9].pad==PAD_START
+ remapInput(mut a,46,0,106)
+ assert a.profiles[two].binds[7].pad==0
+ remapPress(mut a,12,2,107)
+ remapPress(mut a,12,2,108)
+ assert neoKeyPair(a,128)=="Enter / 2" && a.profiles[one].binds.len()==10
+ a.swapPads=true
+ let rows=bindingGrid(a)
+ assert rows[9].owner==two && rows[11].owner==one && neoKeyPair(a,128)=="2 / Enter"
+ showSystem(mut a,0)
+ assert a.remap.row==0 && a.remap.col==0
 }

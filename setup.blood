@@ -68,7 +68,7 @@ priv fn wantsSix(a:App)->bool {
  let pad=padFor(a.pads,a.nes.key).pad
  if pad==0 {a.wanted.six} else {pad==1}
 }
-priv fn applySetup(a:App,mut m:Session) {tune(mut m,Wanted{gun:wantsGun(a.nes,a.wanted),pal:wantsPal(a.nes,a.wanted),home:a.wanted.home,three:wantsThree(a),fm:padFor(a.pads,a.nes.key).fm!=2,kind:a.wanted.kind,six:wantsSix(a),tap:padFor(a.pads,a.nes.key).tap!=2})}
+priv fn applySetup(a:App,mut m:Session) {tune(mut m,Wanted{gun:wantsGun(a.nes,a.wanted),pal:wantsPal(a.nes,a.wanted),home:a.wanted.home,three:if m.system=="Neo Geo" {padFor(a.pads,a.nes.key).pad==1} else {wantsThree(a)},fm:padFor(a.pads,a.nes.key).fm!=2,kind:a.wanted.kind,six:wantsSix(a),tap:padFor(a.pads,a.nes.key).tap!=2})}
 priv fn aiming(a:App,m:Session)->bool {a.active>=0 && !a.paused && !a.rewinding && hasGun(m)}
 // Where the game picture sits in the window.
 priv fn gameArea(view:Viewport,large:bool,width:i32,height:i32)->Viewport {
@@ -89,6 +89,7 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
  let master=m.system=="Master System"
  let card=m.system=="PC Engine"
  let super=m.system=="Super Nintendo"
+ let neo=m.system=="Neo Geo"
  label(d,757,104,22,0xffffff,"${m.system} setup")
  let gun=if wantsGun(a.nes,a.wanted) {"On"} else {"Off"}
  let speed=if wantsPal(a.nes,a.wanted) {"50 Hz"} else {"60 Hz"}
@@ -125,7 +126,16 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
   }
   y+=58
  }
- if !card {
+ if neo {
+  if settingsButton(p,y,"Machine",if more.pad==1 {"MVS arcade"} else {"AES home"}) {
+   more.pad=if more.pad==1 {0} else {1}
+   keepPad(mut a.pads,more)
+   changed=true
+   a.status="Restart to switch Neo Geo machines"
+  }
+  y+=58
+ }
+ if !card && !neo {
  if settingsButton(p,y,"TV standard",if a.nes.tv==0 {"Auto  $speed"} else {speed}) {a.nes.tv=(a.nes.tv+1)%3;changed=true}
  y+=58
  }
@@ -136,10 +146,11 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
  else if mega {["Auto asks the cartridge. If a game","misreads the controller or looks wrong,","try the other choices."]}
  else if master {["Many games have better music for the FM","chip. The light gun uses the mouse.",""]}
  else if card {["The multitap lets two people play. Turn","it off if one player's buttons go wrong.",""]}
+ else if neo {["Restart to apply the machine choice.","In MVS mode press Select to insert","a coin, then Start to play."]}
  else if super {["Auto asks the cartridge. If a game runs","at the wrong speed, try the other","standard."]}
  else {["Auto goes by the file name. If a game","looks wrong or runs too fast, try the","other standard."]}
  for i in 0..3 {label(d,760,y+i.to_i32()*24,15,0xb5b6d0,help[i])}
- if y<380 && !card {label(d,760,421,15,0xb5b6d0,"European games run at 50 Hz.")}
+ if y<380 && !card && !neo {label(d,760,421,15,0xb5b6d0,"European games run at 50 Hz.")}
  let low:i32=if y<380 {457} else {472}
  label(d,760,low,15,0xb5b6d0,"A second controller is player 2.")
  label(d,760,low+24,15,0xb5b6d0,"F6 sets the keys for both players.")

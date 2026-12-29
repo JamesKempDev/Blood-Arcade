@@ -11,6 +11,8 @@
 *.gb
 *.gbc
 *.nes
+*.gba
+*.neo
 *.sms
 *.gg
 *.gen
