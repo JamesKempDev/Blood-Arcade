@@ -101,6 +101,9 @@ pub fn installKernel(mut p:Psx) {
  for i in 2..12 {kPut(mut p,0x500+i*4,0)}
  p.kern.hook=DEFAULT_HOOK
 }
+// Games can put larger tables of their own in place, so their sizes count.
+priv fn eventRoom(p:Psx)->u64 {let n=kGet(p,0x124)/0x1c;if n>512 {512} else {n}}
+priv fn threadRoom(p:Psx)->u64 {let n=kGet(p,0x114)/0xc0;if n>256 {256} else {n}}
 priv fn thread(p:Psx)->u64 {kGet(p,kGet(p,0x108))}
 priv fn goMips(mut p:Psx,to:u64) {p.cpu.pc=to;p.cpu.next=(to+4)&ALL;p.cpu.jumped=false}
 priv fn giveBack(mut p:Psx,v:u64) {p.cpu.r[2]=v&ALL;let to=p.cpu.r[31];goMips(mut p,to)}
@@ -295,7 +298,7 @@ priv fn padWord(p:Psx)->u64 {
 // Marks events that match as having happened, or calls their function.
 pub fn deliver(mut p:Psx,class:u64,spec:u64)->bool {
  let at=kGet(p,0x120)
- for i in 0..p.kern.events {
+ for i in 0..eventRoom(p) {
   let e=at+i*0x1c
   if kGet(p,e)!=class || kGet(p,e+4)!=0x2000 || kGet(p,e+8)!=spec {continue}
   if kGet(p,e+12)==0x1000 {
@@ -307,7 +310,7 @@ pub fn deliver(mut p:Psx,class:u64,spec:u64)->bool {
 }
 priv fn eventAt(p:Psx,h:u64)->u64 {
  let i=h&0xffff
- if (h>>16)!=0xf100 || i>=p.kern.events {0} else {kGet(p,0x120)+i*0x1c}
+ if (h>>16)!=0xf100 || i>=eventRoom(p) {0} else {kGet(p,0x120)+i*0x1c}
 }
 
 // Services at A0: files, text, memory, numbers, starting programs, drawing.
@@ -788,7 +791,7 @@ priv fn serviceB(mut p:Psx,f:u64) {
   0x08 => {
    let at=kGet(p,0x120)
    let d=p.cpu.r[7]
-   for i in 0..p.kern.events {
+   for i in 0..eventRoom(p) {
     let e=at+i*0x1c
     if kGet(p,e+4)!=0 {continue}
     kPut(mut p,e,a)
@@ -817,7 +820,7 @@ priv fn serviceB(mut p:Psx,f:u64) {
   0x0d => {let e=eventAt(p,a);if e!=0 && kGet(p,e+4)!=0 {kPut(mut p,e+4,0x1000)};giveBack(mut p,1)},
   0x0e => {
    let at=kGet(p,0x110)
-   for i in 1..p.kern.threads {
+   for i in 1..threadRoom(p) {
     let t=at+i*0xc0
     if kGet(p,t)!=0x1000 {continue}
     kPut(mut p,t,0x4000)
@@ -833,9 +836,9 @@ priv fn serviceB(mut p:Psx,f:u64) {
    }
    giveBack(mut p,ALL)
   },
-  0x0f => {if (a&0xffff)<p.kern.threads {let t=kGet(p,0x110)+(a&0xffff)*0xc0;kPut(mut p,t,0x1000)};giveBack(mut p,1)},
+  0x0f => {if (a&0xffff)<threadRoom(p) {let t=kGet(p,0x110)+(a&0xffff)*0xc0;kPut(mut p,t,0x1000)};giveBack(mut p,1)},
   0x10 => {
-   if (a&0xffff)>=p.kern.threads {giveBack(mut p,0);return}
+   if (a&0xffff)>=threadRoom(p) {giveBack(mut p,0);return}
    let t=thread(p)
    p.cpu.r[2]=1
    for i in 1..32 {let v=p.cpu.r[i];kPut(mut p,t+8+i*4,v)}
@@ -881,7 +884,7 @@ priv fn serviceB(mut p:Psx,f:u64) {
   0x19 => {p.kern.hook=a;giveBack(mut p,0)},
   0x20 => {
    let at=kGet(p,0x120)
-   for i in 0..p.kern.events {
+   for i in 0..eventRoom(p) {
     let e=at+i*0x1c
     if kGet(p,e)==a && kGet(p,e+8)==b && kGet(p,e+4)==0x4000 && kGet(p,e+12)==0x2000 {kPut(mut p,e+4,0x2000)}
    }

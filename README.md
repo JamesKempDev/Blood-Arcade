@@ -1,4 +1,4 @@
-# Blood Arcade 0.13.0 for Windows x64
+# Blood Arcade 0.13.1 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 

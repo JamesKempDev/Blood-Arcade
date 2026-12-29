@@ -225,3 +225,33 @@ test "PlayStation memory cards keep what a program writes" {
  }
  assert last==0x47 && p.port.cards[0].changed && p.port.cards[0].data[0x234*128+77]==77 && !p.port.cards[1].changed
 }
+test "a game can put larger thread and event tables in place" {
+ let p=freshPsx()
+ installKernel(mut p)
+ for _ in 0..3 {assert askB(mut p,0x0e,0x80010000)<0xff000004}
+ assert askB(mut p,0x0e,0x80010000)==ALL
+ // Twelve threads and forty events, in memory the game asked for.
+ let room=askB(mut p,0,0x900+40*0x1c)
+ let old=kGet(p,0x110)
+ for i in 0..192 {let v=kGet(p,old+i*4);kPut(mut p,room+i*4,v)}
+ for i in 4..12 {kPut(mut p,room+i*0xc0,0x1000)}
+ kPut(mut p,0x110,room)
+ kPut(mut p,0x114,0x900)
+ kPut(mut p,0x120,room+0x900)
+ kPut(mut p,0x124,40*0x1c)
+ let at=kGet(p,0x108)
+ kPut(mut p,at,room)
+ for i in 4..12 {assert askB(mut p,0x0e,0x80010000)==(0xff000000|i)}
+ assert askB(mut p,0x0e,0x80010000)==ALL
+ for i in 0..40 {assert askB(mut p,8,0xf0000001)==(0xf1000000|i)}
+ assert askB(mut p,8,0xf0000001)==ALL
+ // Changing to the last one works too.
+ p.cpu.r[31]=0x80010000
+ let _=askB(mut p,0x10,0xff00000b)
+ assert kGet(p,at)==room+11*0xc0
+}
+priv fn askB(mut p:Psx,f:u64,a:u64)->u64 {
+ p.cpu.r[4]=a
+ kernel(mut p,0x5000|f)
+ p.cpu.r[2]
+}
