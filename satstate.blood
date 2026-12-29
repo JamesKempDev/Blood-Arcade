@@ -1,0 +1,91 @@
+namespace orbit
+
+// Saturn snapshots and the file of the battery memory. Files begin with a sum
+// of their text, like those of the PlayStation.
+pub fn satPoint(mut s:Saturn)->Saturn {
+ let fixed=std.mem.replace(mut s.fixed,SatParts{})
+ let disc=std.mem.replace(mut s.b.disc,Disc{})
+ let work=std.mem.replace(mut s.b.v2.work,Work2{})
+ let parts=std.mem.replace(mut s.b.side.fixed,MegaParts{})
+ let point=s.clone()
+ s.b.side.fixed=move parts
+ s.b.v2.work=move work
+ s.b.disc=move disc
+ s.fixed=move fixed
+ point
+}
+pub fn validSat(now:Saturn,s:Saturn)->bool {
+ s.name==now.name && s.own==now.own && s.b.high.len()==524288 && s.b.low.len()==524288 && (s.b.extra.len()==0 || s.b.extra.len()==0x200000) && s.b.backup.len()==32768 &&
+ s.b.v1.ram.len()==262144 && s.b.v1.draw.len()==131072 && s.b.v1.show.len()==131072 && s.b.v2.ram.len()==262144 && s.b.v2.colors.len()==2048 && s.b.v2.ink.len()==2048 &&
+ s.b.side.ram.len()==524288 && s.b.side.scsp.voices.len()==32 && s.b.cd.filters.len()==24 && s.b.cd.parts.len()==24 && s.b.disc.tracks.len()==0 && s.fixed.rom.len()==0
+}
+pub fn installSat(mut now:Saturn,move s:Saturn) {
+ let fixed=std.mem.replace(mut now.fixed,SatParts{})
+ let disc=std.mem.replace(mut now.b.disc,Disc{})
+ let parts=std.mem.replace(mut now.b.side.fixed,MegaParts{})
+ // These belong to the player, not to the snapshot.
+ let fast=now.b.fast
+ let brief=now.b.bios.brief
+ let cardAt=now.cardAt.clone()
+ let clock=now.b.smpc.clock
+ now=move s
+ now.fixed=move fixed
+ now.b.disc=move disc
+ now.b.side.fixed=move parts
+ now.b.fast=fast
+ now.b.bios.brief=brief
+ now.b.smpc.clock=clock
+ now.cardAt=move cardAt
+ now.b.changed=true
+ now.fixed.pcm.clear()
+}
+pub fn saveSat(mut s:Saturn,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+ let point=satPoint(mut s)
+ let shot=std.json.encode(SatFileText{point:move point,pixels:s.fixed.pixels.clone()})
+ std.sys.Fs.write("${s.name}.$ext",std.bytes.of_str(sealed(shot)))?
+}
+// The finished picture goes along, as it cannot be made from a snapshot alone.
+@derive(std.Json)
+pub struct SatFileText {point:Saturn=Saturn{}, pixels:Vec<u32> = []}
+pub fn recallSat(mut s:Saturn,ext:str)->bool needs {std.sys.Fs} {
+ let data=unsealed(std.sys.Fs.read_text("${s.name}.$ext") ?? "")
+ let .Ok(file)=(try std.json.decode<SatFileText>(data)) else {return false}
+ if !validSat(s,file.point) {return false}
+ installSat(mut s,file.point.clone())
+ s.fixed.pixels=file.pixels.clone()
+ true
+}
+priv fn satCard(s:Saturn)->str {if s.cardAt.is_empty() {"${s.name}.sav"} else {"${s.cardAt}.sav"}}
+pub fn restoreSat(mut s:Saturn,path:str)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ s.name=path.clone()
+ let file=satCard(s)
+ if !std.sys.Fs.exists(file)? {return true}
+ let data=std.sys.Fs.read(file)?
+ if data.len()!=32768 {return false}
+ s.b.backup=move data
+ true
+}
+pub fn persistSat(mut s:Saturn) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if s.name.is_empty() || !s.b.changed {return}
+ std.sys.Fs.write_atomic(satCard(s),s.b.backup)?
+ s.b.changed=false
+}
+// Another disc of the game, put in while it runs.
+pub fn changeSatDisc(mut s:Saturn,move disc:Disc) {
+ s.b.disc=move disc
+ s.mark=s.b.disc.key.clone()
+ s.b.cd.playing=false
+ s.b.cd.step=0
+ s.b.cd.status=1
+ s.b.cd.fad=150
+ s.b.cd.place=0
+ s.b.cd.files.clear()
+ cdBell(mut s.b,0x20)
+}
+pub fn satSize(s:Saturn)->Viewport {
+ if satStarting(s) {return Viewport{x:0,y:0,w:320,h:224}}
+ let w=satWide(s.b.v2)
+ let n=s.fixed.pixels.len()
+ if n==0 || n%w!=0 {return Viewport{x:0,y:0,w:320,h:224}}
+ Viewport{x:0,y:0,w:w.to_i32(),h:(n/w).to_i32()}
+}

@@ -1,0 +1,519 @@
+namespace orbit
+
+// The disc unit of the Saturn: a drive of double speed, 200 buffers of one
+// sector, and filters that sort sectors into partitions for the game to fetch.
+@derive(std.Json)
+pub struct SatCd {
+ cr:Vec<u64> = [], ask:Vec<u64> = [], hirq:u64=0, mask:u64=0, waiting:bool=false,
+ status:u64=1, fad:u64=150, to:u64=150, from:u64=150, mode:u64=0, turns:u64=0, at:u64=NEVER, place:i64=0, playing:bool=false, full:bool=false, reading:bool=false,
+ filters:Vec<Sieve> = [], parts:Vec<SatShelf> = [], entry:u64=255, lastPart:u64=255, free:u64=200, getSize:u64=0, putSize:u64=0, words:u64=0, found:u64=0, foundPart:u64=0, foundFad:u64=0,
+ // What the data port hands out next.
+ out:Vec<u8> = [], outAt:u64=0, taken:u64=0, drop:bool=false, dropPart:u64=0, dropFrom:u64=0, dropCount:u64=0, moving:bool=false,
+ // The folder in use.
+ files:Vec<SatFile> = [], step:u64=0, folder:u64=0, folderSize:u64=0, folderRead:u64=0,
+ music:Vec<i16> = [], heard:u64=0, checked:bool=false, unknown:u64=0
+}
+@derive(std.Json)
+pub struct Sieve {mode:u64=0, fad:u64=0, range:u64=0, file:u64=0, chan:u64=0, subMask:u64=0, codeMask:u64=0, subWant:u64=0, codeWant:u64=0, yes:u64=255, no:u64=255}
+@derive(std.Json)
+pub struct SatShelf {list:Vec<SatSector> = []}
+@derive(std.Json)
+pub struct SatSector {fad:u64=0, file:u64=0, chan:u64=0, sub:u64=0, code:u64=0, two:bool=false, data:Vec<u8> = []}
+@derive(Copy,std.Json)
+pub struct SatFile {fad:u64=0, size:u64=0, unit:u64=0, gap:u64=0, file:u64=0, attr:u64=0}
+priv fn startSatCd(mut b:Board) {
+ b.cd=SatCd{cr:[0x0043,0x4442,0x4c4f,0x434b],ask:[0,0,0,0],hirq:0xffff&(65535^0x3a)}
+ for i in 0..24 {b.cd.filters.push(Sieve{yes:i});b.cd.parts.push(SatShelf{})}
+ b.cd.status=if b.disc.tracks.len()==0 {7} else {1}
+ b.cd.at=100000
+ b.due=100000
+}
+priv fn cdBell(mut b:Board,bits:u64) {
+ b.cd.hirq|=bits
+ if (b.cd.hirq&b.cd.mask)!=0 {satSignal(mut b,16)}
+}
+// Reads one word from the unit.
+priv fn cdWord(mut b:Board,a:u64)->u64 {
+ let r=a&0x3f
+ if (a&0xfffff)<0x90000 || r<4 {
+  if !b.cd.moving || b.cd.outAt+1>=b.cd.out.len() {return 0}
+  let i=b.cd.outAt
+  b.cd.outAt+=2
+  b.cd.taken+=1
+  return (b.cd.out[i].to_u64()<<8)|b.cd.out[i+1].to_u64()
+ }
+ if r==8 {return b.cd.hirq}
+ if r==12 {return b.cd.mask}
+ if r>=0x18 && r<0x28 && (r&2)==0 {
+  let i=(r-0x18)/4
+  if i==3 {b.cd.waiting=false}
+  return b.cd.cr[i]
+ }
+ 0
+}
+priv fn cdPut(mut b:Board,a:u64,mask:u64,v:u64) {
+ let r=a&0x3f
+ if (a&0xfffff)<0x90000 || r<4 {return}
+ if r==8 {b.cd.hirq&=v|(65535^mask)}
+ else if r==12 {b.cd.mask=v&65535}
+ else if r>=0x18 && r<0x28 && (r&2)==0 {
+  let i=(r-0x18)/4
+  b.cd.ask[i]=(b.cd.ask[i]&(65535^mask))|(v&mask)
+  if i==0 {b.cd.waiting=true}
+  if i==3 {satCommand(mut b)}
+ }
+}
+priv fn trackOf(b:Board,fad:u64)->u64 {if fad<150 {0} else {b.disc.trackAt(fad.to_i64()-150)}}
+priv fn reply(mut c:SatCd,a:u64,b:u64,d:u64,e:u64) {c.cr[0]=a&65535;c.cr[1]=b&65535;c.cr[2]=d&65535;c.cr[3]=e&65535}
+priv fn cdReport(mut b:Board,extra:u64) {
+ let s=b.cd.status
+ if s==7 || s==6 {reply(mut b.cd,((s|extra)<<8)|0xff,0xffff,0xffff,0xffff);return}
+ let t=trackOf(b,b.cd.fad)
+ let data=b.disc.tracks.len()>0 && b.disc.tracks[t].data
+ let index:u64=if b.disc.tracks.len()>0 && b.cd.fad.to_i64()-150<b.disc.tracks[t].start {0} else {1}
+ reply(mut b.cd,((s|extra)<<8)|(if data {0x80} else {0})|(b.cd.turns&15),((if data {0x41u64} else {1})<<8)|(t+1),(index<<8)|(b.cd.fad>>16),b.cd.fad)
+}
+priv fn portion(s:SatSector,how:u64)->(u64,u64) {
+ if how==3 {return (0,2352)}
+ if how==2 {return (12,2340)}
+ if how==1 {return (16,2336)}
+ if s.two {(24,if (s.sub&0x20)!=0 {2324} else {2048})} else {(16,2048)}
+}
+priv fn openPort(mut c:SatCd,move data:Vec<u8>) {c.out=move data;c.outAt=0;c.taken=0;c.moving=true;c.drop=false}
+priv fn push32(mut out:Vec<u8>,v:u64) {for s in [24u64,16,8,0] {out.push(((v>>s)&255).to_u8())}}
+// Turns the game's way of naming sectors into a run on the shelf.
+priv fn runOf(c:SatCd,part:u64,at:u64,count:u64)->(u64,u64) {
+ if part>=24 {return (0,0)}
+ let have=c.parts[part].list.len()
+ let from=if at==0xffff {if have==0 {0} else {have-1}} else {at}
+ if from>=have {return (0,0)}
+ let n=if count==0xffff || from+count>have {have-from} else {count}
+ (from,n)
+}
+priv fn dropRun(mut c:SatCd,part:u64,from:u64,n:u64) {
+ if part>=24 {return}
+ let old=std.mem.replace(mut c.parts[part].list,[])
+ let i:u64=0
+ for s in old {
+  if i<from || i>=from+n {c.parts[part].list.push(s.clone())} else {c.free+=1}
+  i+=1
+ }
+ if c.full && c.free>0 {c.full=false}
+}
+priv fn trackFad(b:Board,t:u64)->u64 {
+ if b.disc.tracks.len()==0 {return 150}
+ if t==0 {return b.disc.tracks[0].start.to_u64()+150}
+ if t>b.disc.tracks.len() {return b.disc.last.to_u64()+150}
+ b.disc.tracks[t-1].start.to_u64()+150
+}
+priv fn satSeek(mut b:Board,from:u64,to:u64) {
+ let far=if from>b.cd.fad {from-b.cd.fad} else {b.cd.fad-from}
+ b.cd.from=from
+ b.cd.fad=from
+ b.cd.to=to
+ b.cd.playing=true
+ b.cd.full=false
+ b.cd.status=4
+ b.cd.turns=0
+ b.cd.music.clear()
+ b.cd.heard=0
+ b.cd.place=from.to_i64()-150
+ // The head needs time to travel.
+ b.cd.at=b.now+if b.fast {100000} else {500000+far*18}
+ satDue(mut b,b.cd.at)
+}
+priv fn satCommand(mut b:Board) {
+ let q=b.cd.ask.clone()
+ let op=q[0]>>8
+ let low=q[0]&255
+ let sel=q[2]>>8
+ let bell:u64=1
+ b.cd.waiting=true
+ if op==0 {cdReport(mut b,0)}
+ else if op==1 {reply(mut b.cd,b.cd.status<<8,0x0001,0,0x0400)}
+ else if op==2 {
+  let out=Vec.new<u8>()
+  let n=b.disc.tracks.len()
+  for i in 0..99 {if i<n {push32(mut out,((if b.disc.tracks[i].data {0x41u64} else {1})<<24)|trackFad(b,i+1))} else {push32(mut out,ALL)}}
+  let first=if n>0 && b.disc.tracks[0].data {0x41u64} else {1}
+  let last=if n>0 && b.disc.tracks[n-1].data {0x41u64} else {1}
+  push32(mut out,(first<<24)|0x10000)
+  push32(mut out,(last<<24)|(n<<16))
+  push32(mut out,(last<<24)|(b.disc.last.to_u64()+150))
+  openPort(mut b.cd,move out)
+  reply(mut b.cd,(b.cd.status|0x40)<<8,204,0,0)
+  bell|=2
+ }
+ else if op==3 {
+  let end=b.disc.last.to_u64()+150
+  if low==0 {reply(mut b.cd,b.cd.status<<8,0,0x100|(end>>16),end)} else {reply(mut b.cd,b.cd.status<<8,0,0x100,0)}
+ }
+ else if op==4 {
+  if (low&1)!=0 || true {b.cd.playing=false;if b.cd.status<6 {b.cd.status=1}}
+  b.cd.getSize=0
+  cdReport(mut b,0)
+  bell|=0x40
+ }
+ else if op==6 {
+  let n=b.cd.taken
+  if b.cd.moving {
+   reply(mut b.cd,(b.cd.status<<8)|(n>>16),n,0,0)
+   if b.cd.drop {dropRun(mut b.cd,b.cd.dropPart,b.cd.dropFrom,b.cd.dropCount);bell|=0x80} else {bell|=0x80}
+   b.cd.drop=false
+   b.cd.moving=false
+   b.cd.out.clear()
+  } else {reply(mut b.cd,(b.cd.status<<8)|0xff,0xffff,0,0)}
+ }
+ else if op==0x10 {
+  let start=(low<<16)|q[1]
+  let end=((q[2]&255)<<16)|q[3]
+  let how=q[2]>>8
+  let from=b.cd.from
+  if start==0xffffff {from=b.cd.fad} else if (start&0x800000)!=0 {from=start&0x7fffff} else {from=trackFad(b,if start==0 {1} else {start>>8})}
+  let to=b.cd.to
+  if end==0xffffff {} else if (end&0x800000)!=0 {to=from+(end&0x7fffff)} else if end==0 {to=b.disc.last.to_u64()+150} else {to=trackFad(b,(end>>8)+1)}
+  if how!=0xff && (how&0x7f)!=0x7f {b.cd.mode=how&15}
+  if b.cd.status!=7 {
+   // With this mark the drive goes on from where its head is.
+   if (how&0x80)!=0 && b.cd.fad>=from && b.cd.fad<to {from=b.cd.fad}
+   satSeek(mut b,from,to)
+  }
+  b.cd.reading=false
+  cdReport(mut b,0)
+ }
+ else if op==0x11 {
+  let start=(low<<16)|q[1]
+  b.cd.playing=false
+  if b.cd.status<6 {
+   if start==0 {b.cd.status=2;b.cd.fad=150} else {
+    b.cd.status=1
+    if start!=0xffffff {b.cd.fad=if (start&0x800000)!=0 {start&0x7fffff} else {trackFad(b,start>>8)};b.cd.place=b.cd.fad.to_i64()-150}
+   }
+  }
+  b.cd.music.clear()
+  b.cd.heard=0
+  cdReport(mut b,0)
+ }
+ else if op==0x12 {cdReport(mut b,0)}
+ else if op==0x20 {
+  let out=Vec.new<u8>()
+  let t=trackOf(b,b.cd.fad)
+  let start=trackFad(b,t+1)
+  let data=b.disc.tracks.len()>0 && b.disc.tracks[t].data
+  let rel=if b.cd.fad>=start {b.cd.fad-start} else {start-b.cd.fad}
+  if low==0 {
+   out.push(if data {0x41} else {1})
+   out.push(satBcd(t+1))
+   out.push(1)
+   for v in [rel/4500,rel/75%60,rel%75] {out.push(satBcd(v))}
+   out.push(0)
+   for v in [b.cd.fad/4500,b.cd.fad/75%60,b.cd.fad%75] {out.push(satBcd(v))}
+  } else {for _ in 0..24 {out.push(0)}}
+  let n=out.len()/2
+  openPort(mut b.cd,move out)
+  reply(mut b.cd,(b.cd.status|0x40)<<8,n,0,0)
+  bell|=2
+ }
+ else if op==0x30 {b.cd.entry=sel;cdReport(mut b,0);bell|=0x40}
+ else if op==0x31 {reply(mut b.cd,b.cd.status<<8,0,b.cd.entry<<8,0)}
+ else if op==0x32 {reply(mut b.cd,b.cd.status<<8,0,b.cd.lastPart<<8,0)}
+ else if op>=0x40 && op<0x48 {
+  if sel>=24 {reply(mut b.cd,0xff00,0,0,0)} else {
+   let f=b.cd.filters[sel]
+   if op==0x40 {f.fad=(low<<16)|q[1];f.range=((q[2]&255)<<16)|q[3]}
+   else if op==0x42 {f.chan=low;f.subMask=q[1]>>8;f.codeMask=q[1]&255;f.file=q[2]&255;f.subWant=q[3]>>8;f.codeWant=q[3]&255}
+   else if op==0x44 {if (low&0x80)!=0 {f=Sieve{yes:f.yes,no:f.no}} else {f.mode=low}}
+   else if op==0x46 {if (low&1)!=0 {f.yes=q[1]>>8};if (low&2)!=0 {f.no=q[1]&255}}
+   let st=b.cd.status<<8
+   if op==0x41 {reply(mut b.cd,st|(f.fad>>16),f.fad,(sel<<8)|(f.range>>16),f.range)}
+   else if op==0x43 {reply(mut b.cd,st|f.chan,(f.subMask<<8)|f.codeMask,f.file,(f.subWant<<8)|f.codeWant)}
+   else if op==0x45 {reply(mut b.cd,st|f.mode,0,0,0)}
+   else if op==0x47 {reply(mut b.cd,st,(f.yes<<8)|f.no,0,0)}
+   else {b.cd.filters[sel]=f;cdReport(mut b,0)}
+   bell|=0x40
+  }
+ }
+ else if op==0x48 {
+  if low==0 {if sel<24 {let n=b.cd.parts[sel].list.len();dropRun(mut b.cd,sel,0,n)}} else {
+   for i in 0..24 {
+    if (low&4)!=0 {let n=b.cd.parts[i].list.len();dropRun(mut b.cd,i,0,n)}
+    let f=b.cd.filters[i]
+    if (low&0x10)!=0 {f=Sieve{yes:f.yes,no:f.no}}
+    if (low&0x40)!=0 {f.yes=i}
+    if (low&0x80)!=0 {f.no=255}
+    b.cd.filters[i]=f
+   }
+   if (low&0x20)!=0 {b.cd.entry=255}
+  }
+  cdReport(mut b,0)
+  bell|=0x40
+ }
+ else if op==0x50 {reply(mut b.cd,b.cd.status<<8,b.cd.free,0x1800,200)}
+ else if op==0x51 {reply(mut b.cd,b.cd.status<<8,0,0,if sel<24 {b.cd.parts[sel].list.len()} else {0})}
+ else if op==0x52 {
+  let (from,n)=runOf(b.cd,sel,q[1],q[3])
+  b.cd.words=0
+  for i in from..from+n {let (_,size)=portion(b.cd.parts[sel].list[i],b.cd.getSize);b.cd.words+=size/2}
+  cdReport(mut b,0)
+  bell|=0x40
+ }
+ else if op==0x53 {reply(mut b.cd,(b.cd.status<<8)|(b.cd.words>>16),b.cd.words,0,0)}
+ else if op==0x54 {
+  let (from,n)=runOf(b.cd,sel,q[1],1)
+  if n==0 {reply(mut b.cd,0xff00,0,0,0)} else {
+   let f=b.cd.parts[sel].list[from].fad
+   let a=(b.cd.parts[sel].list[from].file<<8)|b.cd.parts[sel].list[from].chan
+   let c=(b.cd.parts[sel].list[from].sub<<8)|b.cd.parts[sel].list[from].code
+   reply(mut b.cd,(b.cd.status<<8)|(f>>16),f,a,c)
+  }
+ }
+ else if op==0x55 {
+  let want=((q[2]&255)<<16)|q[3]
+  let (from,n)=runOf(b.cd,sel,q[1],0xffff)
+  b.cd.found=0xffff
+  b.cd.foundPart=sel
+  b.cd.foundFad=0
+  for i in from..from+n {
+   let f=b.cd.parts[sel].list[i].fad
+   if f<=want && f>=b.cd.foundFad {b.cd.found=i;b.cd.foundFad=f}
+  }
+  cdReport(mut b,0)
+  bell|=0x40
+ }
+ else if op==0x56 {reply(mut b.cd,b.cd.status<<8,b.cd.found,(b.cd.foundPart<<8)|(b.cd.foundFad>>16),b.cd.foundFad)}
+ else if op==0x60 {
+  if low<4 {b.cd.getSize=low}
+  if (q[1]>>8)<4 {b.cd.putSize=q[1]>>8}
+  cdReport(mut b,0)
+  bell|=0x40
+ }
+ else if op>=0x61 && op<=0x63 {
+  let (from,n)=runOf(b.cd,sel,q[1],q[3])
+  if n==0 {reply(mut b.cd,((b.cd.status|0x80)<<8),0,0,0)}
+  else if op==0x62 {dropRun(mut b.cd,sel,from,n);cdReport(mut b,0);bell|=0x80}
+  else {
+   let out=Vec.new<u8>()
+   for i in from..from+n {
+    let (at,size)=portion(b.cd.parts[sel].list[i],b.cd.getSize)
+    for k in at..at+size {out.push(b.cd.parts[sel].list[i].data[k])}
+   }
+   openPort(mut b.cd,move out)
+   if op==0x63 {b.cd.drop=true;b.cd.dropPart=sel;b.cd.dropFrom=from;b.cd.dropCount=n}
+   cdReport(mut b,0x40)
+   bell|=2
+  }
+ }
+ else if op==0x64 {openPort(mut b.cd,[]);cdReport(mut b,0x40);bell|=2}
+ else if op==0x65 || op==0x66 {
+  let (from,n)=runOf(b.cd,sel,q[1],q[3])
+  let moved=Vec.new<SatSector>()
+  for i in from..from+n {moved.push(b.cd.parts[sel].list[i].clone())}
+  if op==0x66 {dropRun(mut b.cd,sel,from,n)}
+  for s in moved {sieve(mut b.cd,low,s.clone())}
+  cdReport(mut b,0)
+  bell|=0x100
+ }
+ else if op==0x67 {reply(mut b.cd,b.cd.status<<8,0,0,0)}
+ else if op==0x70 {
+  let id=((q[2]&255)<<16)|q[3]
+  if id!=0xffffff && id<b.cd.files.len() {openFolder(mut b,b.cd.files[id].fad,b.cd.files[id].size)} else if id==0xffffff {openFolder(mut b,166,0)} else {bell|=0x200}
+  cdReport(mut b,0)
+ }
+ else if op==0x71 {cdReport(mut b,0);bell|=0x200}
+ else if op==0x72 {reply(mut b.cd,b.cd.status<<8,if b.cd.files.len()>2 {b.cd.files.len()-2} else {0},0x100,2)}
+ else if op==0x73 {
+  let id=((q[2]&255)<<16)|q[3]
+  let out=Vec.new<u8>()
+  if id==0xffffff {
+   for i in 2..256 {fileEntry(mut out,if i<b.cd.files.len() {b.cd.files[i]} else {SatFile{}})}
+  } else if id<b.cd.files.len() {fileEntry(mut out,b.cd.files[id])}
+  if out.is_empty() {reply(mut b.cd,0xff00,0,0,0)} else {
+   let n=out.len()/2
+   openPort(mut b.cd,move out)
+   reply(mut b.cd,(b.cd.status|0x40)<<8,n,0,0)
+   bell|=2
+  }
+ }
+ else if op==0x74 {
+  let id=((q[2]&255)<<16)|q[3]
+  let skip=(low<<16)|q[1]
+  if id<b.cd.files.len() {
+   let f=b.cd.files[id]
+   let n=(f.size+2047)/2048
+   b.cd.entry=sel
+   b.cd.mode=0
+   satSeek(mut b,f.fad+skip,f.fad+n)
+   b.cd.reading=true
+   cdReport(mut b,0)
+  } else {reply(mut b.cd,0xff00,0,0,0)}
+ }
+ else if op==0x75 {b.cd.step=0;b.cd.reading=false;b.cd.playing=false;if b.cd.status<6 {b.cd.status=1};cdReport(mut b,0);bell|=0x200}
+ else if op==0xe0 {b.cd.checked=true;cdReport(mut b,0);bell|=0x240}
+ else if op==0xe1 {reply(mut b.cd,b.cd.status<<8,if b.disc.tracks.len()==0 {0} else if satDisc(b.disc.near) || b.cd.checked && b.disc.tracks[0].data {4} else {1},0,0)}
+ else {b.cd.unknown=op;cdReport(mut b,0)}
+ cdBell(mut b,bell)
+}
+priv fn fileEntry(mut out:Vec<u8>,f:SatFile) {
+ push32(mut out,f.fad)
+ push32(mut out,f.size)
+ for v in [f.unit,f.gap,f.file,f.attr] {out.push((v&255).to_u8())}
+}
+priv fn openFolder(mut b:Board,fad:u64,size:u64) {
+ b.cd.step=if size==0 {1} else {2}
+ b.cd.folder=fad
+ b.cd.folderSize=size
+ b.cd.folderRead=0
+ b.cd.files.clear()
+ b.cd.playing=false
+ b.cd.place=fad.to_i64()-150
+ b.cd.at=b.now+if b.fast {60000} else {400000}
+ satDue(mut b,b.cd.at)
+}
+priv fn nearLong(d:Vec<u8>,at:u64)->u64 {if at+3<d.len() {long(d,at)} else {0}}
+// Reads the next sector of the folder being opened. True when it has all.
+priv fn folderStep(mut b:Board)->bool {
+ let lba=b.cd.folder.to_i64()-150+b.cd.folderRead.to_i64()
+ b.cd.place=lba
+ if lba>=b.disc.last {b.cd.step=0;return true}
+ if !b.disc.ready(lba) {return false}
+ let at=b.disc.view(lba.to_u64())
+ let data=at+(if b.disc.near[at+15]==2 {24} else {16})
+ if b.cd.step==1 {
+  // The description of the disc says where its main folder is.
+  b.cd.folder=nearLong(b.disc.near,data+156+6)+150
+  b.cd.folderSize=nearLong(b.disc.near,data+156+14)
+  b.cd.folderRead=0
+  b.cd.step=2
+  b.cd.place=b.cd.folder.to_i64()-150
+  return false
+ }
+ let i:u64=0
+ while i+33<2048 {
+  let n=b.disc.near[data+i].to_u64()
+  if n<34 || i+n>2048 {break}
+  let p=data+i
+  let name=b.disc.near[p+32].to_u64()
+  let more=33+name+if (name&1)==0 {1} else {0}
+  let f=SatFile{fad:nearLong(b.disc.near,p+6)+150,size:nearLong(b.disc.near,p+14),unit:b.disc.near[p+26].to_u64(),gap:b.disc.near[p+27].to_u64(),attr:(b.disc.near[p+25]&2).to_u64()}
+  if n>=more+14 && b.disc.near[p+more+6]==88 && b.disc.near[p+more+7]==65 {
+   f.attr|=(b.disc.near[p+more+4]&0xf8).to_u64()
+   f.file=b.disc.near[p+more+8].to_u64()
+  }
+  if b.cd.files.len()<4096 {b.cd.files.push(f)}
+  i+=n
+ }
+ b.cd.folderRead+=1
+ if b.cd.folderRead*2048>=b.cd.folderSize {b.cd.step=0;return true}
+ false
+}
+// Passes one sector along the filters until one keeps it.
+priv fn sieve(mut c:SatCd,first:u64,move s:SatSector) {
+ let k=first
+ for _ in 0..24 {
+  if k>=24 {return}
+  let f=c.filters[k]
+  let ok=true
+  if (f.mode&0x40)!=0 && (s.fad<f.fad || s.fad>=f.fad+f.range) {ok=false}
+  if (f.mode&15)!=0 {
+   let fits=((f.mode&1)==0 || s.file==f.file) && ((f.mode&2)==0 || s.chan==f.chan) && ((f.mode&4)==0 || (s.sub&f.subMask)==f.subWant) && ((f.mode&8)==0 || (s.code&f.codeMask)==f.codeWant)
+   if fits==((f.mode&16)!=0) {ok=false}
+  }
+  if ok {
+   if f.yes<24 && c.free>0 {
+    c.parts[f.yes].list.push(move s)
+    c.free-=1
+    c.lastPart=f.yes
+   }
+   return
+  }
+  k=f.no
+ }
+}
+// The drive's own clock: one sector, or a moment of rest.
+priv fn satDrive(mut b:Board,now:u64) {
+ b.now=now
+ let clock:u64=if b.wide {SAT_CLOCK} else {26874100}
+ let pace=clock/150
+ if b.cd.step!=0 {
+  if folderStep(mut b) {cdBell(mut b,0x200)}
+  b.cd.at=now+if b.fast {20000} else {pace}
+  return
+ }
+ if b.cd.playing && !b.cd.full {
+  if b.cd.fad>=b.cd.to {
+   if b.cd.mode==15 || b.cd.turns<b.cd.mode {
+    b.cd.turns=if b.cd.turns<14 {b.cd.turns+1} else {14}
+    b.cd.fad=b.cd.from
+    b.cd.place=b.cd.fad.to_i64()-150
+    b.cd.at=now+pace*4
+    return
+   }
+   b.cd.playing=false
+   b.cd.status=1
+   cdBell(mut b,0x10|if b.cd.reading {0x200} else {0})
+   b.cd.reading=false
+  } else {
+   let lba=b.cd.fad.to_i64()-150
+   b.cd.place=lba
+   if !b.disc.ready(lba) {b.cd.at=now+20000;return}
+   b.cd.status=3
+   let t=trackOf(b,b.cd.fad)
+   let data=b.disc.tracks.len()>0 && b.disc.tracks[t].data
+   if data && b.cd.free==0 {
+    b.cd.full=true
+    b.cd.status=1
+    cdBell(mut b,8)
+   } else {
+    let at=if lba<0 {65535} else {b.disc.view(lba.to_u64())}
+    if data && at!=65535 {
+     let two=b.disc.near[at+15]==2
+     let s=SatSector{fad:b.cd.fad,two:two,data:b.disc.near.slice(at,at+2352)}
+     if two {s.file=s.data[16].to_u64();s.chan=s.data[17].to_u64();s.sub=s.data[18].to_u64();s.code=s.data[19].to_u64()}
+     let first=b.cd.entry
+     sieve(mut b.cd,first,move s)
+     b.cd.fad+=1
+     cdBell(mut b,0x404)
+     b.cd.at=now+if b.fast {pace/5} else {pace}
+     satPeriod(mut b)
+     return
+    }
+    if b.cd.heard>=1176 {
+     b.cd.music=b.cd.music.slice(b.cd.heard,b.cd.music.len())
+     b.cd.heard=0
+    }
+    if b.cd.music.len()<1176*8 {
+     for i in 0..1176 {
+      b.cd.music.push(if at==65535 {0} else {half16(b.disc.near[at+i*2].to_u64()|(b.disc.near[at+i*2+1].to_u64()<<8)).to_i16()})
+     }
+    }
+    b.cd.fad+=1
+    cdBell(mut b,0x400)
+    b.cd.at=now+pace*2
+    satPeriod(mut b)
+    return
+   }
+  }
+ }
+ satPeriod(mut b)
+ b.cd.at=now+pace*2
+}
+// Room was made, so a drive that waited for it goes on by itself.
+priv fn satPeriod(mut b:Board) {if !b.cd.waiting {cdReport(mut b,0x20)}}
+pub fn discSound(mut c:SatCd)->(i64,i64) {
+ if c.heard+1>=c.music.len() {return (0,0)}
+ let l=c.music[c.heard].to_i64()
+ let r=c.music[c.heard+1].to_i64()
+ c.heard+=2
+ (l,r)
+}
+// The first words on a disc for the Saturn.
+pub fn satDisc(near:Vec<u8>)->bool {
+ if near.len()<2352 {return false}
+ for text in ["SEGA SEGASATURN ","BLOOD ARCADE DISC"] {
+  let want=std.bytes.of_str(text)
+  let same=true
+  for i in 0..want.len() {if near[16+i]!=want[i] {same=false}}
+  if same {return true}
+ }
+ false
+}

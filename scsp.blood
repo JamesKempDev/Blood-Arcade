@@ -1,0 +1,411 @@
+namespace orbit
+
+// Sound of the Saturn: 32 voices that can bend each other, an effect processor
+// and timers, with a 68000 of its own beside them. Everything steps at 44.1 kHz.
+@derive(std.Json)
+pub struct Scsp {
+ on:bool=false, reg:Vec<u16> = [], voices:Vec<SatVoice> = [], stack:Vec<i64> = [], place:u64=0, noise:u64=1,
+ timers:Vec<u64> = [], beat:u64=0, asked:u64=0, open:u64=0, askedMain:u64=0, openMain:u64=0, mainAsk:bool=false, midi:u64=0,
+ part:u64=0, goal:u64=0,
+ // The effect processor.
+ temp:Vec<i64> = [], mems:Vec<i64> = [], mixs:Vec<i64> = [], efreg:Vec<i64> = [], turn:u64=0, last:u64=0, stale:bool=true,
+ outL:i64=0, outR:i64=0
+}
+@derive(Copy,std.Json)
+pub struct SatVoice {state:u64=0, at:u64=0, back:bool=false, env:u64=0, lfo:u64=0, past:i64=0, looped:bool=false}
+// Voice states: 0 silent, 1 attack, 2 and 3 decay, 4 release.
+const ENV_TOP:u64=0x3ff0000
+fn makeFades()->Vec<i64> {
+ let out=Vec.with_capacity<i64>(2048)
+ for i in 0..2048 {out.push((std.f64.pow(2.0,0.0-i.to_f64()/64.0)*32768.0).to_i64())}
+ out
+}
+const LFO_HZ:Vec<f64> = [0.17,0.19,0.23,0.27,0.34,0.39,0.45,0.55,0.68,0.78,0.92,1.10,1.39,1.60,1.87,2.27,2.87,3.31,3.92,4.79,6.15,7.18,8.6,10.8,14.4,17.2,21.5,28.7,43.1,57.4,86.1,172.3]
+const BEND:Vec<i64> = [0,265,512,1030,2116,4379,9300,21640]
+// Tables shared by all voices. They are worked out once.
+@derive(std.Json)
+pub struct SoundTables {fade:Vec<i64> = [], fall:Vec<u64> = [], rise:Vec<u64> = [], lfo:Vec<u64> = []}
+priv fn satTables()->SoundTables {
+ let t=SoundTables{fade:makeFades()}
+ for r in 0..64 {
+  if r<2 {t.fall.push(0);t.rise.push(0);continue}
+  // The manual's times halve with every four steps.
+  let ms=118200.0/std.f64.pow(2.0,(r.to_f64()-2.0)/4.0)
+  t.fall.push((67108864.0/(ms*44.1)).to_u64())
+  let up=ms/14.6
+  let k=1.0-std.f64.exp(0.0-7.0/(up*44.1))
+  t.rise.push(if r>=62 {65536} else {(k*65536.0).to_u64()+1})
+ }
+ for hz in LFO_HZ {t.lfo.push((hz*16777216.0/44100.0).to_u64())}
+ t
+}
+pub fn startSatSound(mut g:Mega) {
+ g=Mega{ram:Vec.filled<u8>(524288,0)}
+ g.cpu=Cpu68{r:Vec.filled<u64>(16,0)}
+ g.scsp=Scsp{on:true,reg:Vec.filled<u16>(2048,0),voices:Vec.filled<SatVoice>(32,SatVoice{}),stack:Vec.filled<i64>(64,0),timers:[0,0,0],temp:Vec.filled<i64>(128,0),mems:Vec.filled<i64>(32,0),mixs:Vec.filled<i64>(16,0),efreg:Vec.filled<i64>(16,0)}
+ g.fixed.sound=satTables()
+}
+pub fn wakeSatSound(mut g:Mega) {
+ let now=g.ticks
+ reset68(mut g)
+ g.ticks=now
+}
+// Memory of the sound processor.
+pub fn satSoundGet(mut g:Mega,a:u64)->u64 {
+ if a<0x100000 {let i=a&0x7fffe;return (g.ram[i].to_u64()<<8)|g.ram[i+1].to_u64()}
+ if a<0x200000 {return scspRead(mut g.scsp,a&0xffe)}
+ 0
+}
+pub fn satSoundPut(mut g:Mega,a:u64,mask:u64,v:u64) {
+ if a<0x100000 {
+  let i=a&0x7fffe
+  if mask!=255 {g.ram[i]=((v>>8)&255).to_u8()}
+  if mask!=0xff00 {g.ram[i+1]=(v&255).to_u8()}
+  return
+ }
+ if a<0x200000 {scspWrite(mut g,a&0xffe,mask,v)}
+}
+pub fn satSoundLevel(g:Mega)->u64 {
+ let on=g.scsp.asked&g.scsp.open
+ if on==0 {return 0}
+ let best:u64=0
+ for i in 0..11 {
+  if (on&(1<<i))==0 {continue}
+  let k=if i>7 {7} else {i}
+  let level=((g.scsp.reg[0x212].to_u64()>>k)&1)|(((g.scsp.reg[0x213].to_u64()>>k)&1)<<1)|(((g.scsp.reg[0x214].to_u64()>>k)&1)<<2)
+  if level>best {best=level}
+ }
+ best
+}
+priv fn scspRead(mut s:Scsp,at:u64)->u64 {
+ if at>=0x400 && at<0x600 {
+  let i=at&0x3e
+  if i==0 {return 0x10}
+  if i==4 {let v=s.midi;s.midi=0;return if v==0 {0x900} else {v}}
+  if i==8 {
+   let v=s.voices[(s.reg[0x204]>>11).to_u64()&31]
+   return (((v.at>>30)&15)<<7)|((if v.state==0 {3} else {v.state-1})<<5)|(v.env>>21)
+  }
+  if i==0x20 {return s.asked}
+  if i==0x2c {return s.askedMain}
+  return s.reg[at/2].to_u64()
+ }
+ if at>=0x600 && at<0x680 {return (s.stack[(at>>1)&63]&65535).to_u64()}
+ if at>=0xe00 {
+  if at<0xe80 {let v=s.mems[(at>>2)&31];return (if (at&2)==0 {v&255} else {(v>>8)&65535}).to_u64()}
+  if at>=0xec0 && at<0xee0 {return (s.efreg[(at>>1)&15]&65535).to_u64()}
+ }
+ s.reg[at/2].to_u64()
+}
+priv fn scspWrite(mut g:Mega,at:u64,mask:u64,v:u64) {
+ let i=at/2
+ g.scsp.reg[i]=masked16(g.scsp.reg[i],mask,v)
+ let n=g.scsp.reg[i].to_u64()
+ if at<0x400 {
+  if (at&31)==0 && (n&0x1000)!=0 && (mask&0x1000)!=0 {
+   g.scsp.reg[i]&=0xefff
+   for k in 0..32 {keyVoice(mut g.scsp,k)}
+  }
+  return
+ }
+ if at<0x600 {
+  let r=at&0x3e
+  if r==0x16 && (n&0x1000)!=0 {soundMove(mut g)}
+  else if r>=0x18 && r<0x1e {g.scsp.timers[(r-0x18)/2]=(n&255)<<8}
+  else if r==0x1e {g.scsp.open=n&0x7ff}
+  else if r==0x20 {if (v&mask&0x20)!=0 {g.scsp.asked|=0x20}}
+  else if r==0x22 {g.scsp.asked&=ALL^(v&mask)}
+  else if r==0x2a {g.scsp.openMain=n&0x7ff;tellMain(mut g.scsp)}
+  else if r==0x2c {if (v&mask&0x20)!=0 {g.scsp.askedMain|=0x20;tellMain(mut g.scsp)}}
+  else if r==0x2e {g.scsp.askedMain&=ALL^(v&mask)}
+  return
+ }
+ if at>=0x700 {g.scsp.stale=true}
+}
+priv fn tellMain(mut s:Scsp) {if (s.askedMain&s.openMain)!=0 {s.mainAsk=true}}
+priv fn soundAsk(mut s:Scsp,bit:u64) {
+ s.asked|=1<<bit
+ if (s.askedMain&(1<<bit))==0 {s.askedMain|=1<<bit;tellMain(mut s)}
+}
+priv fn soundMove(mut g:Mega) {
+ let r=g.scsp.reg.slice(0x209,0x20c)
+ let mem=(r[0]&0xfffe).to_u64()|(((r[1]>>12)&7).to_u64()<<16)
+ let port=(r[1]&0xffe).to_u64()
+ let count=(r[2]&0xffe).to_u64()/2
+ g.scsp.reg[0x20b]&=0xefff
+ for k in 0..count {
+  let a=(mem+k*2)&0x7fffe
+  let p=(port+k*2)&0xffe
+  if (r[2]&0x2000)!=0 {let v=if (r[2]&0x4000)!=0 {0} else {scspRead(mut g.scsp,p)};satSoundPut(mut g,a,65535,v)}
+  else if p<0x400 || p>=0x600 || (p&0x3e)!=0x16 {let v=if (r[2]&0x4000)!=0 {0} else {satSoundGet(mut g,a)};scspWrite(mut g,p,65535,v)}
+ }
+ soundAsk(mut g.scsp,4)
+}
+priv fn keyVoice(mut s:Scsp,k:u64) {
+ let on=(s.reg[k*16]&0x800)!=0
+ let v=s.voices[k]
+ if on && (v.state==0 || v.state==4) {
+  s.voices[k]=SatVoice{state:1,env:if voiceRate(s,k,(s.reg[k*16+4]&31).to_u64())>=62 {0} else {0x2800000},lfo:v.lfo}
+ } else if !on && v.state!=0 {s.voices[k].state=4}
+}
+priv fn voiceRate(s:Scsp,k:u64,r:u64)->u64 {
+ if r==0 {return 0}
+ let how=(s.reg[k*16+5]>>10)&15
+ let pitch=s.reg[k*16+8].to_u64()
+ let more:i64=0
+ if how!=15 {
+  let oct=((pitch>>11)&15).to_i64()
+  if oct>=8 {oct-=16}
+  more=(how.to_i64()+oct)*2+((pitch>>9)&1).to_i64()
+ }
+ let n=r.to_i64()*2+if more<0 {0} else {more}
+ if n>63 {63} else {n.to_u64()}
+}
+priv fn half16(v:u64)->i64 {if v>=0x8000 {v.to_i64()-0x10000} else {v.to_i64()}}
+priv fn satWave(ram:Vec<u8>,start:u64,i:u64,bytes:bool)->i64 {
+ if bytes {return half16(ram[(start+i)&0x7ffff].to_u64()<<8)}
+ let a=(start+i*2)&0x7fffe
+ half16((ram[a].to_u64()<<8)|ram[a+1].to_u64())
+}
+priv fn lfoWave(kind:u64,p:u64,noise:u64)->u64 {if kind==0 {p} else if kind==1 {if p>=128 {255} else {0}} else if kind==2 {if p<128 {p*2} else {511-p*2}} else {noise&255}}
+// One sample of one voice.
+priv fn voice(mut s:Scsp,ram:Vec<u8>,t:SoundTables,k:u64)->i64 {
+ let r=k*16
+ let v=s.voices[k]
+ let c=s.reg[r].to_u64()
+ let bytes=(c&16)!=0
+ let start=((c&15)<<16)|s.reg[r+1].to_u64()
+ let first=s.reg[r+2].to_u64()
+ let last=s.reg[r+3].to_u64()
+ let l=s.reg[r+9].to_u64()
+ let pitch=s.reg[r+8].to_u64()
+ let step=(1024+(pitch&1023))<<(((pitch>>11)&15)^8)
+ let fade:u64=0
+ if (l&0xe7)!=0 {
+  v.lfo=if (l&0x8000)!=0 {0} else {(v.lfo+t.lfo[(l>>10)&31])&0xffffff}
+  let p=v.lfo>>16
+  let deep=(l>>5)&7
+  if deep!=0 {
+   let w=lfoWave((l>>8)&3,p,s.noise).to_i64()-128
+   step=(step.to_i64()+step.to_i64()*w*BEND[deep]/8388608).to_u64()
+  }
+  if (l&7)!=0 {fade=lfoWave((l>>3)&3,p,s.noise>>8)>>(7-(l&7))}
+ }
+ // What the voice reads can be pushed around by two others.
+ let m=s.reg[r+7].to_u64()
+ let push:i64=0
+ if (m>>12)>4 {
+  let a=s.stack[(s.place+k+((m>>6)&63))&63]+s.stack[(s.place+k+(m&63))&63]
+  push=((a/2)<<10)>>(26-(m>>12)).to_i64()
+ }
+ let source=(c>>7)&3
+ let out:i64=0
+ if source==0 {
+  let i=(v.at>>18).to_i64()+push
+  let here=(i&0xffff).to_u64()
+  let a=satWave(ram,start,here,bytes)
+  let b=satWave(ram,start,(here+1)&0xffff,bytes)
+  let f=((v.at>>10)&255).to_i64()
+  out=a+(((b-a)*f)>>8)
+ } else if source==1 {out=half16(s.noise&65535)}
+ if (c&0x200)!=0 {out=half16((out&65535).to_u64()^0x7fff)}
+ if (c&0x400)!=0 {out=half16((out&65535).to_u64()^0x8000)}
+ // Move on, and turn around or stop at the end of the loop.
+ let how=(c>>5)&3
+ let from=first<<18
+ let to=last<<18
+ if v.back {
+  let low=if v.looped {from} else {0}
+  if v.at<low+step {
+   if how==2 {v.at=if to>0 {to-1} else {0}} else {v.at=from;v.back=false}
+  } else {v.at-=step}
+ } else {
+  v.at+=step
+  if how==2 && !v.looped && v.at>=from {v.looped=true;v.back=true;v.at=to}
+  else if v.at>=to {
+   if how==0 {v.state=0} else if to<=from {v.at=from} else if how==1 {v.at=from+(v.at-to)%(to-from)} else {v.looped=true;v.back=true;v.at=to-1}
+  }
+ }
+ // The envelope counts how much is taken away.
+ let e=s.reg[r+4].to_u64()
+ let f=s.reg[r+5].to_u64()
+ let quiet=v.env>>16
+ if v.state==1 {
+  if (e&32)!=0 {quiet=0}
+  let k2=t.rise[voiceRate(s,k,e&31)]
+  let by=(v.env*k2)>>16
+  v.env=if by>=v.env || v.env<0x10000 {0} else {v.env-by}
+  if v.env==0 {v.state=2}
+ } else if v.state==2 {
+  v.env+=t.fall[voiceRate(s,k,(e>>6)&31)]
+  if (v.env>>21)>=((f>>5)&31) {v.state=3}
+ } else if v.state==3 {v.env+=t.fall[voiceRate(s,k,e>>11)]}
+ else if v.state==4 {v.env+=t.fall[voiceRate(s,k,f&31)]}
+ if v.env>=ENV_TOP {v.env=ENV_TOP;if v.state==4 {v.state=0}}
+ let level=s.reg[r+6].to_u64()
+ if (level&0x100)==0 {
+  let total=quiet+(level&255)*4+fade
+  out=(out*t.fade[if total>2047 {2047} else {total}])>>15
+ }
+ v.past=out
+ s.voices[k]=v
+ out
+}
+priv fn panned(out:i64,level:u64,pan:u64,left:bool)->i64 {
+ if level==0 {return 0}
+ let v=out>>(7-level).to_i64()
+ let n=pan&15
+ if n==0 || ((pan&16)!=0)==left {return v}
+ if n==15 {return 0}
+ // Three decibels for every step.
+ let w=v>>(n/2).to_i64()
+ if (n&1)!=0 {(w*181)>>8} else {w}
+}
+priv fn clip24(v:i64)->i64 {if v>8388607 {8388607} else if v<0-8388608 {0-8388608} else {v}}
+priv fn wrap24(v:i64)->i64 {let n=v&0xffffff;if n>=0x800000 {n-0x1000000} else {n}}
+// The effect memory packs 24 bits into 16: a sign, a shift and eleven digits.
+priv fn fxPack(v:i64)->u64 {
+ let sign=if v<0 {1u64} else {0}
+ let n=((if v<0 {0-v-1} else {v})&0x7fffff).to_u64()
+ let shift:u64=0
+ while shift<12 && (n&(0x400000>>shift))==0 {shift+=1}
+ let m=if shift<12 {(n<<shift)>>11} else {(n<<11)>>11}
+ let low=m&0x7ff
+ (sign<<15)|(shift<<11)|(if sign==1 {low^0x7ff} else {low})
+}
+priv fn fxUnpack(v:u64)->i64 {
+ let sign=(v>>15)&1
+ let shift=(v>>11)&15
+ let low=if sign==1 {(v&0x7ff)^0x7ff} else {v&0x7ff}
+ let n=if shift>=12 {low} else {((low|0x800)<<11)>>(shift+0)}
+ let m=if shift>=12 {n} else {n&0x7fffff|(0x400000>>shift)}
+ let out=(m&0x7fffff).to_i64()
+ if sign==1 {0-out-1} else {out}
+}
+priv fn effects(mut g:Mega) {
+ let s=std.mem.replace(mut g.scsp,Scsp{})
+ if s.stale {
+  s.stale=false
+  s.last=0
+  for i in 0..128 {let p=0x400+i*4;if s.reg[p]!=0 || s.reg[p+1]!=0 || s.reg[p+2]!=0 || s.reg[p+3]!=0 {s.last=i+1}}
+ }
+ for i in 0..16 {s.efreg[i]=0}
+ let ring:u64=0x2000<<((s.reg[0x201].to_u64()>>7)&3)
+ let base=(s.reg[0x201]&0x7f).to_u64()<<12
+ let acc:i64=0
+ let yy:i64=0
+ let frc:i64=0
+ let adr:i64=0
+ let mem:i64=0
+ let held:i64=0
+ for i in 0..s.last {
+  let p=0x400+i*4
+  let a=s.reg[p].to_u64()
+  let b=s.reg[p+1].to_u64()
+  let c=s.reg[p+2].to_u64()
+  let d=s.reg[p+3].to_u64()
+  let ira=(b>>6)&63
+  // What an earlier step fetched arrives two steps later.
+  if (b&32)!=0 {s.mems[b&31]=mem}
+  let input=if ira<32 {s.mems[ira]} else if ira<48 {s.mixs[ira-32]<<4} else if ira==48 {s.outL<<8} else if ira==49 {s.outR<<8} else {0}
+  let old=s.temp[((a>>8)+s.turn)&127]
+  let add=if (c&2)!=0 {0} else {let q=if (c&1)!=0 {acc} else {old};if (c&4)!=0 {0-q} else {q}}
+  let x=if (b&0x8000)!=0 {input} else {old}
+  let pick=(b>>13)&3
+  let y=if pick==0 {frc} else if pick==1 {half16(s.reg[0x380+((d>>9)&63)].to_u64())>>3} else if pick==2 {(yy>>11)&0x1fff} else {(yy>>4)&0xfff}
+  if (c&8)!=0 {yy=input}
+  let how=(c>>4)&3
+  let out=if how==0 {clip24(acc)} else if how==1 {clip24(acc*2)} else if how==2 {wrap24(acc*2)} else {wrap24(acc)}
+  y&=0x1fff
+  if y>=0x1000 {y-=0x2000}
+  acc=((x*y)>>12)+add
+  if (a&128)!=0 {s.temp[((a&127)+s.turn)&127]=out}
+  if (c&64)!=0 {frc=if how==3 {out&0xfff} else {(out>>11)&0x1fff}}
+  if (c&0x6000)!=0 {
+   let at=s.reg[0x3c0+((d>>2)&31)].to_u64()
+   if (c&0x8000)==0 {at+=s.turn2()}
+   if (d&2)!=0 {at+=(adr&0xfff).to_u64();if (adr&0x800)!=0 {at+=0xf000}}
+   if (d&1)!=0 {at+=1}
+   at=if (c&0x8000)==0 {at&(ring-1)} else {at&0xffff}
+   let q=((base+at)*2)&0x7fffe
+   if (c&0x2000)!=0 && (i&1)==1 {
+    let w=(g.ram[q].to_u64()<<8)|g.ram[q+1].to_u64()
+    held=if (d&0x8000)!=0 {half16(w)<<8} else {fxUnpack(w)}
+   }
+   if (c&0x4000)!=0 && (i&1)==1 {
+    let w=if (d&0x8000)!=0 {((out>>8)&65535).to_u64()} else {fxPack(out)}
+    g.ram[q]=(w>>8).to_u8()
+    g.ram[q+1]=(w&255).to_u8()
+   }
+  }
+  mem=held
+  if (c&128)!=0 {adr=if how==3 {(out>>12)&0xfff} else {(input>>16)&0xfff}}
+  if (c&0x1000)!=0 {s.efreg[(c>>8)&15]+=out>>8}
+ }
+ s.turn=(s.turn+0xffff)&0xffff
+ for i in 0..16 {s.mixs[i]=0}
+ g.scsp=move s
+}
+fn Scsp.turn2(s:Scsp)->u64 {s.turn}
+// Makes one stereo sample. left and right come from the disc.
+pub fn scspSample(mut g:Mega,mut pcm:Vec<i16>,left:i64,right:i64) {
+ let l:i64=0
+ let r:i64=0
+ g.scsp.noise=((g.scsp.noise>>1)|((((g.scsp.noise>>5)^g.scsp.noise)&1)<<16))&0x1ffff
+ for k in 0..32 {
+  if g.scsp.voices[k].state==0 {g.scsp.stack[(g.scsp.place+k)&63]=0;continue}
+  let out=voice(mut g.scsp,g.ram,g.fixed.sound,k)
+  let q=k*16
+  // Whether the voice also goes to the others is its own choice.
+  g.scsp.stack[(g.scsp.place+k)&63]=if (g.scsp.reg[q+6]&0x200)!=0 {0} else {out}
+  let to=g.scsp.reg[q+10].to_u64()
+  if (to&7)!=0 {g.scsp.mixs[(to>>3)&15]+=(out<<4)>>(7-(to&7)).to_i64()}
+  let d=g.scsp.reg[q+11].to_u64()
+  if (d>>13)!=0 {
+   l+=panned(out,d>>13,(d>>8)&31,true)
+   r+=panned(out,d>>13,(d>>8)&31,false)
+  }
+ }
+ g.scsp.place^=32
+ g.scsp.outL=left
+ g.scsp.outR=right
+ effects(mut g)
+ for k in 0..18 {
+  let d=g.scsp.reg[k*16+11].to_u64()
+  let level=(d>>5)&7
+  if level==0 {continue}
+  let v=if k<16 {g.scsp.efreg[k]} else if k==16 {left} else {right}
+  l+=panned(v,level,d&31,true)
+  r+=panned(v,level,d&31,false)
+ }
+ let master=(g.scsp.reg[0x200]&15).to_u64()
+ if master==0 {l=0;r=0} else {
+  let n=15-master
+  l>>=(n/2).to_i64()
+  r>>=(n/2).to_i64()
+  if (n&1)!=0 {l=(l*181)>>8;r=(r*181)>>8}
+ }
+ pcm.push(clip16(l).to_i16())
+ pcm.push(clip16(r).to_i16())
+ // Timers count samples, each at its own pace.
+ g.scsp.beat+=1
+ for i in 0..3 {
+  let pace=(g.scsp.reg[0x20c+i].to_u64()>>8)&7
+  g.scsp.timers[i]+=256>>pace
+  if g.scsp.timers[i]>=0x10000 {g.scsp.timers[i]&=0xffff;soundAsk(mut g.scsp,6+i)}
+ }
+ soundAsk(mut g.scsp,10)
+}
+// Brings the sound up to date with one line of the picture.
+priv fn satTune(mut b:Board,mut pcm:Vec<i16>,length:u64) {
+ let clock=if b.european {if b.wide {28437500} else {26687500}} else if b.wide {28636360} else {26874100}
+ b.side.scsp.part+=length*44100
+ while b.side.scsp.part>=clock {
+  b.side.scsp.part-=clock
+  b.side.scsp.goal+=256
+  if b.smpc.soundOn {while b.side.ticks<b.side.scsp.goal {step68(mut b.side)}} else {b.side.ticks=b.side.scsp.goal}
+  let (l,r)=discSound(mut b.cd)
+  scspSample(mut b.side,mut pcm,l,r)
+ }
+ if b.side.scsp.mainAsk {b.side.scsp.mainAsk=false;satSignal(mut b,6)}
+}

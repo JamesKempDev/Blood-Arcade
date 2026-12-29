@@ -1,0 +1,206 @@
+namespace orbit
+
+// The small processor inside the Saturn's system controller. Games use it for
+// 3D sums. Each step can calculate, multiply and move three numbers at once.
+@derive(std.Json)
+pub struct ScuDsp {
+ code:Vec<u32> = [], data:Vec<u32> = [], ct:Vec<u64> = [], pc:u64=0, run:bool=false, ended:bool=false, dataAt:u64=0,
+ // The accumulator and the product hold 48 bits.
+ a:u64=0, p:u64=0, rx:u64=0, ry:u64=0, ra:u64=0, wa:u64=0, lop:u64=0, top:u64=0,
+ zero:bool=false, minus:bool=false, carry:bool=false, over:bool=false, next:u64=NEVER, bell:bool=false
+}
+const B48:u64=0xffffffffffff
+pub fn startBrain(mut d:ScuDsp) {d=ScuDsp{code:Vec.filled<u32>(256,0),data:Vec.filled<u32>(256,0),ct:[0,0,0,0]}}
+priv fn brainStatus(mut d:ScuDsp)->u64 {
+ let v=d.pc|flag(d.run,0x10000)|flag(d.ended,0x40000)|flag(d.over,0x80000)|flag(d.carry,0x100000)|flag(d.zero,0x200000)|flag(d.minus,0x400000)
+ d.ended=false
+ d.over=false
+ v
+}
+priv fn brainControl(mut d:ScuDsp,v:u64) {
+ if (v&0x8000)!=0 {d.pc=v&255;d.next=NEVER}
+ if (v&0x2000000)!=0 {d.run=false} else if (v&0x4000000)!=0 {d.run=true} else {d.run=(v&0x10000)!=0}
+}
+priv fn brainProgram(mut d:ScuDsp,v:u64) {d.code[d.pc]=v.to_u32();d.pc=(d.pc+1)&255}
+priv fn brainStore(mut d:ScuDsp,v:u64) {d.data[d.dataAt]=v.to_u32();d.dataAt=(d.dataAt+1)&255}
+priv fn brainData(mut d:ScuDsp)->u64 {let v=d.data[d.dataAt].to_u64();d.dataAt=(d.dataAt+1)&255;v}
+priv fn wide48(v:u64)->u64 {if v>=0x80000000 {v|0xffff00000000} else {v}}
+// Reads a data page. Pages 4 to 7 mean the same with a step to the next word,
+// which the caller makes at the end so that every reader sees the same one.
+priv fn page(d:ScuDsp,s:u64)->u64 {d.data[(s&3)*64+d.ct[s&3]].to_u64()}
+pub fn brainRun(mut b:Board,steps:u64) {
+ let left=steps
+ while left>0 && b.brain.run {
+  brainStep(mut b)
+  left-=1
+ }
+ if b.brain.bell {b.brain.bell=false;satSignal(mut b,5)}
+}
+priv fn holds(d:ScuDsp,c:u64)->bool {
+ let any=((c&1)!=0 && d.zero) || ((c&2)!=0 && d.minus) || ((c&4)!=0 && d.carry)
+ any==((c&32)!=0)
+}
+priv fn brainStep(mut b:Board) {
+ let op=b.brain.code[b.brain.pc].to_u64()
+ b.brain.pc=(b.brain.pc+1)&255
+ // A jump lands after the step behind it.
+ let land=b.brain.next
+ b.brain.next=NEVER
+ let kind=op>>30
+ if kind==0 {brainWork(mut b.brain,op)}
+ else if kind==2 {
+  let v=op&0x1ffffff
+  if (v&0x1000000)!=0 {v|=0xfe000000}
+  let go=true
+  if (op&0x2000000)!=0 {
+   go=holds(b.brain,(op>>19)&63)
+   v=op&0x7ffff
+   if (v&0x40000)!=0 {v|=0xfff80000}
+  }
+  if go {
+   let to=(op>>26)&15
+   if to==12 {b.brain.top=b.brain.pc;b.brain.next=v&255} else {brainPut(mut b.brain,to,v&ALL,true)}
+  }
+ } else if kind==3 {
+  let how=(op>>28)&3
+  if how==0 {brainMove(mut b,op)}
+  else if how==1 {if (op&0x2000000)==0 || holds(b.brain,(op>>19)&63) {b.brain.next=op&255}}
+  else if how==2 {
+   if (op&0x8000000)==0 {
+    if b.brain.lop!=0 {b.brain.lop-=1;b.brain.next=b.brain.top}
+   } else {
+    // Repeats the next step.
+    while b.brain.lop!=0 {
+     let again=b.brain.code[b.brain.pc].to_u64()
+     if (again>>30)!=0 {break}
+     brainWork(mut b.brain,again)
+     b.brain.lop=(b.brain.lop-1)&0xfff
+    }
+   }
+  } else {
+   b.brain.run=false
+   b.brain.ended=true
+   if (op&0x8000000)!=0 {b.brain.bell=true}
+  }
+ }
+ if land!=NEVER {b.brain.pc=land}
+}
+priv fn brainPut(mut d:ScuDsp,to:u64,v:u64,load:bool) {
+ if to<4 {d.data[to*64+d.ct[to]]=v.to_u32();d.ct[to]=(d.ct[to]+1)&63}
+ else if to==4 {d.rx=v}
+ else if to==5 {d.p=wide48(v)}
+ else if to==6 {d.ra=v&0x1ffffff}
+ else if to==7 {d.wa=v&0x1ffffff}
+ else if to==10 {d.lop=v&0xfff}
+ else if to==11 && !load {d.top=v&255}
+ else if to>=12 && !load {d.ct[to-12]=v&63}
+}
+priv fn brainWork(mut d:ScuDsp,op:u64) {
+ let low=d.a&ALL
+ let alu=d.a
+ let how=(op>>26)&15
+ let pl=d.p&ALL
+ if how!=0 {
+  let r=low
+  if how<4 {r=if how==1 {low&pl} else if how==2 {low|pl} else {low^pl};d.carry=false}
+  else if how==4 {let s=low+pl;d.carry=s>ALL;r=s&ALL;if ((low^r)&(pl^r)&0x80000000)!=0 {d.over=true}}
+  else if how==5 {d.carry=pl>low;r=less32(low,pl);if ((low^pl)&(low^r)&0x80000000)!=0 {d.over=true}}
+  else if how==8 {d.carry=(low&1)!=0;r=(low>>1)|(low&0x80000000)}
+  else if how==9 {d.carry=(low&1)!=0;r=(low>>1)|((low&1)<<31)}
+  else if how==10 {d.carry=(low>>31)!=0;r=(low<<1)&ALL}
+  else if how==11 {d.carry=(low>>31)!=0;r=((low<<1)&ALL)|(low>>31)}
+  else if how==15 {d.carry=((low>>24)&1)!=0;r=((low<<8)&ALL)|(low>>24)}
+  if how==6 {
+   let s=d.a+d.p
+   d.carry=s>B48
+   alu=s&B48
+   if ((d.a^alu)&(d.p^alu)&0x800000000000)!=0 {d.over=true}
+   d.zero=alu==0
+   d.minus=(alu>>47)!=0
+  } else {
+   alu=(d.a&0xffff00000000)|r
+   d.zero=r==0
+   d.minus=(r>>31)!=0
+  }
+ }
+ let bump:u64=0
+ let mul=d.p
+ let x=(op>>23)&7
+ let xs=(op>>20)&7
+ let rx=d.rx
+ let ry=d.ry
+ if (x&3)==2 {mul=((signed32(d.rx)*signed32(d.ry))&0xffffffffffff).to_u64()}
+ if (x&3)==3 {mul=wide48(page(d,xs));if xs>=4 {bump|=1<<(xs&3)}}
+ if (x&4)!=0 {rx=page(d,xs);if xs>=4 {bump|=1<<(xs&3)}}
+ let y=(op>>17)&7
+ let ys=(op>>14)&7
+ let acc=d.a
+ if (y&3)==1 {acc=0} else if (y&3)==2 {acc=alu} else if (y&3)==3 {acc=wide48(page(d,ys));if ys>=4 {bump|=1<<(ys&3)}}
+ if (y&4)!=0 {ry=page(d,ys);if ys>=4 {bump|=1<<(ys&3)}}
+ let one=(op>>12)&3
+ let to=(op>>8)&15
+ let v:u64=0
+ if one==1 {v=widen8(op&255)}
+ else if one==3 {
+  let s=op&15
+  if s<8 {v=page(d,s);if s>=4 {bump|=1<<(s&3)}} else if s==9 {v=alu&ALL} else if s==10 {v=(alu>>16)&ALL}
+ }
+ d.p=mul
+ d.rx=rx
+ d.ry=ry
+ d.a=acc
+ if one==1 || one==3 {
+  if to<4 {
+   d.data[to*64+d.ct[to]]=v.to_u32()
+   bump|=1<<to
+  } else {
+   if to>=12 {bump&=15^(1<<(to-12))}
+   brainPut(mut d,to,v,false)
+  }
+ }
+ for i in 0..4 {if (bump&(1<<i))!=0 {d.ct[i]=(d.ct[i]+1)&63}}
+}
+// Moves a block between the data pages and the outside.
+priv fn brainMove(mut b:Board,op:u64) {
+ let count=op&255
+ if (op&0x2000)!=0 {
+  let s=op&7
+  count=page(b.brain,s)&255
+  if s>=4 {b.brain.ct[s&3]=(b.brain.ct[s&3]+1)&63}
+ }
+ if count==0 {count=256}
+ let hold=(op&0x4000)!=0
+ let mode=(op>>15)&7
+ let which=(op>>8)&7
+ if (op&0x1000)==0 {
+  let at=(b.brain.ra*4)&0x7ffffff
+  let start=b.brain.pc
+  for i in 0..count {
+   let v=satRead(mut b,at,2)
+   if which<4 {
+    b.brain.data[which*64+b.brain.ct[which]]=v.to_u32()
+    b.brain.ct[which]=(b.brain.ct[which]+1)&63
+   } else {b.brain.code[(i)&255]=v.to_u32()}
+   if (mode&1)!=0 {at=(at+4)&0x7ffffff}
+  }
+  let _=start
+  if !hold {b.brain.ra=at/4}
+ } else {
+  let at=(b.brain.wa*4)&0x7ffffff
+  let step=if mode==0 {0u64} else {1<<mode}
+  for _ in 0..count {
+   let s=which&3
+   let v=b.brain.data[s*64+b.brain.ct[s]].to_u64()
+   b.brain.ct[s]=(b.brain.ct[s]+1)&63
+   if at>=0x5a00000 && at<0x5fe0000 {
+    satWrite(mut b,at,1,v>>16)
+    satWrite(mut b,(at+step)&0x7ffffff,1,v&65535)
+    at=(at+step*2)&0x7ffffff
+   } else {
+    satWrite(mut b,at,2,v)
+    at=(at+if step<=2 {step*2} else {step})&0x7ffffff
+   }
+  }
+  if !hold {b.brain.wa=at/4}
+ }
+}
