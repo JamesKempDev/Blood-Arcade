@@ -178,7 +178,7 @@ priv fn gpuDraw(mut g:PsGpu,w:Vec<u64>,hints:Vec<u64>) {
    for i in 0..wide {g.vram[row+((x+i)&1023)]=ink}
   }
   sheetFill(mut g,x,y,wide,tall,ink.to_u64())
-  g.cost+=46+tall*(wide/16+9)
+  g.cost+=29+shownHalf(g,tall*(wide/16+9))
  } else {
   let at=if k==4 {2} else {1}
   let x=w[at]&1023
@@ -298,7 +298,7 @@ priv fn drawPolygon(mut g:PsGpu,w:Vec<u64>,hints:Vec<u64>) {
  // Plain textured shapes are not dithered when the colour is left alone.
  if ink.raw && tex {ink.smooth=false;ink.dither=false}
  if !smooth && !tex {ink.dither=false}
- g.cost+=if tex {if smooth {500} else {226}} else if smooth {334} else {82}
+ g.cost+=if tex {if smooth {316} else {144}} else if smooth {213} else {52}
  sheetPolygon(mut g,list,near,ink)
  triangle(mut g,list[0],list[1],list[2],ink)
  if n==4 {triangle(mut g,list[1],list[2],list[3],ink)}
@@ -328,9 +328,6 @@ priv fn triangle(mut g:PsGpu,a:Corner,b:Corner,c:Corner,ink:Ink) {
  if v2.y<v1.y {let t=v1;v1=v2;v2=t;if v1.y<v0.y {let q=v0;v0=v1;v1=q}}
  if x2-x1>=1024 || v2.y-v0.y>=512 {return}
  if x2<g.left || x1>g.right || v2.y<g.top || v0.y>g.bottom || v0.y==v2.y {return}
- let span=if area<0 {0-area} else {area}
- let cover=(span/2).to_u64()
- g.cost+=if ink.tex {cover*3/2} else if ink.clear {cover*5/6} else if ink.smooth {cover} else {cover/2}
  let dudx:i64=0
  let dudy:i64=0
  let dvdx:i64=0
@@ -369,6 +366,7 @@ priv fn triangle(mut g:PsGpu,a:Corner,b:Corner,c:Corner,ink:Ink) {
  let y=v0.y
  let ea=edgeStart(v0.x)
  let eb=if v1.y==v0.y {edgeStart(v1.x)} else {ea}
+ let cover:i64=0
  while y<v2.y {
   if y==v1.y {eb=edgeStart(v1.x)}
   if y>g.bottom {break}
@@ -378,6 +376,7 @@ priv fn triangle(mut g:PsGpu,a:Corner,b:Corner,c:Corner,ink:Ink) {
    if from<g.left {from=g.left}
    if to>g.right+1 {to=g.right+1}
    if from<to {
+    cover+=to-from
     row(mut g,ink,y,from,to,u0+dudx*from+dudy*y,t0+dvdx*from+dvdy*y,r0+drdx*from+drdy*y,g0+dgdx*from+dgdy*y,b0+dbdx*from+dbdy*y,dudx,dvdx,drdx,dgdx,dbdx)
    }
   }
@@ -385,7 +384,13 @@ priv fn triangle(mut g:PsGpu,a:Corner,b:Corner,c:Corner,ink:Ink) {
   eb+=if y<v1.y {upper} else {lower}
   y+=1
  }
+ let n=cover.to_u64()
+ g.cost+=shownHalf(g,if ink.tex {n*14/11} else if ink.clear {n*5/6} else if ink.smooth {n} else {n/2})
 }
+// With both fields on screen the unit leaves out the lines of the field that is
+// being shown, unless told otherwise, so shapes take it half the time. We draw
+// all lines, which gives a steadier picture.
+priv fn shownHalf(g:PsGpu,n:u64)->u64 {if (g.mode&0x24)==0x24 && (g.page&0x400)==0 {n/2} else {n}}
 priv fn ditherAt(x:i64,y:i64)->i64 {
  let k=((y&3)*4+(x&3)).to_u64()
  ((0x2637405137265140>>(k*4))&7).to_i64()-4
@@ -492,9 +497,13 @@ priv fn drawBox(mut g:PsGpu,w:Vec<u64>) {
  ink.dither=false
  let from=if p.x<g.left {g.left} else {p.x}
  let to=if p.x+wide>g.right+1 {g.right+1} else {p.x+wide}
- g.cost+=16+(wide*tall).to_u64()*(if tex {1} else {0})+(wide*tall/2).to_u64()
  sheetBox(mut g,p,wide,tall,ink)
- if from>=to {return}
+ let top=if p.y<g.top {g.top} else {p.y}
+ let low=if p.y+tall>g.bottom+1 {g.bottom+1} else {p.y+tall}
+ g.cost+=10
+ if from>=to || top>=low {return}
+ let cover=((to-from)*(low-top)).to_u64()
+ g.cost+=shownHalf(g,if tex {cover*21/20} else if ink.clear {cover*4/5} else {cover*11/20})
  let du:i64=if g.flipX {0-4096} else {4096}
  let u=((if g.flipX {p.u|1} else {p.u})<<12)+du*(from-p.x)
  for j in 0..tall {
@@ -519,7 +528,7 @@ priv fn psLine(mut g:PsGpu,ink1:u64,at1:u64,ink2:u64,at2:u64) {
  ink.smooth=(op&16)!=0
  sheetLine(mut g,a,b,ink.clear,ink.mix)
  if a.x>=b.x && n>0 {let t=a;a=b;b=t;dx=0-dx;dy=0-dy}
- g.cost+=16+n.to_u64()*2
+ g.cost+=10+shownHalf(g,n.to_u64()*2)
  let sx:i64=0
  let sy:i64=0
  let sr:i64=0

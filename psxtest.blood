@@ -285,3 +285,20 @@ test "interrupts and calls inside a game's event handler do no harm" {
  for _ in 0..8 {psxFrame(mut p)}
  assert kGet(p,0x80020000)==2 && (p.cpu.pc&0xfffffff8)==0x80010000 && (p.cpu.sr&1)==1
 }
+test "shapes take the drawing unit half the time while both fields are shown" {
+ let costs:Vec<u64> = []
+ for how in 0..4 {
+  let g=freshPsGpu()
+  for w in [0xe3000000u64,0xe407ffff,if how==2 {0xe1000400} else {0xe1000000}] {gpuWord(mut g,w)}
+  gpuControl(mut g,if how==0 {0x08000000} else {0x08000024})
+  // A flat square of 200 by 200, in the last round mostly below the area.
+  let y:u64=if how==3 {412} else {0}
+  if how==3 {gpuControl(mut g,0x08000000)}
+  for w in [0x28ffffffu64,y<<16,(y<<16)|200,(y+200)<<16,((y+200)<<16)|200] {gpuWord(mut g,w)}
+  costs.push(g.cost)
+ }
+ assert costs[0]==20052
+ assert costs[1]==10052
+ assert costs[2]==20052
+ assert costs[3]==10052
+}
