@@ -227,7 +227,7 @@ priv fn coverLine(p:Sppu,mut w:SnLine) {
  }
 }
 // A dot: colour in the low 15 bits, 0x10000 if there is one, 0x20000 for the
-// upper priority. From bit 20 on the layer it came from: 1 to 4, 5 and 6 for
+// upper priority, 0x40000 beyond the edge of a turned floor. From bit 20 on the layer it came from: 1 to 4, 5 and 6 for
 // sprites with and without colour effects.
 priv fn mapWord(p:Sppu,b:u64,tx:u64,ty:u64)->u64 {
  let m=p.maps[b]
@@ -389,7 +389,7 @@ priv fn spinLine(p:Sppu,mut w:SnLine,r:u64,other:bool) {
    let k=p.vram[tile*64+(uy&7)*8+(ux&7)].to_u64()>>8
    if other {
     if (k&127)!=0 {held=0x10000|p.pal[k&127].to_u32()|(if k>127 {0x20000} else {0})}
-   } else if k!=0 {held=0x10000|(if direct {directColor(k,0).to_u32()} else {p.pal[k].to_u32()})}
+   } else if k!=0 {held=0x10000|(if out && over==3 {0x40000} else {0})|(if direct {directColor(k,0).to_u32()} else {p.pal[k].to_u32()})}
   }
   w.dots[x]=held
  }

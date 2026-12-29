@@ -89,6 +89,9 @@ pub fn noteFloor(p:Sppu,mut w:SnLine,r:u64,to:u64) {
 }
 // How much of the floor is in a dot of the picture, in halves.
 priv fn floorShare(p:Sppu,front:u32,back:u32,cover:u8)->u32 {
+ // Beyond the edge the console repeats one small tile, which the card cannot.
+ // Those dots stay as the console drew them.
+ if ((front>>20)==1 && (front&0x40000)!=0) || ((back>>20)==1 && (back&0x40000)!=0) {return 0}
  let how=p.regs[13]
  let math=p.regs[14]
  let inside=(cover&32)!=0
@@ -211,6 +214,38 @@ test "a turned floor and its notes add up to the console's own picture" {
  assert !s.fixed.work.floor.there && s.fixed.work.floor.on
  snFrame(mut s)
  assert s.fixed.work.floor.there
+}
+test "ground beyond the edge of a floor stays as the console drew it" {
+ let s=Snes{}
+ assert loadSnes(mut s,snesDemo())
+ wantFloor(mut s.fixed.work.floor,true)
+ for _ in 0..60 {snFrame(mut s)}
+ // Look at the whole floor from far away, with one tile repeated around it.
+ let p=s.ppu
+ p.spin=192
+ p.blank=false
+ p.light=15
+ p.m7=[0x700,0,0,0x700,512,512,384,400]
+ for i in 9..17 {p.regs[i]=0}
+ p.regs[9]=1
+ p.mode=7
+ for r in 0..224 {sppuLine(mut p,mut s.fixed.work,r)}
+ let f=s.fixed.work.floor
+ assert f.there && f.clipped && f.lines[10].on
+ let around:u64=0
+ let off:u64=0
+ for r in 0..224 {
+  for x in 0..256 {
+   let u=f.lines[r].u+7.0*x.to_f64()
+   let v=f.lines[r].v
+   let o=f.over[r*256+x]
+   if u<0.0 || u>=1024.0 || v<0.0 || v>=1024.0 {
+    around+=1
+    if o!=(s.fixed.work.rgb[p.screen[r*256+x].to_u64()&0x7fff]&0xffffff) {off+=1}
+   } else if (o>>24)!=255 && p.vram[p.vram[(low32(v.to_i64())>>3)*128+(low32(u.to_i64())>>3)].to_u64()%256*64+(low32(v.to_i64())&7)*8+(low32(u.to_i64())&7)].to_u64()>>8!=0 {off+=1}
+  }
+ }
+ assert around>20000 && around<50000 && off==0
 }
 test "shadows, half see-through layers and split views keep their share of the floor" {
  let p=freshSppu()
