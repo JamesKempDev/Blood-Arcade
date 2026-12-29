@@ -6,6 +6,8 @@ Blood Arcade is a native Windows x64 retro game library and player for Game Boy,
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
+AGENTS.md is the short version of this handoff for GPT and Codex. Keep both up to date.
+
 ## User priorities
 
 - Write all application and emulator logic from scratch in **100% Blood**. No imported emulator cores, wrapper front ends, external renderers or runtime scripts. The project already calls Windows APIs from Blood. PowerShell is used for development and packaging.
@@ -361,7 +363,7 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce, a Psx and a Snes
 
 - In Super Mario Kart the map, the camera and the karts jumped about for the first 40 frames of a race. The chip's command for the rows of a floor (0x0a) goes on until 0x8000 is written over the last number. The game takes that 0x8000 from a 16-bit read of the chip's status. We answered 0x8484, so the command never ended and swallowed the next ones.
 - The status has two halves. Reads now take turns: 0 first, then 0x80, or 0x84 while the chip waits for a command (late in dsp.blood). floorRow no longer gives 0x8000 as its last number by itself.
-- The user lent the game for this check, and it was deleted afterwards. Ask again for any other game. With scripted buttons it ran from the start through 28 seconds of a race on Linux: menus, fade-in, map, rear view and pause looked right in stills. Sound was not checked.
+- The user lent the game for this check, and it was deleted afterwards. Ask again for any other game. With scripted buttons it ran from the start through 28 seconds of a race on Linux: menus, fade-in, map, rear view and pause looked right in stills. Sound was not checked. The user then confirmed that it runs perfectly.
 
 ## Local data and releases
 
