@@ -412,3 +412,25 @@ test "the disc unit tells its place while the disc waits" {
  assert (cdWord(mut s.b,0x5890008)&0x420)==0x400
  }
 }
+test "the side that was shown is cleared when the game asks for it in the dark" {
+ let v=Vdp1{}
+ startVdp1(mut v)
+ v.reg[5]=(44<<9)|223
+ v.show[100*512+50]=0x801f
+ v.draw[100*512+60]=0x83e0
+ // The switch goes on after the picture ended and off as the next begins.
+ vdp1Write(mut v,1,3)
+ vdp1Write(mut v,0,8)
+ vdp1Swap(mut v)
+ vdp1Write(mut v,0,0)
+ assert v.draw[100*512+50]==0
+ assert v.show[100*512+60]==0x83e0
+ // Without the switch the old picture stays, and nothing changes sides alone.
+ v.draw[7]=0x8001
+ vdp1Swap(mut v)
+ assert v.show[100*512+60]==0x83e0
+ vdp1Write(mut v,1,3)
+ vdp1Swap(mut v)
+ assert v.show[7]==0x8001
+ assert v.draw[100*512+60]==0x83e0
+}

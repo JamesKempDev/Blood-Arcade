@@ -547,7 +547,6 @@ pub fn satFrame(mut s:Saturn) {
    s.b.v2.vblank=true
    satSignal(mut s.b,0)
    askSlave(mut s,1)
-   vdp1Blank(mut s.b.v1)
   }
   satRun(mut s,start+length*3/4)
   if s.line<tall {drawSat(mut s.b,mut s.fixed.pixels,s.line,tall)}
