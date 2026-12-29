@@ -13,6 +13,10 @@
 *.nes
 *.sms
 *.gg
+*.gen
+*.smd
+*.68k
+*.bin
 *.sav
 *.rtc
 *.orbit

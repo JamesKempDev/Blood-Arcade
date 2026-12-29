@@ -11,9 +11,11 @@ priv fn storeCatalog(mut a:App) needs {std.sys.Fs} {
  if !writeCatalog(a.catalog) {toast(mut a,"Could not save library changes. Check disk space.")}
 }
 priv fn trimmedTitle(s:str)->str {
- let name=s.replace(" (SGB Enhanced)","").replace(" (World)","").replace(" (Rev A)","").replace("_"," ")
+ let from=besides(s).len()
+ let bare=s[from..s.len()].clone()
+ let name=bare.replace(" (SGB Enhanced)","").replace(" (World)","").replace(" (Rev A)","").replace("_"," ")
  let short=lower(name)
- for ext in [".zip",".nes",".gbc",".gb",".sms",".gg"] {if short.ends_with(ext) && name.len()>ext.len() {return name[0..name.len()-ext.len()].clone()}}
+ for ext in [".zip",".nes",".gbc",".gb",".sms",".gg",".md",".gen",".smd",".68k",".32x",".bin",".cue",".iso",".chd"] {if short.ends_with(ext) && name.len()>ext.len() {return name[0..name.len()-ext.len()].clone()}}
  name
 }
 // Labels are looked up every frame, so keep the finished text.
@@ -350,7 +352,7 @@ test "hidden games leave every section but their own list" {
  let a=testLibrary()
  a.fav="|d.gb|"
  setHidden(mut a.catalog,"k3",true)
- for tab in [0i32,1,2,3,4,5,6,7] {
+ for tab in [0i32,1,2,3,4,5,6,7,8] {
   a.tab=tab
   assert !visible(a).contains(3)
  }

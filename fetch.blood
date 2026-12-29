@@ -1,0 +1,184 @@
+namespace orbit
+
+// Discs are too large to hold in memory, so one chosen in Google Drive is
+// downloaded into the Games folder a little at a time while the library runs.
+pub struct Want {id:str="", path:str="", size:u64=0, got:u64=0}
+pub struct Fetch {
+ title:str="", name:str="", list:Vec<Want> = [], at:u64=0, sheet:str="",
+ open:u64=0, host:u64=0, reply:u64=0, renewed:bool=false, tries:u64=0, retry:u64=0
+}
+pub fn Fetch.busy(f:Fetch)->bool {f.list.len()>0}
+pub fn Fetch.whole(f:Fetch)->u64 {let n:u64=0;for w in f.list {n+=w.size};n}
+pub fn Fetch.have(f:Fetch)->u64 {let n:u64=0;for w in f.list {n+=w.got};n}
+// Closes the connection. The next step picks up where it stopped.
+pub fn restFetch(mut f:Fetch) needs {Net} {
+ for h in [f.reply,f.host,f.open] {if h!=0 {closeHandle(h)}}
+ f.reply=0
+ f.host=0
+ f.open=0
+}
+priv fn sweepAway(path:str)->bool needs {std.sys.Fs} {(try std.sys.Fs.remove(path)).is_ok()}
+pub fn dropFetch(mut f:Fetch) needs {Net,std.sys.Fs} {
+ restFetch(mut f)
+ for w in f.list {let _=sweepAway("${w.path}.part")}
+ f=Fetch{}
+}
+// A name from outside must stay one plain file name on Windows.
+pub fn plainName(s:str)->str {
+ let b=std.bytes.of_str(s)
+ for i in 0..b.len() {
+  let c=b[i]
+  if c<32 || c==34 || c==42 || c==47 || c==58 || c==60 || c==62 || c==63 || c==92 || c==124 {b[i]=95}
+ }
+ let n=b.len()
+ while n>0 && (b[n-1]==46 || b[n-1]==32) {n-=1}
+ if n==0 {return "disc"}
+ std.text.from_utf8(b.slice(0,n)) ?? "disc"
+}
+// Cartridges are small enough to load at once. Discs are fetched to the PC.
+pub fn bulky(name:str,size:u64)->bool {discName(name) || (size>0x1000000 && name.lower().ends_with(".zip"))}
+// Works out the files to get for item n of the folder on show. note says why
+// if there is nothing to do.
+pub fn planFetch(c:Cloud,n:u64,sheet:str,mut note:str)->Fetch {
+ let file=plainName(c.items[n])
+ let stem=plainName(stemOf(file))
+ if lower(file).ends_with(".zip") {return Fetch{title:trimmedTitle(file),name:file.clone(),list:[Want{id:c.ids[n].clone(),path:"Games/$file",size:c.sizes[n]}]}}
+ let f=Fetch{title:trimmedTitle(file),name:"$stem/$file"}
+ if !lower(file).ends_with(".cue") {
+  f.list.push(Want{id:c.ids[n].clone(),path:"Games/$stem/$file",size:c.sizes[n]})
+  return f
+ }
+ let parts=cueFiles(sheet)
+ if parts.len()==0 {note="Could not read that .cue file.";return Fetch{}}
+ for part in parts {
+  let found=c.items.len()
+  for i in 0..c.items.len() {if lower(c.items[i])==lower(part) {found=i}}
+  if found>=c.items.len() || plainName(part)!=part {note="${clip(part,40)} is not in this Drive folder. Try More results.";return Fetch{}}
+  f.list.push(Want{id:c.ids[found].clone(),path:"Games/$stem/$part",size:c.sizes[found]})
+ }
+ f.sheet=sheet.clone()
+ f
+}
+pub fn startFetch(mut f:Fetch) needs {std.sys.Fs} fails {std.sys.IoError} {
+ std.sys.Fs.make_dir_all("Games/${folderOf(f.name)}")?
+ for i in 0..f.list.len() {
+  let part=sizeOf("${f.list[i].path}.part")
+  let done=sizeOf(f.list[i].path)
+  let size=f.list[i].size
+  if size>0 && done==size {f.list[i].got=size}
+  else if size>0 && part<size {f.list[i].got=part}
+  if f.list[i].got==0 {std.sys.Fs.write("${f.list[i].path}.part",[])?}
+ }
+}
+priv fn openFetch(mut f:Fetch,token:str)->u32 needs {Net} {
+ restFetch(mut f)
+ f.open=Net.open(c"BloodArcade/0.4",0,0,0,0)
+ if f.open==0 {return 0}
+ // Give up on a silent line after eight seconds instead of thirty.
+ let limit:Vec<u32> = [8000]
+ let _=Net.tune(f.open,2,limit,4)
+ let _=Net.tune(f.open,6,limit,4)
+ f.host=Net.connect(f.open,c"www.googleapis.com",443,0,0,3,0,0)
+ if f.host==0 {return 0}
+ let w=f.list[f.at]
+ let url=std.bytes.of_str("/drive/v3/files/${encode(w.id)}?alt=media&supportsAllDrives=true\0")
+ f.reply=Net.request(f.host,c"GET",url,0,0,0,0x84e80000,0)
+ if f.reply==0 {return 0}
+ let head=std.bytes.of_str("Authorization: Bearer $token\r\n${if w.got>0 {"Range: bytes=${w.got}-\r\n"} else {""}}")
+ if Net.submit(f.reply,head,head.len().to_u32(),[0],0)==0 {return 0}
+ let code:Vec<u32> = [0]
+ let size:Vec<u32> = [4]
+ if Net.query(f.reply,0x20000013,mut code,mut size,0)==0 {return 0}
+ if code[0]==200 {f.list[f.at].got=0}
+ code[0]
+}
+priv fn storePart(path:str,at:u64,bytes:Vec<u8>)->bool needs {std.sys.Fs} {
+ let .Ok(fd)=(try std.sys.Fs.open(path,.ReadWrite)) else {return false}
+ let n=std.sys.Fs.write_at(fd,at,bytes) ?? 0
+ std.sys.Fs.close_quiet(move fd)
+ n==bytes.len()
+}
+// Works for about 25 milliseconds. Returns the name of a finished disc. note
+// is filled in when the download has to stop.
+pub fn stepFetch(mut f:Fetch,mut c:Cloud,mut note:str)->str needs {Net,Win,std.sys.Fs} {
+ let now=Win.tick()
+ if f.at>=f.list.len() {
+  restFetch(mut f)
+  let name=f.name.clone()
+  // The sheet goes last, so a disc never shows up half finished.
+  if !f.sheet.is_empty() && !(try std.sys.write_text("Games/$name",f.sheet)).is_ok() {note="Could not write to the Games folder.";name=""}
+  f=Fetch{}
+  return name
+ }
+ let path=f.list[f.at].path.clone()
+ let size=f.list[f.at].size
+ if size>0 && f.list[f.at].got==size {
+  restFetch(mut f)
+  if sizeOf(path)!=size {
+   if std.sys.Fs.exists(path) ?? false {let _=sweepAway(path)}
+   if !(try std.sys.Fs.rename("$path.part",path)).is_ok() {note="Could not write to the Games folder.";dropFetch(mut f);return ""}
+  }
+  f.at+=1
+  return ""
+ }
+ if now<f.retry {return ""}
+ if f.reply==0 {
+  let code=openFetch(mut f,c.token)
+  if code==200 || code==206 {return ""}
+  restFetch(mut f)
+  if code==401 && !f.renewed {f.renewed=true;if renew(mut c) {return ""}}
+  if code==401 || code==403 || code==404 {
+   note=if code==404 {"That file is no longer in Drive."} else if code==403 {"Google Drive refused the download. It may have a daily limit."} else {"Sign-in expired. Connect Google Drive again."}
+   dropFetch(mut f)
+   return ""
+  }
+  f.tries+=1
+  f.retry=now+f.tries*2000
+  if f.tries>5 {note="The download stopped. Choose the disc again to carry on.";restFetch(mut f);f=Fetch{}}
+  return ""
+ }
+ let got=Vec.new<u8>()
+ let buf=Vec.filled<u8>(65536,0)
+ let count:Vec<u32> = [0]
+ let ended=false
+ while got.len()<0x800000 {
+  if Net.read(f.reply,mut buf,65536,mut count)==0 {ended=true;break}
+  let n=count[0].to_u64()
+  if n==0 {
+   ended=true
+   // Without a known size, the end of the data is the end of the file.
+   if size==0 {f.list[f.at].size=f.list[f.at].got+got.len()}
+   break
+  }
+  got.push_bytes(buf[0..n])
+  if Win.tick()-now>=25 {break}
+ }
+ let at=f.list[f.at].got
+ if size>0 && at+got.len()>size {note="The file in Drive changed. Refresh and try again.";dropFetch(mut f);return ""}
+ if got.len()>0 {
+  if !storePart("$path.part",at,got) {note="Could not save the download. Check disk space.";dropFetch(mut f);return ""}
+  f.list[f.at].got=at+got.len()
+  f.tries=0
+  f.renewed=false
+ }
+ if ended {restFetch(mut f);if size>0 && f.list[f.at].got<size {f.tries+=1;f.retry=now+1000}}
+ ""
+}
+test "Drive discs are planned with their tracks, safe names and partial files" {
+ assert plainName("a:b/..\\c?.chd. ")=="a_b_.._c_.chd" && plainName("...")=="disc"
+ let c=Cloud{ids:["1","2","3"],items:["Tale.cue","tale (track 1).bin","Solo.chd"],sizes:[90,5000,700],dirs:[false,false,false]}
+ let note=""
+ let f=planFetch(c,2,"",mut note)
+ assert f.name=="Solo/Solo.chd" && f.list.len()==1 && f.list[0].path=="Games/Solo/Solo.chd" && f.whole()==700
+ let sheet="FILE \"Tale (Track 1).bin\" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n"
+ let g=planFetch(c,0,sheet,mut note)
+ assert g.list.len()==1 && g.list[0].id=="2" && g.list[0].path=="Games/Tale/Tale (Track 1).bin" && note.is_empty()
+ assert !planFetch(c,0,"FILE \"other.bin\" BINARY\n",mut note).busy() && note.contains("other.bin")
+ assert !planFetch(c,0,"FILE \"..\\x.bin\" BINARY\n",mut note).busy()
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Games/Solo")?
+  std.sys.Fs.write("Games/Solo/Solo.chd.part",Vec.filled<u8>(300,1))?
+  startFetch(mut f)?
+  assert f.have()==300
+ }
+}

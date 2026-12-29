@@ -1,0 +1,127 @@
+namespace orbit
+
+// Mega Drive snapshots and battery files, with the same names and rules as the
+// other machines. A snapshot never holds the cartridge image.
+pub fn megaPoint(mut g:Mega)->Mega {
+ let fixed=std.mem.replace(mut g.fixed,MegaParts{})
+ let parts=std.mem.replace(mut g.side.fixed,SegaParts{})
+ let disc=std.mem.replace(mut g.disc,Disc{})
+ let point=g.clone()
+ g.disc=move disc
+ g.side.fixed=move parts
+ g.fixed=move fixed
+ point
+}
+priv fn quiet(v:i64,top:i64)->bool {v<=top && v>=0-top}
+priv fn validFm(f:Fm)->bool {
+ if f.ops.len()!=24 || f.voices.len()!=6 || !within(f.extra,6,2047) || f.reg>255 || f.part>1 || f.hold>255 || f.extraHold>255 ||
+ f.wave>7 || f.waveAt>127 || f.waveWait>200 || f.count>4095 || f.third>2 || f.timerA>1023 || f.timerB>255 || f.atA>1023 || f.atB>4095 ||
+ f.control>15 || f.flags>3 || f.wait>200000 || f.busy>1000000000000000 || f.taken<0 || f.taken>1000 || !quiet(f.sample,8192) {return false}
+ for i in 3..6 {if f.extra[i]>7 {return false}}
+ for x in [f.left,f.right,f.lastL,f.lastR,f.driftL,f.driftR] {if !quiet(x,100000000) {return false}}
+ for o in f.ops {
+  if o.mul>15 || o.detune>7 || o.total>127 || o.scale>3 || o.attack>31 || o.decay>31 || o.fade>31 || o.floor>992 || o.release>15 || o.ssg>15 ||
+  o.phase>0xfffff || o.step>0xfffff || o.level>1023 || o.stage>3 || o.code>31 {return false}
+ }
+ for v in f.voices {
+  if v.freq>2047 || v.block>7 || v.trem>3 || v.vib>7 || v.shape>7 || v.echo>7 || !quiet(v.past,8192) || !quiet(v.old,8192) {return false}
+ }
+ true
+}
+pub fn validMega(now:Mega,g:Mega)->bool {
+ if g.side.fixed.rom.len()!=0 || g.flat || g.bad || g.disc.tracks.len()!=0 || g.name!=now.name || g.ram.len()!=65536 || g.sram.len()!=now.sram.len() || g.from!=now.from ||
+ !within(g.banks,8,31) || g.banks[0]!=0 || g.ticks>1000000000000000 || g.pad>4095 || g.pad2>4095 || g.lines.len()!=3 {return false}
+ for p in g.lines {if p.data>255 || p.drive>255 || p.turn>9 || p.last>g.ticks {return false}}
+ let c=g.cpu
+ if !within(c.r,16,0xffffffff) || c.spare>0xffffffff || c.pc>0xffffffff || c.high>255 || c.f>31 || c.lost>0xffffffff || c.op>65535 || c.at>0xffffffff {return false}
+ let v=g.vdp
+ if v.ram.len()!=65536 || v.colors.len()!=64 || v.slide.len()!=64 || !within(v.regs,32,255) || v.list.len()!=1024 || v.screen.len()!=76800 ||
+ v.a>65535 || v.code>63 || v.busy>g.ticks+100000000 || (v.lines!=262 && v.lines!=313) || v.line>=v.lines || v.start>g.ticks+1000 || v.start+400000<g.ticks ||
+ v.phase>1 || v.part>6 || v.span<488 || v.span>489 || v.count>255 || v.latched>65535 || (v.wide!=256 && v.wide!=320) || (v.tall!=224 && v.tall!=240) {return false}
+ for x in v.colors {if x>511 {return false}}
+ for x in v.slide {if x>2047 {return false}}
+ for x in v.screen {if x>1535 {return false}}
+ let s=g.side
+ let goal=g.ticks*7/15
+ if s.board!=8 || s.ram.len()!=8192 || s.window>511 || s.ticks>goal+1000 || s.ticks+400000<goal {return false}
+ if s.tape.len()>16384 || s.tape.len()%2!=0 || s.tapeAt>1000000000000 || s.tapePlace>100000000000000000 {return false}
+ for x in s.tape {if x.abs()>1000000 {return false}}
+ validMars(now,g) && validCd(now,g) && validSvp(now.svp,g.svp) && (!g.svp.on || (g.svp.ticks<=g.ticks*3+1000 && g.svp.ticks+2000000>=g.ticks*3)) && validZ80(s.cpu) && validPsg(s.psg) && validFm(s.fm)
+}
+pub fn installMega(mut now:Mega,move g:Mega) {
+ let fixed=std.mem.replace(mut now.fixed,MegaParts{})
+ let parts=std.mem.replace(mut now.side.fixed,SegaParts{})
+ // The player owns these choices, not the snapshot.
+ let lines=now.vdp.lines
+ let abroad=now.abroad
+ let clock=now.side.clock
+ let battery=now.battery
+ let disc=std.mem.replace(mut now.disc,Disc{})
+ let quick=now.cd.bios.quick
+ let fast=now.cd.fast
+ let ratio=now.cd.ratio
+ now=move g
+ now.abroad=abroad
+ now.battery=battery
+ now.side.clock=clock
+ now.vdp.lines=lines
+ if now.vdp.line>=lines {now.vdp.line=lines-1}
+ now.disc=move disc
+ now.cd.bios.quick=quick
+ now.cd.fast=fast
+ now.cd.ratio=ratio
+ now.fixed=move fixed
+ now.side.fixed=move parts
+ now.changed=true
+ // How far the image can be read directly follows from the bank numbers.
+ let full=now.side.fixed.rom.len()
+ now.size=if now.mars.on {0} else if full>0x400000 {0x400000} else {full}
+ for i in 0..8 {if now.banks[i]!=i && now.size>0x80000 {now.size=0x80000}}
+ paintMega(mut now)
+}
+pub fn saveMega(mut g:Mega,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+ let point=megaPoint(mut g)
+ std.sys.Fs.write("${g.name}.$ext",std.bytes.of_str(std.json.encode(point)))?
+}
+pub fn recallMega(mut g:Mega,ext:str)->bool needs {std.sys.Fs} {
+ let data=std.sys.Fs.read_text("${g.name}.$ext") ?? ""
+ let .Ok(state)=(try std.json.decode<Mega>(data)) else {return false}
+ if !validMega(g,state) {return false}
+ installMega(mut g,move state)
+ true
+}
+pub fn restoreMega(mut g:Mega,path:str)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ if g.cd.there {
+  if std.sys.Fs.exists("$path.sav")? {
+   let data=std.sys.Fs.read("$path.sav")?
+   if data.len()!=8192 {return false}
+   g.cd.saved=move data
+  }
+ } else if g.battery && std.sys.Fs.exists("$path.sav")? {
+  let data=std.sys.Fs.read("$path.sav")?
+  if data.len()!=g.sram.len() {return false}
+  g.sram=move data
+ }
+ g.name=path.clone()
+ true
+}
+pub fn persistMega(mut g:Mega) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if !g.battery || !g.changed || g.name.is_empty() {return}
+ std.sys.Fs.write_atomic("${g.name}.sav",if g.cd.there {g.cd.saved.clone()} else {g.sram.clone()})?
+ g.changed=false
+}
+// European consoles draw more lines and run a slightly slower clock.
+pub fn megaRegion(mut g:Mega,w:Wanted) {
+ g.abroad= !w.home
+ g.side.clock=if w.pal {3546893} else {3579545}
+ g.vdp.lines=if w.pal {313} else {262}
+ g.cd.ratio=w.pal
+ g.mars.pal=w.pal
+ if g.vdp.line>=g.vdp.lines {g.vdp.line=g.vdp.lines-1}
+}
+// The finished picture of a stored snapshot.
+pub fn megaShot(g:Mega)->Vec<u32> {
+ let out=Vec.with_capacity<u32>(76800)
+ for i in 0..g.vdp.wide*g.vdp.tall {out.push(if g.mars.there && g.mars.screen[i]>=0x8000 {marsColor(g.mars.screen[i].to_u64())} else {mdpColor(g.vdp.screen[i].to_u64())})}
+ out
+}

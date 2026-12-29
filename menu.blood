@@ -7,8 +7,16 @@ namespace orbit
 pub struct Menu {at:u64=0,kind:u64=0}
 // Kind 3 is Graphics for a console, which has no colour setting. Kind 4 is the
 // player with a console game. Kind 5 is the NES setup panel and kind 6 the
-// Master System one, which has no light gun.
+// Sega one, which has no light gun.
+// Kind 7 is the Mega-CD panel and kind 8 its list of discs.
 pub fn menuItems(kind:u64)->Vec<Viewport> {
+ if kind==7 || kind==8 {
+  let items=Vec.new<Viewport>()
+  for i in 0..6 {items.push(Viewport{x:754,y:150+i.to_i32()*58,w:292,h:49})}
+  if kind==8 {items.push(Viewport{x:754,y:498,w:292,h:38})}
+  items.push(Viewport{x:754,y:554,w:292,h:38})
+  return items
+ }
  if kind==6 {return [Viewport{x:754,y:150,w:292,h:49},Viewport{x:754,y:208,w:292,h:49},Viewport{x:754,y:554,w:292,h:38}]}
  if kind==5 {
   return [
@@ -78,7 +86,7 @@ pub fn menuMove(items:Vec<Viewport>,at:u64,edge:u32)->u64 {
  best
 }
 test "every player control can be reached with the D-pad" {
- for kind in 0..7 {
+ for kind in 0..9 {
   let items=menuItems(kind)
   let seen=Vec.filled<bool>(items.len(),false)
   seen[0]=true

@@ -1,0 +1,387 @@
+namespace orbit
+
+// The start-up memory's library for the main processor. A number of games use
+// it for pictures, colours, pads and unpacking. Numbers follow the order of
+// the table at 0x280.
+fn held68(g:Mega,i:u64)->u64 {g.cpu.r[i]}
+priv fn pads(mut g:Mega) {
+ for i in 0..2 {
+  let p=if i==0 {g.pad} else {g.pad2}
+  let now=flag((p&4)!=0,1)|flag((p&8)!=0,2)|flag((p&2)!=0,4)|flag((p&1)!=0,8)|flag((p&32)!=0,16)|flag((p&16)!=0,32)|flag((p&256)!=0,64)|flag((p&128)!=0,128)
+  let at=0xfffe20+i*2
+  let old=get1(mut g,at)
+  put1(mut g,at,now)
+  put1(mut g,at+1,now&(old^255))
+ }
+}
+pub fn scramble(mut g:Mega) {
+ let r=get2(mut g,0xfffe2a)
+ put2(mut g,0xfffe2a,(r*0x3619+0x5d35+(r>>9))&65535)
+}
+priv fn signal(mut g:Mega) {if (g.cd.regs[0x33]&4)!=0 {g.cd.waiting|=4}}
+priv fn trade(mut g:Mega) {
+ // The second processor flips bit 1 each time it has taken the messages and
+ // answered. Until then the last ones stay, and a message goes out only once.
+ let sub=g.cd.regs[15]
+ let flags=g.ram[0xfdde]
+ if (sub&1)!=0 {g.cd.regs[14]|=1}
+ if (sub&1)!=0 && ((sub^g.ram[0xfddf])&2)!=0 {
+  for i in 0..16 {
+   g.cd.regs[16+i]=g.ram[0xfde0+i]
+   g.ram[0xfde0+i]=0
+   g.ram[0xfdf0+i]=g.cd.regs[32+i]
+  }
+  g.cd.regs[14]^=2
+  g.ram[0xfddf]=sub
+  g.ram[0xfdde]=flags|2
+ } else {g.ram[0xfdde]=flags&253}
+ signal(mut g)
+}
+// The work at the start of each picture.
+pub fn pictureCall(mut g:Mega) {
+ trade(mut g)
+ if get1(mut g,0xfffe28)==0 {colors(mut g)}
+ pads(mut g)
+}
+priv fn colors(mut g:Mega) {
+ let f=get1(mut g,0xfffe29)
+ if (f&1)==0 {return}
+ put1(mut g,0xfffe29,f&254)
+ pointVdp(mut g,0xc0000000)
+ for i in 0..64 {let v=get2(mut g,0xfffb80+i*2);intoVdp(mut g,v)}
+}
+priv fn adjust(mut g:Mega,r:u64,clear:u64,set:u64) {
+ let v=get2(mut g,0xfffdb4+r*2)&255
+ tellVdp(mut g,0x8000|(r<<8)|(v&(clear^255))|set)
+}
+priv fn spread(mut g:Mega,cmd:u64,words:u64,v:u64) {
+ pointVdp(mut g,cmd)
+ for _ in 0..words {intoVdp(mut g,v)}
+ g.ticks+=words*4
+}
+// One line of a map further down.
+priv fn nextLine(mut g:Mega,cmd:u64)->u64 {cmd+(get2(mut g,0xfffe2e)<<16)}
+priv fn carryOver(mut g:Mega,cmd:u64,from:u64,words:u64) {
+ pointVdp(mut g,cmd)
+ for i in 0..words {let v=get2(mut g,from+i*2);intoVdp(mut g,v)}
+ g.ticks+=words*4
+}
+priv fn palette(mut g:Mega,a:u64) {
+ let to=get1(mut g,a)
+ let n=get1(mut g,a+1)+1
+ for i in 0..n {if to+i*2<128 {let v=get2(mut g,a+2+i*2);put2(mut g,0xfffb80+to+i*2,v)}}
+}
+priv fn oneBit(mut g:Mega,cmd:u64,from:u64,tiles:u64,ink:u64) {
+ pointVdp(mut g,cmd)
+ for i in 0..tiles*8 {
+  let b=get1(mut g,from+i)
+  let out:u64=0
+  for k in 0..4 {out=(out<<8)|((ink>>(24-((b>>(6-k*2))&3)*8))&255)}
+  intoVdp(mut g,out>>16)
+  intoVdp(mut g,out&65535)
+ }
+ g.ticks+=tiles*300
+}
+priv fn dimmer(v:u64)->u64 {
+ let b=v&0xe00
+ let q=v&0xe0
+ let r=v&14
+ (if b>0 {b-0x200} else {0})|(if q>0 {q-0x20} else {0})|if r>0 {r-2} else {0}
+}
+// Bits from memory, highest first.
+@derive(Copy)
+struct BitRun {at:u64, have:u64=0, bits:u64=0}
+priv fn take(mut g:Mega,mut b:BitRun,n:u64)->u64 {
+ while b.have<n {
+  b.bits=((b.bits<<8)|get1(mut g,b.at))&0xffffffff
+  b.at+=1
+  b.have+=8
+ }
+ b.have-=n
+ (b.bits>>b.have)&((1<<n)-1)
+}
+priv fn peekBits(mut g:Mega,mut b:BitRun,n:u64)->u64 {
+ let v=take(mut g,mut b,n)
+ b.have+=n
+ v
+}
+// Tiles packed as runs of one colour, each run named by a short code.
+pub fn unpackTiles(mut g:Mega,from:u64)->Vec<u8> {
+ let out=Vec.new<u8>()
+ let head=get2(mut g,from)
+ let blend=(head&0x8000)!=0
+ let dots=(head&0x7fff)*64
+ let at=from+2
+ let table=Vec.filled<u64>(256,0)
+ let ink:u64=0
+ for _ in 0..600 {
+  let b=get1(mut g,at)
+  at+=1
+  if b==255 {break}
+  if b>=128 {ink=b&15;b=get1(mut g,at);at+=1}
+  let code=get1(mut g,at)
+  at+=1
+  let long=b&15
+  if long<1 || long>8 {continue}
+  let start=(code<<(8-long))&255
+  for i in 0..1<<(8-long) {table[(start+i)&255]=(long<<8)|(((b>>4)&7)<<4)|ink}
+ }
+ let bits=BitRun{at}
+ let nibbles=Vec.with_capacity<u8>(dots)
+ while nibbles.len()<dots {
+  let look=peekBits(mut g,mut bits,8)
+  let run:u64=0
+  let c:u64=0
+  if (look>>2)==63 {
+   let _=take(mut g,mut bits,6)
+   let v=take(mut g,mut bits,7)
+   run=v>>4
+   c=v&15
+  } else {
+   let e=table[look]
+   if e==0 {break}
+   let _=take(mut g,mut bits,e>>8)
+   run=(e>>4)&7
+   c=e&15
+  }
+  for _ in 0..run+1 {if nibbles.len()<dots {nibbles.push(c.to_u8())}}
+ }
+ for _ in nibbles.len()..dots {nibbles.push(0)}
+ for i in 0..dots/2 {
+  let v=(nibbles[i*2]<<4)|nibbles[i*2+1]
+  out.push(if blend && i>=4 {v^out[i-4]} else {v})
+ }
+ out
+}
+priv fn oneCell(mut g:Mega,mut b:BitRun,wide:u64,marks:u64,add:u64)->u64 {
+ let v:u64=0
+ for i in 0..5 {if (marks&(16>>i))!=0 && take(mut g,mut b,1)!=0 {v|=0x8000>>i}}
+ (v+(if wide>0 {take(mut g,mut b,wide)} else {0})+add)&65535
+}
+// Maps packed as counting runs, repeats and single values.
+pub fn unpackMap(mut g:Mega,from:u64,add:u64)->Vec<u64> {
+ let out=Vec.new<u64>()
+ let wide=get1(mut g,from)&15
+ let marks=get1(mut g,from+1)
+ let rising=(get2(mut g,from+2)+add)&65535
+ let common=(get2(mut g,from+4)+add)&65535
+ let b=BitRun{at:from+6}
+ for _ in 0..20000 {
+  if take(mut g,mut b,1)==0 {
+   let same=take(mut g,mut b,1)!=0
+   let n=take(mut g,mut b,4)+1
+   for _ in 0..n {
+    if same {out.push(common)} else {out.push(rising);rising=(rising+1)&65535}
+   }
+   continue
+  }
+  let kind=take(mut g,mut b,2)
+  let n=take(mut g,mut b,4)+1
+  if kind==3 {
+   if n==16 {break}
+   for _ in 0..n {out.push(oneCell(mut g,mut b,wide,marks,add))}
+   continue
+  }
+  let v=oneCell(mut g,mut b,wide,marks,add)
+  for _ in 0..n {
+   out.push(v)
+   if kind==1 {v=(v+1)&65535} else if kind==2 {v=(v+65535)&65535}
+  }
+ }
+ out
+}
+priv fn setHook(mut g:Mega,to:u64,direct:bool) {
+ put4(mut g,0xfffd0e,to)
+ g.cd.hook=if direct {to&65535} else {0xfd0c}
+ adjust(mut g,0,0,16)
+}
+fn tenths(v:u64)->u64 {let out:u64=0;let x=v;for i in 0..4 {out|=(x%10)<<(i*4);x/=10};out}
+
+pub fn routine(mut g:Mega,n:u64) {
+ let d0=held68(g,0)
+ let d1=held68(g,1)&65535
+ let d2=held68(g,2)&65535
+ let d3=held68(g,3)&65535
+ let a0=held68(g,8)
+ let a1=held68(g,9)
+ let a2=held68(g,10)
+ if n==5 {setHook(mut g,a1,false)}
+ else if n==6 {pads(mut g)}
+ else if n==7 {g.cpu.r[6]=13;g.cpu.r[7]=13}
+ else if n==8 {spread(mut g,0x40000000,32768,0);spread(mut g,0x40000010,40,0)}
+ else if n==9 {spread(mut g,vramAt(0xa000),2,0);for a in [0xa000u64,0xc000,0xe000] {spread(mut g,vramAt(a),if a==0xa000 {2048} else {4096},0)};spread(mut g,vramAt(0xb800),2,0)}
+ else if n==10 {spread(mut g,0x40000010,40,0)}
+ else if n==11 {for v in [0x8004u64,0x8124,0x9011,0x8b00,0x8c81,0x8328,0x8230,0x8407,0x855c,0x8d2f,0x8700,0x8a00,0x8f02,0x9100,0x9200] {tellVdp(mut g,v)};put2(mut g,0xfffe2e,128)}
+ else if n==12 {
+  let a=a1
+  for _ in 0..64 {
+   let v=get2(mut g,a)
+   a+=2
+   if (v&0x8000)==0 {break}
+   tellVdp(mut g,v)
+  }
+  g.cpu.r[9]=a&0xffffffff
+ }
+ else if n==13 {spread(mut g,d0,d1,d2)}
+ else if n==14 || n==15 {spread(mut g,d0,d1,0)}
+ else if n==16 {spread(mut g,d0,d1,d2)}
+ else if n==17 || n==18 {
+  let cmd=d0
+  let a=a1
+  for _ in 0..d2+1 {
+   pointVdp(mut g,cmd)
+   for _ in 0..d1+1 {
+    if n==17 {let v=get2(mut g,a);intoVdp(mut g,v);a+=2} else {let v=get1(mut g,a);intoVdp(mut g,(d3&0xff00)|v);a+=1}
+   }
+   cmd=nextLine(mut g,cmd)
+  }
+  g.cpu.r[9]=a&0xffffffff
+ }
+ else if n==19 {
+  let cmd=d0
+  for _ in 0..d2+1 {spread(mut g,cmd,d1+1,d3);cmd=nextLine(mut g,cmd)}
+ }
+ else if n==20 || n==21 {let from=held68(g,1)&0xffffff;carryOver(mut g,d0,from,d2)}
+ else if n==22 {adjust(mut g,1,0,64)}
+ else if n==23 {adjust(mut g,1,64,0)}
+ else if n==24 || n==25 {palette(mut g,a1);if n==25 {let f=get1(mut g,0xfffe29);put1(mut g,0xfffe29,f|1)}}
+ else if n==26 {colors(mut g)}
+ else if n==27 || n==28 {
+  let data=unpackTiles(mut g,a1&0xffffff)
+  for i in 0..data.len()/2 {
+   let v=(data[i*2].to_u64()<<8)|data[i*2+1].to_u64()
+   if n==27 {intoVdp(mut g,v)} else {put2(mut g,a2+i*2,v)}
+  }
+  g.ticks+=data.len()*20
+ }
+ else if n==30 {
+  let count=(held68(g,7)&65535)+1
+  for i in 0..count {put4(mut g,a0+i*4,0)}
+  g.cpu.r[8]=(a0+count*4)&0xffffffff
+ }
+ else if n==35 {
+  let f=get1(mut g,0xfffe26)
+  if (f&1)!=0 {put1(mut g,0xfffe26,f&254);carryOver(mut g,vramAt(0xb800),0xfff900,320)}
+ }
+ else if n==37 {setHook(mut g,a1,true)}
+ else if n==38 {adjust(mut g,0,16,0)}
+ else if n==39 {
+  let cmd=d0
+  let base=get2(mut g,0xfffe2c)
+  pointVdp(mut g,cmd)
+  for i in 0..2048 {
+   let c=get1(mut g,a1+i)
+   if c==255 {break}
+   if c==0 {cmd=nextLine(mut g,cmd);pointVdp(mut g,cmd)} else {intoVdp(mut g,base+c)}
+  }
+ }
+ else if n==40 {let ink=held68(g,1);oneBit(mut g,d0,a1&0xffffff,d2,ink)}
+ else if n==41 || n==42 {
+  let ink=if n==41 {held68(g,1)} else {0x00011011}
+  let to=if n==41 {d0} else {vramAt(0x400)}
+  if n==42 {put2(mut g,0xfffe2c,0)}
+  oneBit(mut g,to,0x1000,96,ink)
+ }
+ else if n==43 {
+  let at=if (d0&65535)==0 {0xfffe20u64} else {0xfffe22}
+  let wait=if (d0&65535)==0 {0xfffe24u64} else {0xfffe25}
+  let held=get1(mut g,at)
+  let hit=get1(mut g,at+1)
+  let left=get1(mut g,wait)
+  let out=hit
+  if hit!=0 {left=20} else if (held&15)!=0 {if left>0 {left-=1} else {out=held&15;left=4}}
+  put1(mut g,wait,left)
+  put1(mut g,a1,out)
+ }
+ else if n==44 {
+  let map=unpackMap(mut g,a1&0xffffff,d0&65535)
+  for i in 0..map.len() {put2(mut g,a2+i*2,map[i])}
+  g.ticks+=map.len()*60
+ }
+ else if n==45 || n==59 {
+  // Numbered tiles, down the columns or along the rows.
+  let cmd=d0
+  for y in 0..d2+1 {
+   pointVdp(mut g,cmd)
+   for x in 0..d1+1 {intoVdp(mut g,(d3+if n==45 {x*(d2+1)+y} else {y*(d1+1)+x})&65535)}
+   cmd=nextLine(mut g,cmd)
+  }
+ }
+ else if n==46 {scramble(mut g);let r=get2(mut g,0xfffe2a);let m=d0&65535;g.cpu.r[0]=if m==0 {0} else {r%m}}
+ else if n==47 {scramble(mut g)}
+ else if n==48 {for i in 0..16 {g.cd.regs[16+i]=0;g.ram[0xfde0+i]=0};g.cd.regs[14]=0;put2(mut g,0xfffdde,0)}
+ else if n==49 {trade(mut g)}
+ else if n>=52 && n<=55 {
+  // Messages for the drive, then pads, sound and the program itself. The
+  // last two calls are not in the order of their places.
+  let at=0xfffde0+(if n==52 {0u64} else if n==53 {8} else if n==54 {12} else {4})
+  put2(mut g,at,d0)
+  put2(mut g,at+2,d1)
+ }
+ else if n==56 {signal(mut g)}
+ else if n==58 {put4(mut g,0xfffd08,a1)}
+ else if n==61 {
+  for i in 0..d2 {
+   toVdp(mut g,((d1+i*2)&0x3fff))
+   toVdp(mut g,((d1+i*2)&65535)>>14)
+   let v=megaRead(mut g,0xc00000)
+   pointVdp(mut g,d0+((i*2)<<16))
+   intoVdp(mut g,v)
+  }
+ }
+ else if n==63 {let v=held68(g,1);g.cpu.r[1]=(v&0xffffff00)|(tenths(v&255)&255)}
+ else if n==64 {let v=held68(g,1);g.cpu.r[1]=(v&0xffff0000)|tenths(v&65535)}
+ else if n==65 {pointVdp(mut g,0xc0000000);intoVdp(mut g,0);adjust(mut g,1,64,0)}
+ else if n==66 {
+  let left=false
+  for i in 0..d1 {
+   let at=0xfffb80+((d0+i*2)&126)
+   let v=dimmer(get2(mut g,at))
+   if v!=0 {left=true}
+   put2(mut g,at,v)
+  }
+  let f=get1(mut g,0xfffe29)
+  put1(mut g,0xfffe29,f|1)
+  g.cpu.f=(g.cpu.f&27)|if left {0} else {4}
+ }
+ else if n==67 {
+  let step=get2(mut g,0xfffe48)
+  if step>0 {
+   step-=2
+   put2(mut g,0xfffe48,step)
+   let at=get1(mut g,0xfffe46)
+   let count=get1(mut g,0xfffe47)+1
+   let less=step/2
+   for i in 0..count {
+    let v=get2(mut g,0xfffe4a+i*2)
+    for _ in 0..less {v=dimmer(v)}
+    if at+i*2<128 {put2(mut g,0xfffb80+at+i*2,v)}
+   }
+   let f=get1(mut g,0xfffe29)
+   put1(mut g,0xfffe29,f|1)
+  }
+ }
+ else if n==68 {
+  let to=get1(mut g,a1)
+  let count=get1(mut g,a1+1)
+  put1(mut g,0xfffe46,to)
+  put1(mut g,0xfffe47,count)
+  put2(mut g,0xfffe48,16)
+  for i in 0..count+1 {if i<64 {
+   let v=get2(mut g,a1+2+i*2)
+   put2(mut g,0xfffe4a+i*2,v)
+   if to+i*2<128 {put2(mut g,0xfffb80+to+i*2,0)}
+  }}
+ }
+ else if n==69 {
+  let a=a1
+  for _ in 0..64 {
+   let count=get2(mut g,a)
+   if count==0 {break}
+   let to=get4(mut g,a+2)
+   let from=get4(mut g,a+6)&0xffffff
+   carryOver(mut g,to,from,count)
+   a+=10
+  }
+ }
+}

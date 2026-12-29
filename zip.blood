@@ -97,7 +97,7 @@ priv fn longLE(z:Vec<u8>,at:u64)->u64 {le(z,at)+65536*le(z,at+2)}
 pub struct Loaded {data:Vec<u8> = [],name:str=""}
 priv fn gameName(z:Vec<u8>,from:u64,to:u64)->str {
  let name=lower(std.text.from_utf8_slice(z[from..to]) ?? "")
- for ext in [".gb",".gbc",".nes",".sms",".gg"] {if name.ends_with(ext) && name.len()>=ext.len() {return name}}
+ for ext in [".gb",".gbc",".nes",".sms",".gg",".md",".gen",".smd",".68k",".bin"] {if name.ends_with(ext) && name.len()>=ext.len() {return name}}
  ""
 }
 priv fn unpack(z:Vec<u8>)->Vec<u8> {
@@ -126,7 +126,7 @@ pub fn unpackGame(z:Vec<u8>)->Loaded {
    let start=head+30+le(z,head+26)+le(z,head+28)
    let size=longLE(z,at+24)
    let stop=start+longLE(z,at+20)
-   if stop>at || size<(if name.ends_with(".sms") || name.ends_with(".gg") {8192} else {16384}) || size>8388608 || stop-start>9437184 {return Loaded{}}
+   if stop>at || size<(if name.ends_with(".gb") || name.ends_with(".gbc") || name.ends_with(".nes") {16384} else {8192}) || size>8388608 || stop-start>9437184 {return Loaded{}}
    let method=le(z,at+10)
    if method==0 {result=z.slice(start,stop)}
    else if method==8 {result=inflate(z.slice(start,stop),size)}

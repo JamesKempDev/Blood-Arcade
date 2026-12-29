@@ -38,7 +38,8 @@ priv fn opcode(mut s:Sega)->u64 {
  segaRead(s,pc)
 }
 priv fn load(mut s:Sega,a:u64)->u64 {
- spend(mut s,3)
+ // The Mega Drive makes this processor wait for the cartridge bus.
+ spend(mut s,if s.board==8 && a>=0x8000 {6} else {3})
  segaRead(s,a&65535)
 }
 priv fn store(mut s:Sega,a:u64,v:u64) {

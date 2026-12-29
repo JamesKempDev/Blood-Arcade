@@ -1,0 +1,265 @@
+namespace orbit
+
+// A tiny disc made for these tests. Its program reads sectors in both ways,
+// writes and reads a save, draws, waits on the timer and reports the outcome.
+priv fn checkMain()->Vec<u8> {
+ [
+  // Set up the picture, release shared memory and wait for the verdict.
+  79,248,253,0,78,184,2,172,78,184,2,160,78,184,3,40,32,60,64,0,0,0,67,250,0,100,78,184,2,228,78,
+  184,2,216,70,252,32,0,8,249,0,1,0,161,32,3,78,184,3,8,50,57,0,161,32,32,103,244,67,250,0,95,12,
+  65,96,13,102,40,65,249,0,32,0,0,116,16,54,60,1,255,56,24,58,24,184,66,102,20,186,67,102,16,81,
+  203,255,242,82,66,12,66,0,24,102,228,67,250,0,26,32,60,67,6,0,3,78,184,3,28,78,184,3,8,96,250,
+  // Colours and the two messages.
+  0,2,4,0,14,238,0,14,68,73,83,67,32,84,69,83,84,32,80,65,83,83,69,68,0,66,76,79,79,68,255,68,73,
+  83,67,32,84,69,83,84,32,70,65,73,76,69,68,255
+ ]
+}
+priv fn checkSub()->Vec<u8> {
+ [
+  // Name and table of routines, then the start and interrupt routines.
+  77,65,73,78,32,32,32,32,32,32,32,0,1,0,0,0,0,0,0,0,0,0,2,52,0,0,0,32,0,0,0,0,0,20,0,34,0,12,0,
+  10,0,0,78,117,82,121,0,0,98,46,78,117,17,252,0,73,128,15,2,56,0,250,128,3,78,117,
+  // Read the first track list, then four sectors by hand and four by the drive.
+  65,250,1,196,48,60,0,16,78,184,95,34,48,60,0,129,78,184,95,34,2,56,0,240,94,128,102,240,8,56,0,
+  1,128,3,103,248,75,250,1,164,73,249,0,8,0,0,17,252,0,3,128,4,48,60,0,137,78,184,95,34,32,77,48,
+  60,0,32,78,184,95,34,126,3,48,60,0,138,78,184,95,34,101,246,48,60,0,139,78,184,95,34,101,246,8,
+  56,0,6,128,4,103,248,32,76,67,250,1,114,48,60,0,140,78,184,95,34,101,0,1,58,40,72,48,60,0,141,
+  78,184,95,34,81,207,255,198,17,252,0,7,128,4,49,252,4,0,128,10,48,60,0,137,78,184,95,34,65,250,
+  1,56,48,60,0,32,78,184,95,34,126,3,48,60,0,138,78,184,95,34,101,246,48,60,0,139,78,184,95,34,
+  101,246,8,56,0,7,128,4,103,248,48,60,0,141,78,184,95,34,81,207,255,218,33,250,1,10,128,36,112,0,
+  65,249,0,2,0,0,67,249,0,2,16,0,78,184,95,22,101,0,0,198,65,250,0,242,67,249,0,8,0,0,114,0,112,4,
+  78,184,95,22,101,0,0,176,65,250,0,220,67,249,0,2,32,0,112,3,78,184,95,22,101,0,0,156,49,192,128,
+  40,65,249,0,8,0,0,67,249,0,2,32,0,50,60,0,127,179,8,102,0,0,130,81,201,255,248,33,252,0,0,97,
+  248,95,120,33,252,0,0,98,0,95,132,0,56,0,10,128,51,17,252,0,99,128,49,49,252,0,0,128,88,49,252,
+  128,0,128,90,49,252,0,3,128,92,49,252,192,0,128,94,66,120,128,96,49,252,0,64,128,98,49,252,0,32,
+  128,100,49,252,224,0,128,102,74,121,0,0,98,48,103,248,12,121,0,20,0,0,98,50,109,246,65,250,0,56,
+  48,60,0,19,78,184,95,34,8,248,0,0,128,3,49,250,0,74,128,42,49,252,96,13,128,32,96,6,
+  // Failure, the interrupt routines and data.
+  49,252,186,208,128,32,96,254,82,121,0,0,98,48,78,115,82,121,0,0,98,50,78,115,1,255,0,2,0,0,0,16,
+  0,0,0,4,0,0,0,20,0,0,0,4,0,0,0,0,84,69,83,84,95,83,65,86,69,95,95,0,0,2,0,0,0,0,0,0
+ ]
+}
+// home picks the place the first program starts at, which differs by region.
+priv fn testDisc(home:u64)->Disc {
+ let b=Vec.filled<u8>(0x8000,0)
+ putAt(mut b,0,std.bytes.of_str("SEGADISCSYSTEM  "))
+ putWords(mut b,0x30,[0x200,0xa00,0,0,0x1000,0x7000])
+ if home!=0x156 {putAt(mut b,0x200,[0x43,0xfa,0,10,0x4e,0x71,0x4e,0x71,0x60,0,((home-10)>>8).to_u8(),((home-10)&255).to_u8()])}
+ putAt(mut b,0x200+home,checkMain())
+ putAt(mut b,0x1000,checkSub())
+ for n in 16..24 {for i in 0..512 {
+  b.push(0)
+  b.push(n.to_u8())
+  b.push(((511-i)>>8).to_u8())
+  b.push(((511-i)&255).to_u8())
+ }}
+ // Every sector fits in the window the player keeps, so none is read later.
+ let d=Disc{tracks:[Track{data:true,size:2048}],last:24,files:[DiscFile{path:"test",size:b.len()}]}
+ feedDisc(mut d,Reach{bytes:b.len(),count:24,size:2048},b)
+ d.key=discMark(d)
+ d
+}
+priv fn testCd(home:u64)->Session {
+ let s=Session{}
+ assert bootDisc(mut s,[],testDisc(home))
+ s.mega.cd.bios.quick=true
+ s
+}
+priv fn passed(s:Session)->bool {(s.mega.cd.regs[0x20].to_u64()<<8|s.mega.cd.regs[0x21].to_u64())==0x600d}
+test "discs of every region start and read, save, draw and keep time" {
+ for home in [0x156u64,0x56e,0x584] {
+  for fast in [false,true] {
+   let s=testCd(home)
+   s.mega.cd.fast=fast
+   advance(mut s,0,0,200)
+   assert s.mega.cd.stage==7 && passed(s) && !s.fault
+   assert s.system=="Mega-CD" && s.width==320 && television(s) && hasBattery(s)
+  }
+ }
+}
+test "Mega-CD checkpoints replay exactly and damaged ones are refused" {
+ let s=testCd(0x584)
+ setDuration(mut s,20)
+ assert s.history.capacity==100
+ advance(mut s,0,0,75)
+ let point=megaPoint(mut s.mega)
+ assert point.disc.tracks.len()==0 && s.mega.disc.tracks.len()==1 && validMega(s.mega,point)
+ advance(mut s,0,0,60)
+ let at=s.mega.ticks
+ let sub=s.mega.cd.cpu.pc
+ let ram=slot(s.mega.cd.prg)
+ installMega(mut s.mega,point.clone())
+ assert s.mega.disc.tracks.len()==1 && s.mega.cd.bios.quick
+ for _ in 0..60 {megaFrame(mut s.mega)}
+ assert s.mega.ticks==at && s.mega.cd.cpu.pc==sub && slot(s.mega.cd.prg)==ram
+ for j in 0..18 {
+  let bad=point.clone()
+  match j {
+   0 => {bad.cd.prg.clear()}, 1 => {bad.cd.word.push(0)}, 2 => {bad.cd.saved.clear()}, 3 => {bad.cd.regs.clear()}, 4 => {bad.cd.data.clear()},
+   5 => {bad.cd.place=0-5}, 6 => {bad.cd.bank=9}, 7 => {bad.cd.cpu.pc=0x1ffffffff}, 8 => {bad.cd.ticks+=100000000}, 9 => {bad.cd.head.clear()},
+   10 => {bad.cd.bios.bars=[1]}, 11 => {bad.cd.own=false}, 12 => {bad.cd.there=false},
+   13 => {bad.side.tape=[1]}, 14 => {bad.side.tapePlace=1<<63}, 15 => {bad.cd.tones=[1]}, 16 => {bad.cd.wave.made=[1]}, _ => {bad.cd.wave.ram.clear()}
+  }
+  assert !validMega(s.mega,bad)
+ }
+}
+test "Mega-CD saves, slots and rewind work through the session" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Saves")?
+  let s=testCd(0x156)
+  let key=s.mega.disc.key.clone()
+  assert openBattery(mut s,key,0)? && saveKey(s)==key
+  advance(mut s,0,0,200)
+  assert passed(s) && rewindFrame(mut s)
+  keepBattery(mut s)?
+  assert std.sys.Fs.read("$key.sav")?.len()==8192
+  storeQuick(mut s)?
+  let at=s.mega.ticks
+  advance(mut s,0,0,5)
+  assert recallQuick(mut s,0) && s.mega.ticks==at
+  assert stageSlot(mut s,slotPath(key,1),4)
+  let seen=previewSlot(s,1)
+  assert seen.width==320 && seen.pixels.len()==71680
+  let next=testCd(0x156)
+  assert openBattery(mut next,key,0)? && slot(next.mega.cd.saved)==slot(s.mega.cd.saved)
+  assert loadSlot(mut next,1) && next.mega.ticks==at
+  // A cartridge never takes a disc game's state.
+  let other=Session{}
+  assert bootAs(mut other,megaDemo(),"Mega Drive") && openBattery(mut other,key,0)? && !loadSlot(mut other,1)
+ }
+}
+test "the disc player waits for a disc and starts one that is put in" {
+ let s=Session{}
+ assert bootDisc(mut s,[],Disc{})
+ advance(mut s,0,0,30)
+ advance(mut s,128,0,1)
+ advance(mut s,0,0,60)
+ assert s.mega.cd.stage==2 && s.mega.cd.state!=1
+ changeDisc(mut s.mega,testDisc(0x584),false)
+ assert s.mega.cd.open
+ advance(mut s,0,0,170)
+ assert !s.mega.cd.open && s.mega.cd.stage==2 && s.mega.cd.mark==s.mega.disc.key
+ advance(mut s,128,0,1)
+ advance(mut s,0,0,200)
+ assert passed(s)
+}
+test "Solar Drift runs, looks alive and keeps its place" {
+ let rom=marsDemo()
+ assert systemOf(rom,"a.32x")=="32X" && supported(rom,"a.32x")
+ let s=Session{}
+ assert bootAs(mut s,rom,"32X") && s.system=="32X"
+ setDuration(mut s,20)
+ advance(mut s,0,0,120)
+ assert s.mega.mars.on && !s.fault
+ let seen=Vec.new<u32>()
+ for c in s.picture() {if !seen.contains(c) {seen.push(c)}}
+ assert seen.len()>20
+ let loud=false
+ for v in s.sound() {if v>200 {loud=true}}
+ assert loud
+ let point=megaPoint(mut s.mega)
+ assert validMega(s.mega,point) && megaShot(point).len()==71680
+ advance(mut s,4,0,30)
+ let at=slot(s.mega.ram)
+ let count=s.mega.master.ticks
+ installMega(mut s.mega,point.clone())
+ advance(mut s,4,0,30)
+ assert slot(s.mega.ram)==at && s.mega.master.ticks==count && rewindFrame(mut s)
+ point.mars.frame.clear()
+ assert !validMega(s.mega,point)
+}
+test "the Virtua Racing chip multiplies, posts its answer and checks snapshots" {
+ let rom=Vec.filled<u8>(0x20000,0)
+ let demo=megaDemo()
+ for i in 0..0x200 {rom[i]=demo[i]}
+ putAt(mut rom,0x1c8,std.bytes.of_str("SV"))
+ putAt(mut rom,0x1ce,[4,0])
+ // Load X and Y, take the doubled product, post its upper half and wait.
+ putAt(mut rom,0x800,[0x08,0x10,0x40,0,0x08,0x20,0x60,0,0,0x37,0,0xb3,0x4c,0,4,6])
+ assert systemOf(rom,"racer.md")=="Mega Drive"
+ let g=Mega{}
+ assert loadMega(mut g,rom) && g.svp.on
+ runSvp(mut g.svp,rom,400)
+ assert (g.svp.a>>16)==0x3000 && svpAsk(mut g.svp,0)==0x3000
+ svpWrite(mut g.svp,0x300000,0x1234)
+ assert svpRead(g.svp,0x300000)==0x1234
+ let good=g.svp.clone()
+ assert validSvp(g.svp,good)
+ good.dram.clear()
+ assert !validSvp(g.svp,good)
+}
+test "Mega-CD messages reach their places once and games start with interrupts on" {
+ let s=Session{}
+ assert bootDisc(mut s,[],Disc{})
+ let g=s.mega.clone()
+ routine(mut g,48)
+ // The other processor answers: ready, with its first reply waiting.
+ g.cd.regs[15]=3
+ g.cd.regs[36]=9
+ let places:Vec<u64> = [0,8,12,4]
+ for i in 0..4 {
+  g.cpu.r[0]=0x10+i
+  g.cpu.r[1]=0x20+i
+  routine(mut g,52+i)
+ }
+ routine(mut g,49)
+ for i in 0..4 {assert g.cd.regs[17+places[i]].to_u64()==0x10+i && g.cd.regs[19+places[i]].to_u64()==0x20+i}
+ assert g.ram[0xfdde]==2 && g.ram[0xfddf]==3 && g.ram[0xfdf4]==9 && (g.cd.regs[14]&1)==1
+ // Nothing new is sent or read until it has taken them.
+ g.cpu.r[0]=0x55
+ routine(mut g,52)
+ routine(mut g,49)
+ assert g.cd.regs[17]==0x10 && g.ram[0xfdde]==0 && g.ram[0xfde1]==0x55
+ g.cd.regs[15]=1
+ routine(mut g,49)
+ assert g.cd.regs[17]==0x55 && g.cd.regs[21]==0 && g.ram[0xfdde]==2 && g.ram[0xfde1]==0
+}
+// Triangles rise and fall by the same amount in every sample, so a lost,
+// repeated or held sample shows up at once.
+priv fn smooth(pcm:Vec<i64>)->bool {
+ let steps=Vec.new<i64>()
+ let sum:i64=0
+ for i in 1..pcm.len() {let v=(pcm[i]-pcm[i-1]).abs();steps.push(v);sum+=v}
+ let mean=sum/steps.len().to_i64()
+ let slow:u64=0
+ for v in steps {if v*4>mean*5+16 {return false};if v*4<mean*3 {slow+=1}}
+ mean>40 && slow*12<steps.len()
+}
+test "Mega-CD music and samples reach the speakers without seams" {
+ let b=Vec.new<u8>()
+ for i in 0..588*200 {
+  let at=(i%100).to_i64()
+  let v=(if at<50 {at*400-10000} else {30000-at*400}+65536)&65535
+  for _ in 0..2 {b.push((v&255).to_u8());b.push((v>>8).to_u8())}
+ }
+ let d=Disc{tracks:[Track{}],last:200,files:[DiscFile{path:"tone",size:b.len()}]}
+ d.key="tone"
+ let s=Session{}
+ assert bootDisc(mut s,[],d)
+ s.mega.cd.bios.quick=true
+ advance(mut s,0,0,600)
+ playTrack(mut s.mega,1,1)
+ for turn in 0..2 {
+  if turn==1 {
+   // One voice of the sample chip, with the sound processor held in reset.
+   s.mega.cd.state=0
+   s.mega.cd.audible=false
+   for k in 0..256 {
+    let v=if k<128 {k.to_i64()-64} else {191-k.to_i64()}
+    s.mega.cd.wave.ram[k]=(if v>=0 {v|128} else {0-v}).to_u8()
+   }
+   for k in 256..300 {s.mega.cd.wave.ram[k]=255}
+   s.mega.cd.wave.on=true
+   s.mega.cd.wave.quiet=254
+   s.mega.cd.wave.voices[0]=WaveVoice{level:255,pan:255,step:0x2000,again:0,start:0,at:0}
+  }
+  let left=Vec.new<i64>()
+  for i in 0..130 {
+   s.mega.reset=turn==1
+   if wantDisc(s.mega.disc,s.mega.cd.place) is .Some(r) {feedDisc(mut s.mega.disc,r,b.slice(r.from,r.from+r.bytes))}
+   advance(mut s,0,0,1)
+   if i>=90 {for k in 0..s.mega.side.fixed.pcm.len()/2 {left.push(s.mega.side.fixed.pcm[k*2].to_i64())}}
+  }
+  assert smooth(left)
+ }
+}

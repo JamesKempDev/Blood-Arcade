@@ -1,0 +1,342 @@
+namespace orbit
+
+// Mega Drive FM sound: six channels of four operators each, one of which can
+// play samples instead. Levels live in a logarithm, as on the chip, so the
+// whole path is table lookups and additions.
+@derive(std.Json)
+pub struct FmOp {
+ mul:u64=0,detune:u64=0,total:u64=0,scale:u64=0,attack:u64=0,trem:bool=false,decay:u64=0,fade:u64=0,floor:u64=0,release:u64=0,ssg:u64=0,
+ phase:u64=0,level:u64=1023,stage:u64=3,key:bool=false,flip:bool=false,step:u64=0,code:u64=0,out:i64=0
+}
+@derive(std.Json)
+pub struct FmVoice {
+ freq:u64=0,block:u64=0,left:bool=true,right:bool=true,trem:u64=0,vib:u64=0,shape:u64=0,echo:u64=0,past:i64=0,old:i64=0,stale:bool=true
+}
+@derive(std.Json)
+pub struct Fm {
+ ops:Vec<FmOp> = [],voices:Vec<FmVoice> = [],reg:u64=0,part:u64=0,hold:u64=0,
+ split:bool=false,extra:Vec<u64> = [],extraHold:u64=0,wave:u64=0,waveOn:bool=false,waveAt:u64=0,waveWait:u64=0,
+ count:u64=0,third:u64=0,timerA:u64=0,timerB:u64=0,atA:u64=0,atB:u64=0,control:u64=0,flags:u64=0,
+ sample:i64=0,sampled:bool=false,wait:u64=0,left:i64=0,right:i64=0,taken:i64=0,lastL:i64=0,lastR:i64=0,driftL:i64=0,driftR:i64=0,busy:u64=0
+}
+// Sine and power tables, shared by every operator.
+@derive(std.Json)
+pub struct FmTables {sine:Vec<u64> = [],power:Vec<u64> = [],drift:Vec<u64> = [],ready:bool=false}
+
+priv fn sineOf(x:f64)->f64 {
+ let term=x
+ let sum=x
+ let n:f64=1.0
+ for _ in 0..12 {
+  term=0.0-term*x*x/((n+1.0)*(n+2.0))
+  n+=2.0
+  sum+=term
+ }
+ sum
+}
+priv fn naturalLog(x:f64)->f64 {
+ let y=x
+ let shift:f64=0.0
+ while y<0.75 {y=y*2.0;shift-=0.693147180559945309}
+ let t=(y-1.0)/(y+1.0)
+ let term=t
+ let sum:f64=0.0
+ let n:f64=1.0
+ for _ in 0..20 {
+  sum+=term/n
+  term=term*t*t
+  n+=2.0
+ }
+ sum*2.0+shift
+}
+priv fn powerOf(x:f64)->f64 {
+ let term:f64=1.0
+ let sum:f64=1.0
+ for i in 1..20 {term=term*x/i.to_f64();sum+=term}
+ sum
+}
+pub fn fmTables()->FmTables {
+ let t=FmTables{ready:true}
+ for i in 0..256 {
+  let x=(i.to_f64()*2.0+1.0)*3.14159265358979324/1024.0
+  t.sine.push((0.0-naturalLog(sineOf(x))/0.693147180559945309*256.0+0.5).to_u64())
+  t.power.push((powerOf(0.0-(i.to_f64()+1.0)*0.693147180559945309/256.0)*2048.0+0.5).to_u64())
+ }
+ t.drift=[
+  0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,
+  0,0,0,0,1,1,1,1,1,1,1,1,2,2,2,2,2,3,3,3,4,4,4,5,5,6,6,7,8,8,8,8,
+  1,1,1,1,2,2,2,2,2,3,3,3,4,4,4,5,5,6,6,7,8,8,9,10,11,12,13,14,16,16,16,16,
+  2,2,2,2,2,3,3,3,4,4,4,5,5,6,6,7,8,8,9,10,11,12,13,14,16,17,19,20,22,22,22,22]
+ t
+}
+pub fn startFm(mut f:Fm) {
+ f=Fm{extra:Vec.filled<u64>(6,0)}
+ for _ in 0..24 {f.ops.push(FmOp{})}
+ for _ in 0..6 {f.voices.push(FmVoice{})}
+}
+// Five bits that say how high a note is, used to scale envelopes and detune.
+priv fn noteCode(freq:u64,block:u64)->u64 {
+ let top=(freq>>10)&1
+ let next=(freq>>7)&7
+ (block<<2)|(top<<1)|if top==1 {if next!=0 {1} else {0}} else if next==7 {1} else {0}
+}
+// Vibrato bends the pitch in eight small steps each way.
+priv fn bend(freq:u64,depth:u64,at:u64)->u64 {
+ let twice=freq<<1
+ if depth==0 {return twice}
+ let first:Vec<u64> = [0x77777777,0x77777777,0x77777711,0x77771111,0x77711110,0x77110000,0x77110000,0x77110000]
+ let second:Vec<u64> = [0x77777777,0x77772222,0x77722277,0x77227722,0x77277727,0x77727721,0x77727721,0x77727721]
+ let i=at&15
+ if i>=8 {i^=15}
+ let high=freq>>4
+ let shift=(7-i)*4
+ let by=(high>>((first[depth]>>shift)&7))+(high>>((second[depth]>>shift)&7))
+ if depth>5 {by=by<<(depth-5)}
+ by=by>>2
+ (if (at&16)!=0 {twice+4096-by} else {twice+by})&4095
+}
+priv fn pitchOp(mut f:Fm,t:FmTables,n:u64,freq:u64,block:u64,depth:u64) {
+ let at=f.waveAt>>2
+ let base=(bend(freq,depth,at)<<block)>>2
+ let code=noteCode(freq,block)
+ let o=f.ops[n]
+ let by=t.drift[(o.detune&3)*32+code]
+ let step=(if (o.detune&4)!=0 {base+0x20000-by} else {base+by})&0x1ffff
+ f.ops[n].code=code
+ f.ops[n].step=(if o.mul==0 {step>>1} else {step*o.mul})&0xfffff
+}
+priv fn pitch(mut f:Fm,t:FmTables,v:u64) {
+ let depth=if f.waveOn {f.voices[v].vib} else {0}
+ for i in 0..4 {
+  let freq=f.voices[v].freq
+  let block=f.voices[v].block
+  // The third channel can give each operator its own note.
+  if v==2 && f.split && i<3 {
+   let slot:u64=if i==0 {1} else if i==1 {2} else {0}
+   freq=f.extra[slot]
+   block=f.extra[slot+3]
+  }
+  pitchOp(mut f,t,v*4+i,freq,block,depth)
+ }
+ f.voices[v].stale=f.waveOn && depth!=0
+}
+priv fn quietest(mut o:FmOp,rate:u64) {
+ if rate>=62 {o.level=0;o.stage=if o.floor==0 {2} else {1}}
+}
+priv fn speed(o:FmOp,rate:u64)->u64 {
+ if rate==0 {return 0}
+ let r=rate*2+(o.code>>(3-o.scale))
+ if r>63 {63} else {r}
+}
+priv fn keyOn(mut o:FmOp) {
+ if o.key {return}
+ o.key=true
+ o.phase=0
+ o.flip=false
+ o.stage=0
+ let fast=speed(o,o.attack)
+ quietest(mut o,fast)
+}
+priv fn keyOff(mut o:FmOp) {
+ if !o.key {return}
+ o.key=false
+ if o.stage!=3 && (o.ssg&8)!=0 && (o.flip!=((o.ssg&4)!=0)) {o.level=(1536-o.level)&1023}
+ o.stage=3
+}
+// Registers count operators as 1, 3, 2, 4. Operators are stored 1, 2, 3, 4.
+priv fn slotOf(r:u64)->u64 {let i=(r>>2)&3;if i==1 {2} else if i==2 {1} else {i}}
+pub fn fmAddress(mut f:Fm,part:u64,v:u64) {f.reg=v;f.part=part}
+pub fn fmWrite(mut f:Fm,v:u64) {
+ let r=f.reg
+ if r<0x30 {
+  if f.part!=0 {return}
+  if r==0x22 {
+   f.waveOn=(v&8)!=0
+   f.wave=v&7
+   if !f.waveOn {f.waveAt=0;f.waveWait=0}
+   for i in 0..6 {f.voices[i].stale=true}
+  } else if r==0x24 {f.timerA=(f.timerA&3)|(v<<2)}
+  else if r==0x25 {f.timerA=(f.timerA&0x3fc)|(v&3)}
+  else if r==0x26 {f.timerB=v}
+  else if r==0x27 {
+   if (v&1)!=0 && (f.control&1)==0 {f.atA=f.timerA}
+   if (v&2)!=0 && (f.control&2)==0 {f.atB=f.timerB*16}
+   if (v&16)!=0 {f.flags&=2}
+   if (v&32)!=0 {f.flags&=1}
+   f.control=v&15
+   f.split=(v&0xc0)!=0
+   f.voices[2].stale=true
+  } else if r==0x28 {
+   let c=v&3
+   if c==3 {return}
+   let at=(c+if (v&4)!=0 {3} else {0})*4
+   for i in 0..4 {if (v&(16<<i))!=0 {keyOn(mut f.ops[at+i])} else {keyOff(mut f.ops[at+i])}}
+  } else if r==0x2a {f.sample=(v.to_i64()-128)*64}
+  else if r==0x2b {f.sampled=(v&128)!=0}
+  return
+ }
+ let c=r&3
+ if c==3 {return}
+ let voice=c+f.part*3
+ if r<0xa0 {
+  let n=voice*4+slotOf(r)
+  let kind=r>>4
+  if kind==3 {f.ops[n].mul=v&15;f.ops[n].detune=(v>>4)&7;f.voices[voice].stale=true}
+  else if kind==4 {f.ops[n].total=v&127}
+  else if kind==5 {f.ops[n].attack=v&31;f.ops[n].scale=v>>6}
+  else if kind==6 {f.ops[n].decay=v&31;f.ops[n].trem=(v&128)!=0}
+  else if kind==7 {f.ops[n].fade=v&31}
+  else if kind==8 {f.ops[n].release=v&15;f.ops[n].floor=if v>>4==15 {992} else {(v>>4)<<5}}
+  else {f.ops[n].ssg=v&15}
+  return
+ }
+ let kind=(r>>2)&3
+ if r<0xb0 {
+  if kind==0 {
+   f.voices[voice].freq=v|((f.hold&7)<<8)
+   f.voices[voice].block=(f.hold>>3)&7
+   f.voices[voice].stale=true
+  } else if kind==1 {f.hold=v}
+  else if f.part==0 {
+   if kind==2 {f.extra[c]=v|((f.extraHold&7)<<8);f.extra[c+3]=(f.extraHold>>3)&7;f.voices[2].stale=true} else {f.extraHold=v}
+  }
+ } else if r<0xb8 {
+  if kind==0 {f.voices[voice].shape=v&7;f.voices[voice].echo=(v>>3)&7}
+  else {
+   f.voices[voice].left=(v&128)!=0
+   f.voices[voice].right=(v&64)!=0
+   f.voices[voice].trem=(v>>4)&3
+   f.voices[voice].vib=v&7
+   f.voices[voice].stale=true
+  }
+ }
+}
+// How much an envelope moves on this tick. Slow rates skip ticks.
+priv fn amount(rate:u64,count:u64)->u64 {
+ if rate<2 {return 0}
+ let part=rate&3
+ if rate>=48 {
+  if rate>=60 {return 8}
+  let twice=(0x0<<8)|(if part==1 {0x88} else if part==2 {0xaa} else if part==3 {0xee} else {0})
+  let up=if ((twice>>(count&7))&1)!=0 {1} else {0}
+  return (1<<((rate-48)>>2))<<up
+ }
+ let shift=11-(rate>>2)
+ if (count&((1<<shift)-1))!=0 {return 0}
+ let i=(count>>shift)&7
+ // Bits run from step 0 at the bottom.
+ let mask:u64=if rate<6 {0xaa} else if rate<8 {0xee} else if part==0 {0xaa} else if part==1 {0xba} else if part==2 {0xee} else {0xfe}
+ (mask>>i)&1
+}
+priv fn swell(mut o:FmOp,count:u64) {
+ let rate=if o.stage==0 {speed(o,o.attack)} else if o.stage==1 {speed(o,o.decay)} else if o.stage==2 {speed(o,o.fade)} else {speed(o,o.release*2+1)}
+ let by=amount(rate,count)
+ if o.stage==0 {
+  if by>0 && rate<62 {
+   let drop=((o.level+1)*by+15)/16
+   o.level=if drop>=o.level {0} else {o.level-drop}
+  }
+  if o.level==0 {o.stage=if o.floor==0 {2} else {1}}
+  return
+ }
+ if by>0 {
+  if (o.ssg&8)!=0 {if o.level<512 {o.level+=by*4}} else {o.level+=by}
+  if o.level>1023 {o.level=1023}
+ }
+ if o.stage==1 && o.level>=o.floor {o.stage=2}
+ if o.stage==3 && (o.ssg&8)!=0 && o.level>=512 {o.level=1023}
+}
+// The looping envelope shapes restart or hold once a pass is finished.
+priv fn loops(mut o:FmOp) {
+ if o.level<512 {return}
+ if (o.ssg&1)!=0 {
+  // Hold. The flipped shapes end on the opposite side.
+  if (o.ssg&2)!=0 {o.flip=true}
+  if o.stage!=0 && o.stage!=3 && o.flip==((o.ssg&4)!=0) {o.level=1023}
+ } else {
+  if (o.ssg&2)!=0 {o.flip= !o.flip} else {o.phase=0}
+  if o.stage!=3 && o.stage!=0 {
+   o.stage=0
+   let fast=speed(o,o.attack)
+   quietest(mut o,fast)
+  }
+ }
+}
+priv fn voltage(t:FmTables,phase:u64,level:u64)->i64 {
+ let half=phase&256
+ let i=if half!=0 {(phase&255)^255} else {phase&255}
+ let all=t.sine[i]+(level<<2)
+ if all>=0xd00 {return 0}
+ let v=((t.power[all&255]<<2)>>(all>>8)).to_i64()
+ if (phase&512)!=0 {0-v} else {v}
+}
+priv fn play(mut o:FmOp,t:FmTables,by:i64,trem:u64)->i64 {
+ let level=if (o.ssg&8)!=0 && o.stage!=3 && (o.flip!=((o.ssg&4)!=0)) {(1536-o.level)&1023} else {o.level}
+ level+=(o.total<<3)+if o.trem {trem} else {0}
+ if level>1023 {level=1023}
+ let v=if level>=832 {0} else {voltage(t,((o.phase>>10).to_i64()+by+65536).to_u64()&1023,level)}
+ o.phase=(o.phase+o.step)&0xfffff
+ v
+}
+priv fn halfFm(v:i64)->i64 {if v<0 {0-((1-v)/2)} else {v/2}}
+priv fn fmVoice(mut f:Fm,t:FmTables,v:u64,swing:u64)->i64 {
+ let c=f.voices[v].clone()
+ let n=v*4
+ let depth:u64=if c.trem==0 {8} else if c.trem==1 {3} else if c.trem==2 {1} else {0}
+ let trem=swing>>depth
+ let back=if c.echo==0 {0} else {
+  let sum=c.past+c.old+65536
+  (sum>>(10-c.echo).to_i64())-(65536>>(10-c.echo).to_i64())
+ }
+ let one=play(mut f.ops[n],t,back,trem)
+ f.voices[v].old=c.past
+ f.voices[v].past=one
+ let s=c.shape
+ // Operator 3 may lean on 2, so work in the order the chip chains them.
+ let two=play(mut f.ops[n+1],t,if s==0 || s==3 || s==4 || s==5 || s==6 {halfFm(one)} else {0},trem)
+ let three=play(mut f.ops[n+2],t,if s==0 || s==2 {halfFm(two)} else if s==1 {halfFm(one+two)} else if s==5 {halfFm(one)} else {0},trem)
+ let four=play(mut f.ops[n+3],t,if s<2 || s==4 {halfFm(three)} else if s==2 {halfFm(one+three)} else if s==3 {halfFm(two+three)} else if s==5 {halfFm(one)} else {0},trem)
+ let sum=if s<4 {four} else if s==4 {two+four} else if s<7 {two+three+four} else {one+two+three+four}
+ if sum>8191 {8191} else if sum<0-8192 {0-8192} else {sum}
+}
+priv fn fmStep(mut f:Fm,t:FmTables) {
+ if f.waveOn {
+  let every:Vec<u64> = [108,77,71,67,62,44,8,5]
+  f.waveWait+=1
+  if f.waveWait>=every[f.wave] {f.waveWait=0;f.waveAt=(f.waveAt+1)&127}
+ }
+ if (f.control&1)!=0 {
+  if f.atA>=1023 {
+   f.atA=f.timerA
+   if (f.control&4)!=0 {f.flags|=1}
+  } else {f.atA+=1}
+ }
+ if (f.control&2)!=0 {
+  if f.atB>=4095 {
+   f.atB=f.timerB*16
+   if (f.control&8)!=0 {f.flags|=2}
+  } else {f.atB+=1}
+ }
+ let swing=if !f.waveOn {0} else if (f.waveAt&64)!=0 {(f.waveAt&63)*2} else {(63-(f.waveAt&63))*2}
+ f.third+=1
+ let tick=f.third==3
+ if tick {f.third=0;f.count=if f.count>=4095 {1} else {f.count+1}}
+ for v in 0..6 {
+  if f.voices[v].stale {pitch(mut f,t,v)}
+  // A silent voice costs nothing until it is played again.
+  if !f.ops[v*4].key && !f.ops[v*4+1].key && !f.ops[v*4+2].key && !f.ops[v*4+3].key &&
+  f.ops[v*4].level==1023 && f.ops[v*4+1].level==1023 && f.ops[v*4+2].level==1023 && f.ops[v*4+3].level==1023 && !(v==5 && f.sampled) {continue}
+  for i in 0..4 {if (f.ops[v*4+i].ssg&8)!=0 {loops(mut f.ops[v*4+i])}}
+  let out=fmVoice(mut f,t,v,swing)
+  if v==5 && f.sampled {out=f.sample}
+  if tick {let at=f.count;for i in 0..4 {swell(mut f.ops[v*4+i],at)}}
+  if f.voices[v].left {f.left+=out}
+  if f.voices[v].right {f.right+=out}
+ }
+ f.taken+=1
+}
+// Takes main clock ticks. One sample leaves the chip every 1008 of them.
+pub fn fmRun(mut f:Fm,t:FmTables,ticks:u64) {
+ f.wait+=ticks
+ while f.wait>=1008 {f.wait-=1008;fmStep(mut f,t)}
+}

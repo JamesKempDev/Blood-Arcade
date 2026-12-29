@@ -1,32 +1,33 @@
-# Blood Arcade 0.7.0 for Windows x64
+# Blood Arcade 0.9.3 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
 ## Play
 
-Blood Arcade plays Game Boy, Game Boy Color, NES, Master System and Game Gear cartridges. Drop a .gb, .gbc, .nes, .sms, .gg or .zip onto the library or click Add games, copy the file to Games and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. ZIP files must contain exactly one .gb, .gbc, .nes, .sms or .gg entry, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32 and read in memory. File imports skip identical filenames. Use simple ASCII filenames.
+Blood Arcade plays Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive and 32X cartridges, and Mega-CD discs. Drop a .gb, .gbc, .nes, .sms, .gg, .md, .32x, .cue, .chd, .iso or .zip onto the library, or click **Add games** and pick files. They are copied into Games. You can also copy files there yourself and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. A ZIP must contain exactly one cartridge game, or one or more discs, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32. Files that hold no game are not listed. File imports skip identical filenames. Use simple ASCII filenames.
 
-Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo, Nova Drop is for the NES, Coral Dive for the Master System and Ember Run for the Game Gear.
+Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo, Nova Drop is for the NES, Coral Dive for the Master System, Ember Run for the Game Gear, Aurora Reef for the Mega Drive and Solar Drift for the 32X. Disc Player starts the Mega-CD without a disc.
 
-By default, use arrow keys, X and Z for A and B, S and A for turbo A and B, Enter for Start and Shift for Select. Space pauses Blood Arcade and Esc suspends in memory. See Controls to change the game buttons or use an XInput controller. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. Nova Drop, Coral Dive and Ember Run have sound. The Game Boy demos are silent.
+By default, use arrow keys, X and Z for A and B, S and A for turbo A and B, Enter for Start and Shift for Select. Space pauses Blood Arcade and Esc suspends in memory. See Controls to change the game buttons or use an XInput controller. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. Nova Drop, Coral Dive, Ember Run, Aurora Reef and Solar Drift have sound. The Game Boy demos are silent.
 
 ## Organise the library
 
 - **Sort:** click the sort button to cycle Name, Last played, Most played and Newest. The app remembers it. Newest uses the date a game first appeared in the library. Games already there the first time 0.5.5 runs use their file dates.
 - **Rename:** open a game's Details and choose Rename or press F2. Only the library changes, and the file keeps its name. Clear the text to go back. Search finds both names.
-- **Hide:** choose Hide or press H in Details. Hidden games leave every section. Choose Show, then Hidden games, to find one and unhide it. Settings can hide or show the six demos together.
+- **Hide:** choose Hide or press H in Details. Hidden games leave every section. Choose Show, then Hidden games, to find one and unhide it. Settings can hide or show the nine built-in entries together.
 - **Collections:** choose Collections or press C in Details to put a game in your own groups. Use Show in the Library section to browse a collection, create one, rename it with F2 or delete it with Delete. Deleting a collection keeps its games.
 
 These choices follow the cartridge contents, like saves, and live in library.local.json beside the executable. If that file is ever unreadable, it is kept as library-damaged.local.json and the library starts fresh.
 
 ## Controls
 
-Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Each system keeps its own mapping for the keyboard and controller, stored in orbit.ini. Player 2 has one list, used by the NES and the Master System.
+Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Each system keeps its own mapping for the keyboard and controller, stored in orbit.ini. Player 2 has one list, used by the NES, the Master System and the Mega Drive.
 
 - Pick a cell and press Enter or A, then press the new key or button. Esc cancels, and listening stops after 8 seconds.
 - A key or button already used by another game button trades places with it. Delete or X clears a cell.
 - **Turbo A** and **Turbo B** repeat while held. Turbo speed cycles 7, 10 and 15 presses per second of game time and applies to every system.
 - On the Sega systems Z is button 1 and X is button 2. A controller uses B for button 1 and A for button 2. Enter is Pause on the Master System and Start on the Game Gear. The console's Reset button has no key until you set one.
+- On the Mega Drive, 32X and Mega-CD A, S and D are the buttons A, B and C, and Q, W and E are X, Y and Z. Shift is Mode. A controller uses X, A and B for A, B and C, with the triggers and left stick click for X, Z and Y. Turbo has no keys until you set them.
 - **Copy** replaces the mapping of the system named on the button. **Reset to defaults** restores the selected system. Both ask for a second press.
 
 The keys on this screen are fixed, and Esc, F6 and the other player shortcuts cannot be mapped to a game. A reset is therefore always within reach of the keyboard. The A and B swap from earlier versions carries over.
@@ -49,13 +50,35 @@ LB, RB, Y and right stick click are reserved during a game. The rest can be mapp
 
 ## Console setup
 
-Press **F7** or click **Setup** while an NES or Master System game is open. The light gun choice is for the NES only.
+Press **F7** or click **Setup** while an NES, Master System, Mega Drive, 32X or Mega-CD game is open. The light gun choice is for the NES only.
 
-- **Second player:** a second XInput controller plays as player 2. On the keyboard, player 2 uses I, J, K and L to move, O and U for A and B, P for Start and Y for Select. Change any of these under Player 2 in Controls. **Your controls** swaps the two players, which helps when a game wants one person on the second controller.
+- **Second player:** a second XInput controller plays as player 2. On the keyboard, player 2 uses I, J, K and L to move, O and U for A and B, P for Start and Y for Select. On the Mega Drive O, U and N are C, B and A, and Y is Mode. Change any of these under Player 2 in Controls. **Your controls** swaps the two players, which helps when a game wants one person on the second controller.
 - **Light gun:** aim with the mouse. Left click fires. Right click fires away from the screen, which some games use to reload. While the gun is on, clicking the picture in fullscreen fires instead of leaving, so use Esc or F11 to return. Auto turns the gun on for games known to use one, going by the cartridge header or file name.
-- **TV standard:** European games ran at 50 Hz and slower music speed. Auto goes by the NES cartridge header, then by names such as (Europe) or (E). Master System cartridges do not say, so only the name counts there. Choose 50 Hz or 60 Hz if it guesses wrong.
+- **TV standard:** European games ran at 50 Hz and slower music speed. Auto goes by the NES cartridge header, then by names such as (Europe) or (E). Master System cartridges do not say, so only the name counts there. Mega Drive cartridges list their countries, and the name chooses when there are several. Choose 50 Hz or 60 Hz if it guesses wrong.
 
 The gun and TV choices are kept for each game in nes.local.json beside the executable. Loading a save does not change them.
+
+## Mega-CD discs
+
+Click **Add games** and pick a disc, or drop it onto the library. Blood Arcade reads:
+
+- **.zip** with a disc inside. It stays zipped and plays from the archive. A new one is read through once first, about five seconds for a full disc, with progress in the sidebar. This also checks it for damage. A small index in Saves/Discs, up to 3% of the size of the disc, lets the game jump to any place. It is made again if you delete it.
+- **.chd** version 5 CD images, with any of the usual kinds of packing. Images that depend on a parent file are not read.
+- **.cue** with its .bin or .wav files. Picking the .cue brings the others along. In Games they can be in a folder of their own.
+- **.iso**, without music.
+
+Discs in Google Drive are downloaded to Games first. See Google Drive below.
+
+No original firmware is needed. Blood Arcade starts discs with its own program, written from scratch in Blood. It plays an opening show, which Start skips, and runs game discs from Japan, America and Europe without any setting. With a music CD, or with no disc, it opens a CD player with a picture that moves to the music. Start plays and pauses, left and right change track and B stops.
+
+Press **F7** during a Mega-CD game for these choices:
+
+- **Faster loading** reads data at four times the original speed. It is off until you turn it on, and is remembered for each game. Some games rely on the original speed. If one breaks, turn it off again.
+- **Quick start** skips the opening show for every game disc.
+- **Start-up** chooses the program that starts discs. To use an original BIOS, put the 128 KB file in the BIOS folder beside the executable and click until its name shows. It applies the next time you start a disc. An original BIOS only accepts discs from its own region. Its saves, slots and resume points are kept apart from those of the built-in program.
+- **Change disc** opens the tray and puts in another disc from your library. Discs named like the running game come first. A saved state remembers which disc was in.
+
+Each game has its own 8 KB of save memory, so it never fills up with other games' saves.
 
 ## Google Drive
 
@@ -63,7 +86,7 @@ This is optional. Local play works offline. Use a Google Cloud project with the 
 
 Connect Google Drive opens the system browser. The app uses a loopback callback with PKCE and requests drive.readonly so you can browse existing files. That scope covers your entire Drive. Shortcuts are navigation preferences, not access restrictions. A refresh token is stored in Windows Credential Manager under BloodArcade/Drive. Disconnect removes the local sign-in and shortcuts. To revoke authorization at Google, use your Google Account connections page.
 
-Navigate into a folder, then use Link or Set for to assign it to a system. The cloud beside each system jumps to its saved folder. Unlink removes the shortcut without changing any Drive files. Use Up or My Drive to navigate out. The page filter searches only the current batch of results, not child folders. More results requests the next batch. Files are transferred on demand into memory with a 16 MiB response limit. A live connection is required to launch a cloud-only game after restarting. Folder requests may briefly block the interface. Saves are local.
+Navigate into a folder, then use Link or Set for to assign it to a system. The cloud beside each system jumps to its saved folder. Unlink removes the shortcut without changing any Drive files. Use Up or My Drive to navigate out. The page filter searches only the current batch of results, not child folders. More results requests the next batch. Cartridges are transferred on demand into memory with a 16 MiB limit. Discs show **Get** instead and are downloaded to Games on this PC, one at a time, with progress in the sidebar. Click the progress to cancel. Playing a game pauses the download, and choosing the same disc again after an interruption carries on where it stopped. A .cue brings the files it names from the same folder. A live connection is required to launch a cloud-only game after restarting. Folder requests may briefly block the interface. Saves are local.
 
 The library keeps titles, file identifiers, play history and folder preferences in history.local.json and drive.local.json beside the executable. These files are private. Disconnecting does not delete play history. Never distribute your entire installation directory.
 
@@ -87,7 +110,7 @@ Click **Graphics** or press **F4** during play. Changes preview immediately, eve
 - **Game Boy** offers Mint LCD, Classic green, Monochrome, Pocket, Amber, Ice blue and Lavender. The same palette is available in library settings.
 - **Game Boy Color** offers Off, Soft and LCD colour correction. These are aesthetic approximations of a handheld screen, not calibration profiles.
 - **Game Gear** has the same colour correction choices as Game Boy Color.
-- **NES** and **Master System** use their own television colours, so they have no palette or LCD correction.
+- **NES**, **Master System**, **Mega Drive**, **32X** and **Mega-CD** use their own television colours, so they have no palette or LCD correction.
 - **LCD grid** and **Ghosting** each have Off, Light, Medium and Strong settings. The grid needs at least 3x enlargement in both directions. Ghosting blends successive displayed frames and stops accumulating while paused.
 - **Reset graphics** clears the shared grid and ghosting settings and resets the active system's palette or colour correction.
 
@@ -107,7 +130,7 @@ Press **Tab** or **Y**, or click **Save slots**. The game stops while you browse
 
 Saving over an occupied slot requires a second press. The slot state includes cartridge RAM. Loading an earlier save can replace subsequent battery progress. Files live in Saves alongside the quick state and automatic resume, with extensions .slot1 through .slot6. The cartridge content determines the save key for both local and Drive games. No ROM is stored in a snapshot.
 
-At the default setting the player keeps up to 300 checkpoints in RAM, one every four emulated frames, or about 20 seconds at 60 Hz. For the handhelds this uses roughly 45–95 MiB when full, depending on cartridge RAM. An NES, Master System or Game Gear game needs about 45 to 60 MiB. A full 60-second buffer requires roughly three times that amount.
+At the default setting the player keeps up to 300 checkpoints in RAM, one every four emulated frames, or about 20 seconds at 60 Hz. For the handhelds this uses roughly 45–95 MiB when full, depending on cartridge RAM. An NES, Master System or Game Gear game needs about 45 to 60 MiB, and a Mega Drive game about 90 MiB. 32X and Mega-CD games keep a checkpoint every twelve frames instead, which needs about 120 MiB. A full 60-second buffer requires roughly three times that amount.
 
 F5 writes one quick state per ROM. F9 restores that snapshot, including cartridge RAM. Save your current progress before replacing an older state. The quick save and automatic resume file formats are unchanged from 0.4.2. Only use trusted local files. Returning to the library or exiting writes a separate automatic resume point and last-frame preview. Restart starts from the cartridge with its battery save. End session clears automatic resume. F5 and F9 remain independent.
 
@@ -135,6 +158,22 @@ Reads .sms and .gg files from 8 KB to 4 MB, with or without a 512-byte copier he
 
 Not supported: the FM sound unit, the light gun, the paddle and 3-D glasses, the Game Gear link cable and the few baseball games that save to a special memory chip. No firmware is needed or used.
 
+### Mega Drive
+
+Reads .md, .gen, .bin, .68k and .smd files up to 16 MB, including the interleaved copier format. A .md or .bin file has to carry the Sega mark that every Mega Drive cartridge has, so text notes and disc images are ignored. Three and six-button pads, two players, both picture widths, 224 and 240 lines, shadow and highlight, FM sound, samples, battery RAM and the large banked cartridge board are supported. The double-height picture mode is written but untested. The machine reports itself as Japanese, American or European to match the cartridge.
+
+The extra processor in Virtua Racing is supported. It ran public sample programs correctly, but has not been tried with the game itself.
+
+Not supported: light guns, adapters for more than two players, and games that save to a serial memory chip. Those last games may run, but they cannot keep their own saves, so use save slots. FM sound was checked against its published behaviour, not against a recording of a console.
+
+### 32X
+
+Reads .32x files, and 32X cartridges with a .bin or .md name. Both processors, the three picture modes, the layer order and the sample sound are included. No firmware is needed. Only the built-in demo and processor tests have been checked so far, so expect some commercial games to need fixes. Games that need the Mega-CD and the 32X together are not supported.
+
+### Mega-CD
+
+Includes the second processor, scaling and rotation, the eight-voice sample chip, CD music and per-game save memory. It was checked with test discs made for this project in Japanese, American and European form. No commercial disc has been tried, and the option for an original BIOS is untested because no file was at hand. The extra save cartridge and karaoke discs are not supported.
+
 ### Game Boy and Game Boy Color
 
 Game Boy and Game Boy Color modes are selected by cartridge header, including dual-mode games. Color rendering uses the cartridge's native palettes. Supports ROM-only, MBC1, MBC2, MBC3 and MBC5 including banked RAM and the MBC3 clock. No Super Game Boy borders, link cable, rumble, unusual multicarts or special chips. CPU timing, LCD effects, audio envelopes and mixing are approximate. Four-channel audio is generated at 32768 Hz. No claim of cycle accuracy. Windows XInput import libraries may produce a linker warning for DllMain.
@@ -154,6 +193,10 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - gameboy.blood, color.blood and video.blood implement the interpreter and display.
 - nes.blood holds the NES bus, DMA and frame loop. cpu.blood, ppu.blood, apu.blood and pak.blood hold its processor, picture, sound and cartridge boards. mmc5.blood holds the MMC5 board and chips.blood the extra sound chips. state.blood handles snapshots and battery files. setup.blood keeps the light gun and TV choices for both consoles. nesdemo.blood is the Nova Drop cartridge.
 - sega.blood holds the Master System and Game Gear memory, ports, cartridge boards and frame loop. z80.blood, vdp.blood and psg.blood hold their processor, picture and sound. segastate.blood handles snapshots and battery files. segademo.blood is the Coral Dive and Ember Run cartridges, and segatest.blood holds tests.
+- mega.blood holds the Mega Drive memory map, controllers and frame loop. m68k.blood, mdp.blood and fm.blood hold its main processor, picture and FM sound. The Z80 and tone generator are shared with the Master System. megastate.blood handles snapshots and battery files. megademo.blood is the Aurora Reef cartridge, and megatest.blood holds tests.
+- svp.blood is the extra processor of Virtua Racing. mars.blood holds the 32X memory, picture and sound, and sh2.blood its processors. drift.blood is the Solar Drift cartridge.
+- vault.blood plays discs from inside ZIP archives. chd.blood reads CHD images with lzma.blood, flac.blood and zstd.blood. intake.blood holds the file picker and copies new games in. fetch.blood downloads discs from Google Drive.
+- cd.blood holds the Mega-CD memory, drive and interrupts, stamp.blood its scaling unit and wave.blood its sample chip. bios.blood and routine.blood are the built-in start-up program and its library, and show.blood the opening show and CD player. disc.blood understands disc images, bay.blood reads them from Windows and discmenu.blood holds the Mega-CD choices. cdtest.blood holds tests for both add-ons.
 - cartridge.blood and save.blood handle banking, RTC, battery files and states.
 - audio.blood generates samples and stream.blood submits them to Windows.
 - zip.blood decodes archives. demo.blood and verification.blood provide cartridge fixtures and tests.

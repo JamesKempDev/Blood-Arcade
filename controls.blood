@@ -115,6 +115,14 @@ pub fn readProfile(lines:Vec<str>,system:str,controls:Vec<Control>)->Profile {
    if key>255 || pad>PAD_RT.to_u64() {break false}
    p.binds.push(Bind{key:key.to_i32(),pad:pad.to_u32()})
   } else {true}
+  // A later version may list more buttons than the saved line has.
+  if clean && p.binds.len()>=10 {
+   for i in p.binds.len()..controls.len() {
+    let b=Bind{key:controls[i].key,pad:controls[i].pad}
+    for old in p.binds {if old.key==b.key {b.key=0};if old.pad==b.pad {b.pad=0}}
+    p.binds.push(b)
+   }
+  }
   if clean && soundProfile(p,controls.len()) {return p}
  }
  freshProfile(system,controls)

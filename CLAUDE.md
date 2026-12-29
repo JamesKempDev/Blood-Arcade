@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System and Game Gear. The current release is **0.7.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and Mega-CD. The current release is **0.9.3**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions and 0.7.0 Sega systems. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes and 0.9.3 sound fixes. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.7.0 work has 100 tests. 99 passed on Linux along with check and lint. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124 and 0.9.3 126, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -53,10 +53,22 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | sega.blood, z80.blood | Master System and Game Gear bus, ports, boards and frame loop, and the Z80 |
 | vdp.blood, psg.blood | Sega picture and sound |
 | segastate.blood, segademo.blood, segatest.blood | Sega snapshots and battery files, the Coral Dive and Ember Run demos, tests |
+| mega.blood, m68k.blood | Mega Drive memory map, controllers, cartridge and frame loop, and the 68000 |
+| mdp.blood, fm.blood | Mega Drive picture and FM sound |
+| megastate.blood, megademo.blood, megatest.blood | Mega Drive snapshots and battery files, the Aurora Reef demo, tests |
+| svp.blood | The extra processor of Virtua Racing |
+| sh2.blood, mars.blood, drift.blood | 32X processors, memory, picture and sound, and the Solar Drift demo |
+| cd.blood, stamp.blood, wave.blood | Mega-CD memory, drive, interrupts, scaling unit and sample chip |
+| bios.blood, routine.blood, show.blood | Our own Mega-CD BIOS: calls, library routines, opening show and CD player |
+| disc.blood, bay.blood, discmenu.blood | Disc images, reading them from files, Mega-CD choices in the player |
+| vault.blood, vaulttest.blood | Discs inside ZIP archives and their index files |
+| chd.blood, lzma.blood, flac.blood, zstd.blood, chdtest.blood | CHD images and their packing |
+| intake.blood, fetch.blood | File picker, copying games in, progress box, disc downloads from Drive |
+| cdtest.blood | A test disc and tests for the 32X and Mega-CD |
 | state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
-Session owns a handheld Machine, an Nes and a Sega. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
+Session owns a handheld Machine, an Nes, a Sega and a Mega. Its kind (Core) says which one is in use, and main.blood reaches them only through the adapter functions in session.blood. Another core needs another field, a Core and Point variant and its own answers there. systemNames lists the systems, SYSTEMS counts them and the library sections and Drive shortcuts follow from it, but the sidebar positions, icons and demo games are still listed by hand in main.blood.
 
 ## Important implementation details
 
@@ -134,10 +146,68 @@ Session owns a handheld Machine, an Nes and a Sega. Its kind (Core) says which o
 - systemOf needs the file name, because many Sega games have no header. openGame returns the name inside a ZIP. Library rows store the system, and bootAs uses it.
 - A cartridge does not say if it has a battery. A .sav appears once the game turns its RAM on.
 - Buttons are matched by mask, not by row, when copying controls or labelling the player panel. Button 2 shares its mask with A. Player 2 was called NES Player 2 before, and its old settings line is still read.
-- Tabs are 0 Library, 1 Favorites, 2 Recent, 3 to 7 systems, then TAB_DRIVE and TAB_SETTINGS. The first DEMOS games in every list are the demos. A demo that is new to a library follows the hidden state of the others.
+- Tabs are 0 Library, 1 Favorites, 2 Recent, 3 to 8 systems, then TAB_DRIVE and TAB_SETTINGS. The first DEMOS games in every list are the demos. A demo that is new to a library follows the hidden state of the others.
 - The Setup panel stores Master System choices in nes.local.json too, because entries are keyed by cartridge.
 - segademo.blood stores one assembled Z80 program for both demos. Its layout, colours and art are written into the image separately.
 - No commercial Sega game was tested. The FM sound unit, light gun and Game Gear serial memory are not written.
+
+### 0.8.0 Mega Drive
+
+- Mega.side is a whole Sega struct with board 8. It holds the cartridge image, the Z80, its 8 KB of RAM, the tone generator and the FM chip. segaRead, segaWrite, spend and segaIrq branch on that board.
+- Time is counted in 68000 cycles in g.ticks. After every instruction mdpRun and megaCatch bring the picture and sound up to it. Each bus access costs four cycles and is charged as it happens.
+- A line is 3420 clock ticks, so lines alternate between 488 and 489 cycles. A line starts as the previous picture ends and is drawn 110 cycles later. The frame interrupt comes at that same point.
+- g.size is how much of the image word68 may read directly. It drops to 512 KB once a banked cartridge moves a window.
+- A transfer from memory stops the processor for the time the chip would take. Fills and copies finish at once and only report themselves busy. Writes never wait for the queue.
+- vdp.list copies the sprite list as it is written, because the chip caches it. Screen numbers hold nine bits of colour and two of shade.
+- The FM chip makes one sample per 1008 clock ticks. Silent voices are skipped. The CSM mode is not written.
+- g.flat turns memory into 16 MB of plain RAM with no interrupts or tracing, for processor tests only.
+- The 68000 matched the public SingleStepTests vectors in registers, memory and cycle counts, apart from the STOP address, two cycles on some CHK exceptions, and address errors, which were skipped. Pictures matched the reference frames of the public AYTHER test cartridge, apart from frames caught halfway through an update. Neither is bundled.
+- FM was not compared with a recording or another emulator. No commercial Mega Drive game was tested. Double height is untested.
+- .md is also a text format. strayFile keeps notes and disc images out of the library.
+- readProfile fills in buttons that a saved line does not have yet. Player 2 grew from 10 rows to 14.
+- megademo.blood stores one assembled 68000 program. Its scenery is calculated when the cartridge is built.
+
+### 0.9.0 32X, Mega-CD and Virtua Racing
+
+- All three live inside Mega: g.svp, g.mars with g.master and g.slave, and g.cd. Each has a there flag, and the memory functions in mega.blood branch on it.
+- The Mega-CD's second 68000 uses the same interpreter. swapCpu exchanges g.cpu, g.ticks and g.size with the ones in g.cd and sets g.sub, which routes memory to subRead and subWrite. Always swap back before returning.
+- Our BIOS is a small image of stubs. Each stub holds a line-F opcode that m68k.blood hands to biosCall, so the calls themselves are Blood code. It must never contain Sega text, pictures or code. The user asked for that. The words checked on a disc are only read, never shown. formattedSaves holds the standard save signature, and is used only with an original BIOS.
+- The user requires region-free starts. discEntry finds where a game's own program begins after the security block of each region, and wantedDisc sets the console to match.
+- The core never opens a file. wantDisc says which sectors are needed, bay.blood reads them and feedDisc stores them. feedSession does this before every emulated frame. The drive waits if a sector is missing.
+- g.disc belongs to the player and is left out of snapshots. cd.mark holds the key of the disc that was in, and matchDisc puts the right one back.
+- An original BIOS uses the save key with -bios at the end. Its preview and history stay under the plain key.
+- QuickStart, DiscBios and FastDiscs are lines in orbit.ini. nes.local.json is unchanged, because older versions reject fields they do not know.
+- Rewind keeps a checkpoint every twelve frames for the add-ons and shows each three times as long.
+- SYSTEMS counts all systems. 
+- The SH-2 matched public instruction vectors apart from cases that depend on the test board. The SVP ran public samples. The test disc covers reading by processor and by transfer, saves, the scaling unit, the timer and the library routines. No original BIOS was tested. The save cartridge and CD+G are not written.
+
+### 0.9.1 disc loading
+
+- The user wants zipped discs to stay zipped. vault.blood reads them in place. stepReading unpacks a new archive once, checks its CRC32 and notes the unpacker's state about every megabyte at a block boundary. The index goes to Saves/Discs, named by the archive entry's checksum and sizes, so renaming the ZIP is fine.
+- A path inside an archive is written Games/Tale.zip>Tale.cue, because > cannot be in a Windows name. All disc reads go through vaultPiece and vaultSize, which pass plain paths on. Use besides instead of folderOf for such paths. An archive with several discs gives one library entry each.
+- App has queues that run one step per library frame: intake (files to copy), zips and reading (archives to index) and fetch (a Drive download). Nothing runs during a game. Starting a game closes the download connection and stepFetch resumes it with a Range header.
+- pickFiles gets raw addresses for OPENFILENAMEW from lstrcpyW. The compiler frees a Vec after its last use, so each text must still be used after the call.
+- CHD covers version 5 CD images without a parent. Sync and error correction bytes are rebuilt. 14 files made with the public chdman tool matched the original sectors, and damaged files were refused without a crash.
+- wantDisc returns bytes 0 for a gap the file does not hold, which means silence.
+- A 470 MB zipped disc was indexed in about 5 seconds on Linux, and 400 random reads matched the unpacked image. Under Wine the picker, copying, indexing and playing from a ZIP worked. The download was run against a local server that dropped the line once. It was not run against Google Drive itself.
+- Library files that hold no game are no longer listed. 0.9.0 showed them as Game Boy games.
+
+### 0.9.2 Mega-CD start-up fixes
+
+- Final Fight CD (Europe) stopped at a black screen. Three faults in our own BIOS caused it. Games now start with the processor's interrupts on (SR 0x2000), as they rely on the screen interrupt from the first instruction.
+- Calls 0x350 to 0x35C each store one message in work memory at FDE0. Their places are 0 for the drive (0x350), 8 (0x354), 12 for sound (0x358) and 4 for the program (0x35C). The place for 0x354 is a guess, as the game does not use it.
+- Call 0x344 (trade in routine.blood) sends the messages once and copies the replies to FDF0 each time the second processor flips bit 1 of its flags. FDDF keeps those flags, and bit 1 of FDDE says that new replies arrived. This was worked out from how the game's code uses them.
+- The game then ran for 9,000 frames on Linux with scripted buttons: opening, title, character select and the first stage, with music, speech and disc loading. Sound was only checked for level, not heard. Nothing from the game is in the repo.
+- To debug such a stop, the .resume file is JSON with all processor and memory state.
+
+### 0.9.3 sound
+
+- The user heard a lot of crackling. There were three causes: no reserve of sound in the Windows output, CD music read at uneven moments, and samples lost while the main processor was held by a transfer.
+- stream.blood keeps about four pictures of sound waiting (CUSHION), so sound is about 65 ms behind the picture. After starting or running dry it sends silence first. Each block is stretched or shortened by at most three samples to follow the sound card's clock. A whole block is only dropped when the queue is full.
+- cd.blood sums the sample chip (wave.made) and the music (discTone) for every 384-cycle step of the Mega-CD clock and puts the pairs on g.side.tape. hearTape in mega.blood reads that tape at the output rate, eight pairs late, between its samples. Do not read the latest sample directly again.
+- A sector's music counts from when the sector was due (now in driveStep), not from when the emulator got to it.
+- The Wine check used PulseAudio with a null sink and parec on its monitor. In ten seconds of a sine from an audio CD, 0.9.2 had about 750 ms of silence and 3,800 clicks. 0.9.3 had none of either, and the noise went from 8 dB to about 43 dB below the tone.
+- Snapshots from 0.9.2 and earlier still load.
 
 ## Local data and releases
 
@@ -149,6 +219,6 @@ Update version strings in package.blood, main.blood and README.md together. Pack
 
 ## Suggested next milestone
 
-Test commercial NES, Master System and Game Gear games on the user's PC and fix what turns up. After that, the Master System FM sound unit and light gun, or VRC7 sound for the NES, would widen support.
+Test commercial NES, Sega, Mega Drive, 32X and Mega-CD games on the user's PC and fix what turns up. After that, serial memory saves and a three-button pad choice would help some Mega Drive games. The Master System FM sound unit, light guns and VRC7 sound for the NES are also open.
 
 Later ideas include optional Drive save sync. Drive sync would require new permissions and conflict handling. The existing read-only grant cannot write saves.

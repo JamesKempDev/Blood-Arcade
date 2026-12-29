@@ -1,0 +1,386 @@
+namespace orbit
+
+// Plays discs from inside a ZIP archive. The archive stays as it is. Packed
+// data can only be read from its start, so a new archive is read through once.
+// Every megabyte the state of the unpacker is noted in a small index file,
+// and later reads begin at the nearest note.
+// Paths inside an archive look like Games/Tale.zip>Tale.cue.
+@derive(std.Json)
+pub struct ZipEntry {name:str="", method:u64=0, packed:u64=0, size:u64=0, head:u64=0, sum:u64=0}
+// at is the place in the archive, with some bits already taken from it. out is
+// the place in the unpacked file.
+@derive(Copy,std.Json)
+pub struct Note {at:u64=0, hold:u64=0, held:u64=0, out:u64=0}
+@derive(std.Json)
+pub struct Slice {pack:u64=0, note:u64=0, data:Vec<u8> = []}
+@derive(std.Json)
+pub struct Pack {path:str="", zip:str="", entry:ZipEntry=ZipEntry{}, notes:Vec<Note> = []}
+@derive(std.Json)
+pub struct Vault {packs:Vec<Pack> = [], slices:Vec<Slice> = [], next:u64=0}
+struct Flow {path:str="", at:u64=0, end:u64=0, data:Vec<u8> = [], pos:u64=0, hold:u64=0, held:u64=0, dry:bool=false}
+const NOTED:u64=1048576
+const REACH:u64=32768
+const SMALL:u64=1048576
+const VAULTED:u64=0x31585a4342
+priv fn littleAt(b:Vec<u8>,at:u64,n:u64)->u64 {let v:u64=0;for i in 0..n {if at+i<b.len() {v|=b[at+i].to_u64()<<(i*8)}};v}
+// The list at the end of an archive, including the form for large files.
+pub fn zipList(path:str)->Vec<ZipEntry> needs {std.sys.Fs} {
+ let size=sizeOf(path)
+ if size<22 {return []}
+ let back:u64=if size<65557 {size} else {65557}
+ let tail=piece(path,size-back,back)
+ if tail.len()<22 {return []}
+ let end=tail.len()-22
+ while littleAt(tail,end,4)!=0x06054b50 {if end==0 {return []};end-=1}
+ let count=littleAt(tail,end+10,2)
+ let bytes=littleAt(tail,end+12,4)
+ let from=littleAt(tail,end+16,4)
+ if from==0xffffffff || count==65535 {
+  if end<20 || littleAt(tail,end-20,4)!=0x07064b50 {return []}
+  let more=piece(path,littleAt(tail,end-12,8),56)
+  if littleAt(more,0,4)!=0x06064b50 {return []}
+  count=littleAt(more,32,8)
+  bytes=littleAt(more,40,8)
+  from=littleAt(more,48,8)
+ }
+ if count>5000 || bytes>0x400000 || from>size {return []}
+ let b=piece(path,from,bytes)
+ let out=Vec.new<ZipEntry>()
+ let at:u64=0
+ for _ in 0..count {
+  if at+46>b.len() || littleAt(b,at,4)!=0x02014b50 {return []}
+  let name=littleAt(b,at+28,2)
+  let extra=littleAt(b,at+30,2)
+  if at+46+name+extra>b.len() {return []}
+  let e=ZipEntry{name:std.text.from_utf8_lossy(b.slice(at+46,at+46+name)),method:littleAt(b,at+10,2),sum:littleAt(b,at+16,4),packed:littleAt(b,at+20,4),size:littleAt(b,at+24,4),head:littleAt(b,at+42,4)}
+  if (littleAt(b,at+8,2)&1)!=0 {e.method=99}
+  let x=at+46+name
+  let stop=x+extra
+  while x+4<=stop {
+   let n=littleAt(b,x+2,2)
+   if littleAt(b,x,2)==1 {
+    let y=x+4
+    if e.size==0xffffffff {e.size=littleAt(b,y,8);y+=8}
+    if e.packed==0xffffffff {e.packed=littleAt(b,y,8);y+=8}
+    if e.head==0xffffffff {e.head=littleAt(b,y,8)}
+   }
+   x+=4+n
+  }
+  if e.head<size && e.packed<=size && e.size<0x100000000 {out.push(move e)}
+  at=stop+littleAt(b,at+32,2)
+ }
+ out
+}
+// What to open for each disc in the archive.
+pub fn zipDiscs(list:Vec<ZipEntry>)->Vec<str> {
+ for kind in [".cue",".chd",".iso"] {
+  let out=Vec.new<str>()
+  for e in list {if e.name.lower().ends_with(kind) && !fileOf(e.name).starts_with(".") {out.push(e.name.clone())}}
+  if out.len()>0 {return out}
+ }
+ let raw=Vec.new<str>()
+ for e in list {if e.name.lower().ends_with(".bin") && e.size>0x800000 {raw.push(e.name.clone())}}
+ if raw.len()==1 {raw} else {[]}
+}
+priv fn discPart(e:ZipEntry)->bool {
+ let s=e.name.lower()
+ for kind in [".cue",".chd",".iso",".bin",".img",".wav"] {if s.ends_with(kind) {return true}}
+ false
+}
+priv fn indexPath(e:ZipEntry)->str {slot(std.bytes.of_str("zip ${e.sum} ${e.size} ${e.packed} ${e.head}")).replace("Saves/","Saves/Discs/")}
+priv fn unindexed(e:ZipEntry)->bool needs {std.sys.Fs} {e.method==8 && e.size>SMALL && discPart(e) && sizeOf(indexPath(e))==0}
+pub fn zipReady(list:Vec<ZipEntry>)->bool needs {std.sys.Fs} {
+ for e in list {if unindexed(e) {return false}}
+ true
+}
+// Where the packed data of a file begins, or zero.
+priv fn packedAt(path:str,e:ZipEntry)->u64 needs {std.sys.Fs} {
+ let head=piece(path,e.head,30)
+ if head.len()<30 || littleAt(head,0,4)!=0x04034b50 {return 0}
+ e.head+30+littleAt(head,26,2)+littleAt(head,28,2)
+}
+priv fn flowMore(mut f:Flow) needs {std.sys.Fs} {
+ let n=if f.end-f.at>SMALL {SMALL} else {f.end-f.at}
+ if n>0 {f.data=piece(f.path,f.at,n)}
+ f.pos=0
+ f.at+=n
+ if n==0 || f.data.len()!=n {f.dry=true;f.data=[0,0,0,0]}
+}
+// Tops the held bits up to at least n.
+@inline
+priv fn flowNeed(mut f:Flow,n:u64) needs {std.sys.Fs} {
+ while f.held<n {
+  if f.pos>=f.data.len() {
+   // Near the end there may be fewer bits left than asked for.
+   if f.at>=f.end {return}
+   flowMore(mut f)
+  }
+  f.hold|=f.data[f.pos].to_u64()<<f.held
+  f.pos+=1
+  f.held+=8
+ }
+}
+@inline
+priv fn flowBits(mut f:Flow,n:u64)->u64 needs {std.sys.Fs} {
+ if f.held<n {flowNeed(mut f,n)}
+ if f.held<n {f.dry=true;f.held=0;f.hold=0;return 0}
+ let v=f.hold&((1<<n)-1)
+ f.hold>>=n
+ f.held-=n
+ v
+}
+// Every fifteen-bit pattern leads straight to its symbol and length.
+priv fn flowTable(sizes:Vec<u64>,from:u64,end:u64)->Vec<u16> {
+ let out=Vec.filled<u16>(32768,0)
+ let code:u64=0
+ for n in 1..16 {
+  for s in from..end {
+   if sizes[s]!=n {continue}
+   if code>=(1<<n) {return []}
+   let back:u64=0
+   for i in 0..n {if ((code>>i)&1)!=0 {back|=1<<(n-1-i)}}
+   let i=back
+   while i<32768 {out[i]=(((s-from)<<4)|n).to_u16();i+=1<<n}
+   code+=1
+  }
+  code<<=1
+ }
+ out
+}
+@inline
+priv fn flowSymbol(mut f:Flow,t:Vec<u16>)->u64 needs {std.sys.Fs} {
+ if f.held<15 {flowNeed(mut f,48)}
+ let v=t[f.hold&32767].to_u64()
+ let n=v&15
+ if n==0 || n>f.held {f.dry=true;return 0}
+ f.hold>>=n
+ f.held-=n
+ v>>4
+}
+// Unpacks one block onto the end of out. Returns 0 for damaged data, 1 when
+// more follows and 2 after the last block.
+priv fn flowBlock(mut f:Flow,mut out:Vec<u8>,limit:u64)->u64 needs {std.sys.Fs} {
+ let next:u64=if flowBits(mut f,1)==1 {2} else {1}
+ let kind=flowBits(mut f,2)
+ if f.dry || kind==3 {return 0}
+ if kind==0 {
+  let _=flowBits(mut f,f.held%8)
+  let n=flowBits(mut f,16)
+  if n+flowBits(mut f,16)!=65535 || out.len()+n>limit {return 0}
+  for _ in 0..n {out.push(flowBits(mut f,8).to_u8())}
+  return if f.dry {0} else {next}
+ }
+ let sizes=Vec.new<u64>()
+ let cut:u64=288
+ if kind==1 {for i in 0..320 {sizes.push(if i<144 {8} else if i<256 {9} else if i<280 {7} else if i<288 {8} else {5})}} else {
+  let order:Vec<u64> = [16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15]
+  cut=flowBits(mut f,5)+257
+  let total=cut+flowBits(mut f,5)+1
+  let count=flowBits(mut f,4)+4
+  let lens=Vec.filled<u64>(19,0)
+  for i in 0..count {lens[order[i]]=flowBits(mut f,3)}
+  let t=flowTable(lens,0,19)
+  if t.len()==0 {return 0}
+  while sizes.len()<total {
+   let s=flowSymbol(mut f,t)
+   if f.dry || (s==16 && sizes.len()==0) {return 0}
+   if s<16 {sizes.push(s);continue}
+   let v=if s==16 {sizes[sizes.len()-1]} else {0}
+   let reps=if s==16 {3+flowBits(mut f,2)} else if s==17 {3+flowBits(mut f,3)} else {11+flowBits(mut f,7)}
+   for _ in 0..reps {sizes.push(v)}
+  }
+  if sizes.len()!=total {return 0}
+ }
+ let lit=flowTable(sizes,0,cut)
+ let dist=flowTable(sizes,cut,sizes.len())
+ if lit.len()==0 || dist.len()==0 {return 0}
+ while true {
+  let s=flowSymbol(mut f,lit)
+  if s<256 {
+   if f.dry || out.len()>=limit {return 0}
+   out.push(s.to_u8())
+   continue
+  }
+  if s==256 {break}
+  if s>285 {return 0}
+  let x=if s<265 || s==285 {0} else {(s-261)/4}
+  let len=if s==285 {258} else if s<265 {s-254} else {3+((4+(s-265)%4)<<x)+flowBits(mut f,x)}
+  let d=flowSymbol(mut f,dist)
+  if f.dry || d>29 {return 0}
+  let far=if d<4 {d+1} else {1+((2+d%2)<<(d/2-1))+flowBits(mut f,d/2-1)}
+  let n=out.len()
+  if far>n || n+len>limit {return 0}
+  for j in 0..len {let v=out[n+j-far];out.push(v)}
+ }
+ if f.dry {0} else {next}
+}
+priv fn sumTable()->Vec<u64> {
+ let out=Vec.with_capacity<u64>(256)
+ for i in 0..256 {
+  let v=i
+  for _ in 0..8 {v=(v>>1)^(if (v&1)!=0 {0xedb88320} else {0})}
+  out.push(v)
+ }
+ out
+}
+// Reads a new archive through, a part at a time, checks it and writes the
+// index of each large file inside.
+pub struct Reading {
+ path:str="", title:str="", list:Vec<ZipEntry> = [], at:u64=0, live:bool=false,
+ flow:Flow=Flow{}, buf:Vec<u8> = [], base:u64=0, out:u64=0, sum:u64=0, notes:Vec<Note> = [], table:Vec<u64> = [],
+ done:u64=0, whole:u64=1
+}
+pub fn Reading.busy(r:Reading)->bool {r.list.len()>0}
+pub fn startReading(path:str)->Reading needs {std.sys.Fs} {
+ let r=Reading{path:path.clone(),title:trimmedTitle(path),table:sumTable()}
+ for e in zipList(path) {if unindexed(e) {r.whole+=e.size;r.list.push(e.clone())}}
+ r
+}
+// Unpacks about this many bytes. Returns 0 while there is more to do, 1 when
+// the archive is ready and 2 when it cannot be used.
+pub fn stepReading(mut r:Reading,bytes:u64)->u64 needs {std.sys.Fs} {
+ if r.at>=r.list.len() {return 1}
+ let e=r.list[r.at].clone()
+ let index=indexPath(e)
+ if !r.live {
+  let from=packedAt(r.path,e)
+  if from==0 || !(try std.sys.Fs.make_dir_all("Saves/Discs")).is_ok() || !(try std.sys.Fs.write("$index.part",[])).is_ok() {return 2}
+  r.flow=Flow{path:r.path.clone(),at:from,end:from+e.packed}
+  r.buf=[]
+  r.base=0
+  r.out=0
+  r.sum=0xffffffff
+  r.notes=[Note{at:from}]
+  r.live=true
+ }
+ let stop=r.out+bytes
+ while true {
+  let state=flowBlock(mut r.flow,mut r.buf,0x4000000)
+  let n=r.buf.len()
+  let sum=r.sum
+  for i in r.base..n {sum=(sum>>8)^r.table[(sum^r.buf[i].to_u64())&255]}
+  r.sum=sum
+  r.out+=n-r.base
+  r.done+=n-r.base
+  r.base=n
+  if state==0 || r.out>e.size {return 2}
+  if state==2 {
+   if r.out!=e.size || (r.sum^0xffffffff)!=e.sum {return 2}
+   let end=Vec.new<u8>()
+   for k in r.notes {end.push_u64_le(k.at);end.push_u64_le(k.hold);end.push_u64_le(k.held);end.push_u64_le(k.out)}
+   end.push_u64_le(r.notes.len())
+   end.push_u64_le(VAULTED)
+   if !storePart("$index.part",(r.notes.len()-1)*REACH,end) || !(try std.sys.Fs.rename("$index.part",index)).is_ok() {return 2}
+   r.live=false
+   r.at+=1
+   return if r.at>=r.list.len() {1} else {0}
+  }
+  if r.out-r.notes[r.notes.len()-1].out>=NOTED {
+   let f=r.flow
+   let k=Note{at:f.at-(f.data.len()-f.pos),hold:f.hold,held:f.held,out:r.out}
+   if !storePart("$index.part",(r.notes.len()-1)*REACH,r.buf.slice(n-REACH,n)) {return 2}
+   r.notes.push(k)
+  }
+  if n>4*SMALL {r.buf=r.buf.slice(n-REACH,n);r.base=REACH}
+  if r.out>=stop {return 0}
+ }
+ 0
+}
+priv fn readNotes(e:ZipEntry,from:u64)->Vec<Note> needs {std.sys.Fs} {
+ if e.method==0 || e.size<=SMALL {return [Note{at:from}]}
+ let path=indexPath(e)
+ let size=sizeOf(path)
+ if size<48 {return []}
+ let tail=piece(path,size-16,16)
+ let n=littleAt(tail,0,8)
+ if littleAt(tail,8,8)!=VAULTED || n==0 || n>4096 || size!=(n-1)*REACH+n*32+16 {return []}
+ let b=piece(path,(n-1)*REACH,n*32)
+ let out=Vec.new<Note>()
+ for i in 0..n {
+  let k=Note{at:littleAt(b,i*32,8),hold:littleAt(b,i*32+8,8),held:littleAt(b,i*32+16,8),out:littleAt(b,i*32+24,8)}
+  if k.at<from || k.at>from+e.packed || k.held>63 || k.out>=e.size {return []}
+  if i==0 && (k.at!=from || k.out!=0 || k.held!=0) {return []}
+  if i>0 && (k.out<=out[i-1].out || k.out<REACH || k.out-out[i-1].out>0x4000000) {return []}
+  out.push(k)
+ }
+ out
+}
+priv fn insideZip(path:str)->u64 {for i in 0..path.len() {if path.byte(i)==62 {return i}};path.len()}
+// Everything before the bare file name, inside an archive or not.
+priv fn besides(path:str)->str {
+ let mark=insideZip(path)
+ let n=folderOf(path).len()
+ if mark<path.len() && mark+1>n {n=mark+1}
+ path[0..n].clone()
+}
+// Finds an open file of an archive, opening it if need be.
+priv fn packOf(mut v:Vault,path:str)->u64 needs {std.sys.Fs} {
+ for i in 0..v.packs.len() {if v.packs[i].path==path {return i}}
+ let p=Pack{path:path.clone()}
+ let mark=insideZip(path)
+ p.zip=path[0..mark].clone()
+ let name=path[mark+1..path.len()].lower()
+ for e in zipList(p.zip) {
+  if e.name.lower()!=name || (e.method!=0 && e.method!=8) {continue}
+  let from=packedAt(p.zip,e)
+  if from==0 {break}
+  p.notes=readNotes(e,from)
+  if p.notes.len()>0 {p.entry=e.clone()}
+  break
+ }
+ v.packs.push(move p)
+ v.packs.len()-1
+}
+pub fn vaultSize(mut v:Vault,path:str)->u64 needs {std.sys.Fs} {
+ if insideZip(path)>=path.len() {return sizeOf(path)}
+ let i=packOf(mut v,path)
+ v.packs[i].entry.size
+}
+// Unpacks the part after one note. Returns its place in slices.
+priv fn sliceOf(mut v:Vault,i:u64,k:u64)->u64 needs {std.sys.Fs} {
+ for j in 0..v.slices.len() {if v.slices[j].pack==i && v.slices[j].note==k {return j}}
+ let e=v.packs[i].entry.clone()
+ let from=v.packs[i].notes[k]
+ let span=(if k+1<v.packs[i].notes.len() {v.packs[i].notes[k+1].out} else {e.size})-from.out
+ let start=v.packs[i].notes[0].at
+ let f=Flow{path:v.packs[i].zip.clone(),at:from.at,end:start+e.packed,hold:from.hold,held:from.held}
+ let out=if k>0 {piece(indexPath(e),(k-1)*REACH,REACH)} else {Vec.new<u8>()}
+ let old=out.len()
+ out.reserve(span)
+ while out.len()<old+span {if flowBlock(mut f,mut out,old+span)!=1 {break}}
+ let made=Slice{pack:i,note:k,data:out.slice(old,out.len())}
+ if v.slices.len()<4 {v.slices.push(move made);return v.slices.len()-1}
+ let j=v.next%4
+ v.next=(j+1)%4
+ v.slices[j]=move made
+ j
+}
+pub fn vaultPiece(mut v:Vault,path:str,from:u64,bytes:u64)->Vec<u8> needs {std.sys.Fs} {
+ if insideZip(path)>=path.len() {return piece(path,from,bytes)}
+ let i=packOf(mut v,path)
+ let size=v.packs[i].entry.size
+ if from>=size {return []}
+ let end=if from+bytes>size {size} else {from+bytes}
+ if v.packs[i].entry.method==0 {return piece(v.packs[i].zip,v.packs[i].notes[0].at+from,end-from)}
+ let out=Vec.with_capacity<u8>(end-from)
+ let at=from
+ while at<end {
+  let low:u64=0
+  let high=v.packs[i].notes.len()
+  while high-low>1 {let mid=(low+high)/2;if v.packs[i].notes[mid].out<=at {low=mid} else {high=mid}}
+  let first=v.packs[i].notes[low].out
+  let j=sliceOf(mut v,i,low)
+  let have=first+v.slices[j].data.len()
+  if have<=at {return out}
+  let to=if have<end {have} else {end}
+  out.push_bytes(v.slices[j].data[at-first..to-first])
+  at=to
+ }
+ out
+}
+// The first disc of an archive stands for the archive itself.
+priv fn insidePath(path:str)->str needs {std.sys.Fs} {
+ if !path.lower().ends_with(".zip") {return path.clone()}
+ let all=zipDiscs(zipList(path))
+ if all.len()==0 {path.clone()} else {"$path>${all[0]}"}
+}

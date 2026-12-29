@@ -1,0 +1,139 @@
+namespace orbit
+
+// Unpacks a run of 16-bit stereo FLAC frames without a file header, as disc
+// archives hold their music.
+struct Flac {data:Vec<u8>, at:u64=0, end:u64=0, bad:bool=false}
+// Highest bit first, up to 32 at a time.
+priv fn flBits(mut f:Flac,n:u64)->u64 {
+ if f.at+n>f.end {f.bad=true;return 0}
+ let v:u64=0
+ let left=n
+ while left>0 {
+  let room=8-(f.at&7)
+  let take=if left<room {left} else {room}
+  v=(v<<take)|((f.data[f.at>>3].to_u64()>>(room-take))&((1<<take)-1))
+  f.at+=take
+  left-=take
+ }
+ v
+}
+priv fn flSigned(mut f:Flac,n:u64)->i64 {
+ let v=flBits(mut f,n)
+ if n>0 && (v>>(n-1))!=0 {v.to_i64()-(1<<n).to_i64()} else {v.to_i64()}
+}
+priv fn flZeros(mut f:Flac)->u64 {
+ let n:u64=0
+ while !f.bad && flBits(mut f,1)==0 {n+=1}
+ n
+}
+// Adds the coded differences after the first samples.
+priv fn flRest(mut f:Flac,mut out:Vec<i64>,size:u64,order:u64) {
+ let kind=flBits(mut f,2)
+ if kind>1 {f.bad=true;return}
+ let wide:u64=if kind==0 {4} else {5}
+ let parts=flBits(mut f,4)
+ let each=size>>parts
+ if each<order || (each<<parts)!=size {f.bad=true;return}
+ for p in 0..(1<<parts) {
+  let k=flBits(mut f,wide)
+  let count=if p==0 {each-order} else {each}
+  let raw=k==(1<<wide)-1
+  if raw {k=flBits(mut f,5)}
+  for _ in 0..count {
+   if f.bad {return}
+   if raw {out.push(flSigned(mut f,k));continue}
+   let high=flZeros(mut f)
+   if high>0xffffffff {f.bad=true;return}
+   let v=(high<<k)|flBits(mut f,k)
+   out.push(if (v&1)==0 {(v>>1).to_i64()} else {0-(v>>1).to_i64()-1})
+  }
+ }
+}
+priv fn flChannel(mut f:Flac,size:u64,wide:u64)->Vec<i64> {
+ let out=Vec.with_capacity<i64>(size)
+ if flBits(mut f,1)!=0 {f.bad=true}
+ let kind=flBits(mut f,6)
+ let spare:u64=0
+ if flBits(mut f,1)==1 {spare=flZeros(mut f)+1}
+ if f.bad || spare>=wide {f.bad=true;return out}
+ let w=wide-spare
+ if kind==0 {
+  let v=flSigned(mut f,w)
+  for _ in 0..size {out.push(v)}
+ } else if kind==1 {
+  for _ in 0..size {out.push(flSigned(mut f,w))}
+ } else if kind>=8 && kind<=12 {
+  let order=kind-8
+  if order>size {f.bad=true;return out}
+  for _ in 0..order {out.push(flSigned(mut f,w))}
+  flRest(mut f,mut out,size,order)
+  if f.bad {return out}
+  for i in order..size {
+   let a=if order>0 {out[i-1]} else {0}
+   let b=if order>1 {out[i-2]} else {0}
+   let c=if order>2 {out[i-3]} else {0}
+   let guess=if order==0 {0} else if order==1 {a} else if order==2 {2*a-b} else if order==3 {3*a-3*b+c} else {4*a-6*b+4*c-out[i-4]}
+   out[i]=flFit(out[i]+guess)
+  }
+ } else if kind>=32 {
+  let order=kind-31
+  if order>size {f.bad=true;return out}
+  for _ in 0..order {out.push(flSigned(mut f,w))}
+  let fine=flBits(mut f,4)+1
+  let shift=flBits(mut f,5)
+  if fine==16 || shift>15 {f.bad=true;return out}
+  let scale=Vec.new<i64>()
+  for _ in 0..order {scale.push(flSigned(mut f,fine))}
+  flRest(mut f,mut out,size,order)
+  if f.bad {return out}
+  for i in order..size {
+   let sum:i64=0
+   for j in 0..order {sum+=scale[j]*out[i-1-j]}
+   out[i]=flFit(out[i]+(sum>>shift.to_i64()))
+  }
+ } else {f.bad=true}
+ if spare>0 {for i in 0..out.len() {out[i]=out[i]*(1<<spare).to_i64()}}
+ out
+}
+// Damaged data must not grow past what the arithmetic can hold.
+priv fn flFit(v:i64)->i64 {if v>0xffffff {0xffffff} else if v<0-0xffffff {0-0xffffff} else {v}}
+// Four bytes for each pair of samples, high byte first.
+pub fn unFlac(data:Vec<u8>,from:u64,end:u64,size:u64)->Vec<u8> {
+ if end>data.len() || from>=end {return []}
+ let f=Flac{data:data.clone(),at:from*8,end:end*8}
+ let out=Vec.with_capacity<u8>(size)
+ while out.len()<size {
+  if flBits(mut f,15)!=0x7ffc {return []}
+  let _=flBits(mut f,1)
+  let code=flBits(mut f,4)
+  let rate=flBits(mut f,4)
+  let pair=flBits(mut f,4)
+  let _=flBits(mut f,4)
+  // The frame number takes one to seven bytes.
+  let lead=flBits(mut f,8)
+  while (lead&0xc0)==0xc0 && !f.bad {let _=flBits(mut f,8);lead=(lead<<1)&255}
+  let count:u64=if code==1 {192} else if code>=2 && code<=5 {576<<(code-2)} else if code==6 {flBits(mut f,8)+1} else if code==7 {flBits(mut f,16)+1} else if code>=8 {256<<(code-8)} else {0}
+  if rate==12 {let _=flBits(mut f,8)} else if rate>12 {let _=flBits(mut f,16)}
+  let _=flBits(mut f,8)
+  if f.bad || count==0 || out.len()+count*4>size || (pair!=1 && (pair<8 || pair>10)) {return []}
+  let a=flChannel(mut f,count,if pair==9 {17} else {16})
+  let b=flChannel(mut f,count,if pair==8 || pair==10 {17} else {16})
+  if f.bad || a.len()!=count || b.len()!=count {return []}
+  for i in 0..count {
+   let l=a[i]
+   let r=b[i]
+   if pair==8 {r=l-r} else if pair==9 {l=l+r} else if pair==10 {
+    let mid=l*2+(r&1)
+    l=(mid+r)>>1
+    r=(mid-r)>>1
+   }
+   out.push(((l>>8)&255).to_u8())
+   out.push((l&255).to_u8())
+   out.push(((r>>8)&255).to_u8())
+   out.push((r&255).to_u8())
+  }
+  f.at=(f.at+7)/8*8
+  let _=flBits(mut f,16)
+ }
+ out
+}

@@ -1,0 +1,653 @@
+namespace orbit
+
+// Blood Arcade's own start-up program for the Mega-CD. Games expect a set of
+// routines at fixed addresses. Small stubs of 68000 code sit there, and the
+// work itself is done here. It holds no text, picture or code from the
+// original program, and it starts discs from every region.
+@derive(std.Json)
+pub struct Bios {
+ // Set by the player: straight into the game, and whether a disc is in.
+ quick:bool=true,
+ frame:u64=0, up:bool=false, line:u64=0, busy:u64=0,
+ // Sectors waiting in the decoder's memory, oldest first.
+ slots:Vec<u64> = [], fresh:u64=0, reading:bool=false, left:i64=0, whole:bool=false,
+ // Music: 1 plays on, 2 plays one track, 3 repeats it.
+ mode:u64=0, track:u64=0, master:u64=1024,
+ held:u64=0, list:u64=0, bars:Vec<u64> = [], spin:u64=0, page:u64=0, pulse:u64=0
+}
+const FONT_AT:u64=0x1000
+const SLOTS:u64=5
+priv fn subCode()->Vec<u8> {
+ [
+  // Start: build the tables, run the disc's first routine, then its main one.
+  70,252,39,0,79,248,94,128,255,1,78,184,95,40,255,2,70,252,32,0,78,184,95,46,78,184,95,16,96,246,
+  // The signal that comes with each picture.
+  72,231,255,254,255,3,78,184,95,52,76,223,127,255,78,115,
+  // Wait for that signal.
+  17,252,0,1,94,164,74,56,94,164,102,250,78,117,
+  // Drive calls, save calls, table calls, nothing, return, and halt.
+  255,4,78,117,255,5,78,117,255,6,78,117,112,0,78,117,78,115,96,254]
+}
+priv fn mainCode()->Vec<u8> {
+ [
+  // Start: run the logo, player and loading until a game takes over.
+  255,32,96,252,
+  // Once per picture: signal, colours and pads, then the game's own routine.
+  72,231,255,254,255,33,8,56,0,1,254,38,103,4,78,184,253,168,255,34,76,223,127,255,78,115,
+  // Wait for the next picture.
+  112,3,70,252,32,0,17,192,254,38,255,35,74,56,254,38,102,248,78,117,
+  // Return from an interrupt, return, and halt.
+  78,115,78,117,96,254]
+}
+priv fn putLong(mut b:Vec<u8>,a:u64,v:u64) {
+ b[a]=((v>>24)&255).to_u8()
+ b[a+1]=((v>>16)&255).to_u8()
+ b[a+2]=((v>>8)&255).to_u8()
+ b[a+3]=(v&255).to_u8()
+}
+// The 128 KB that the main processor starts from.
+pub fn ownBios()->Vec<u8> {
+ let b=Vec.filled<u8>(131072,0)
+ let code=mainCode()
+ for i in 0..code.len() {b[0x200+i]=code[i]}
+ putLong(mut b,0,0xfffd00)
+ putLong(mut b,4,0x200)
+ for i in 2..64 {putLong(mut b,i*4,0x236)}
+ // Exceptions and interrupts go through slots in work memory.
+ for p in [[2u64,0x7e],[3,0x7e],[4,0x7e],[5,0x84],[6,0x78],[7,0x8a],[8,0x9c],[9,0xa2],[10,0x90],[11,0x96],[26,0x12],[28,0x0c],[30,0x06]] {putLong(mut b,p[0]*4,0xfffd00+p[1])}
+ for i in 0..16 {putLong(mut b,(32+i)*4,0xfffd18+i*6)}
+ let name=std.bytes.of_str("BLOOD ARCADE    ")
+ for i in 0..16 {b[0x100+i]=name[i]}
+ // One entry of four bytes for each routine: hand over, then return.
+ for i in 0..73 {
+  let at=0x280+i*4
+  b[at]=255
+  b[at+1]=(0x40+i).to_u8()
+  b[at+2]=78
+  b[at+3]=117
+ }
+ // Three of them are real code.
+ for p in [[0u64,0x200],[1,0x200],[2,0x234],[3,0x234],[4,0x204],[33,0x220],[34,0x21e]] {
+  let at=0x280+p[0]*4
+  let by=(p[1]+65536-at-2)&65535
+  b[at]=96
+  b[at+1]=0
+  b[at+2]=(by>>8).to_u8()
+  b[at+3]=(by&255).to_u8()
+ }
+ let font=letters()
+ for i in 0..font.len() {b[FONT_AT+i]=font[i]}
+ b
+}
+// Eight bytes a letter from space up, one bit a pixel.
+pub fn letters()->Vec<u8> {
+ // Five columns each, lowest bit at the top.
+ let c:Vec<u8> = [0,0,0,0,0, 0,0,95,0,0, 0,7,0,7,0, 20,127,20,127,20, 36,42,127,42,18, 35,19,8,100,98, 54,73,85,34,80, 0,5,3,0,0,
+  0,28,34,65,0, 0,65,34,28,0, 20,8,62,8,20, 8,8,62,8,8, 0,80,48,0,0, 8,8,8,8,8, 0,96,96,0,0, 32,16,8,4,2,
+  62,81,73,69,62, 0,66,127,64,0, 66,97,81,73,70, 33,65,69,75,49, 24,20,18,127,16, 39,69,69,69,57, 60,74,73,73,48, 1,113,9,5,3,
+  54,73,73,73,54, 6,73,73,41,30, 0,54,54,0,0, 0,86,54,0,0, 8,20,34,65,0, 20,20,20,20,20, 0,65,34,20,8, 2,1,81,9,6,
+  50,73,121,65,62, 126,17,17,17,126, 127,73,73,73,54, 62,65,65,65,34, 127,65,65,34,28, 127,73,73,73,65, 127,9,9,9,1, 62,65,73,73,122,
+  127,8,8,8,127, 0,65,127,65,0, 32,64,65,63,1, 127,8,20,34,65, 127,64,64,64,64, 127,2,12,2,127, 127,4,8,16,127, 62,65,65,65,62,
+  127,9,9,9,6, 62,65,81,33,94, 127,9,25,41,70, 70,73,73,73,49, 1,1,127,1,1, 63,64,64,64,63, 31,32,64,32,31, 63,64,56,64,63,
+  99,20,8,20,99, 7,8,112,8,7, 97,81,73,69,67, 0,127,65,65,0, 2,4,8,16,32, 0,65,65,127,0, 4,2,1,2,4, 64,64,64,64,64,
+  0,1,2,4,0, 32,84,84,84,120, 127,72,68,68,56, 56,68,68,68,32, 56,68,68,72,127, 56,84,84,84,24, 8,126,9,1,2, 12,82,82,82,62,
+  127,8,4,4,120, 0,68,125,64,0, 32,64,68,61,0, 127,16,40,68,0, 0,65,127,64,0, 124,4,24,4,120, 124,8,4,4,120, 56,68,68,68,56,
+  124,20,20,20,8, 8,20,20,24,124, 124,8,4,4,8, 72,84,84,84,32, 4,63,68,64,32, 60,64,64,32,124, 28,32,64,32,28, 60,64,48,64,60,
+  68,40,16,40,68, 12,80,80,80,60, 68,100,84,76,68, 0,8,54,65,0, 0,0,127,0,0, 0,65,54,8,0, 8,4,8,16,8, 0,0,0,0,0]
+ let out=Vec.filled<u8>(768,0)
+ for i in 0..96 {
+  for x in 0..5 {
+   for y in 0..7 {
+    if ((c[i*5+x]>>y.to_u8())&1)!=0 {out[i*8+y]=out[i*8+y]|(64u8>>x.to_u8())}
+   }
+  }
+ }
+ out
+}
+priv fn pair64(a:u64,b:u64)->Vec<u64> {[a,b]}
+// Main memory as the start-up program leaves it for a game.
+pub fn readyMain(mut g:Mega) {
+ for i in 0xfd00..0x10000 {g.ram[i]=0}
+ let list=Vec.new<Vec<u64>>()
+ list.push(pair64(0,0x200))
+ list.push(pair64(0x06,0x290))
+ list.push(pair64(0x0c,0x232))
+ list.push(pair64(0x12,0x232))
+ for i in 0..16 {list.push(pair64(0x18+i*6,0x232))}
+ for a in [0x78u64,0x7e,0x84,0x8a,0x90,0x96,0x9c,0xa2] {list.push(pair64(a,0x236))}
+ list.push(pair64(0xa8,0x234))
+ for p in list {
+  let at=0xfd00+p[0]
+  g.ram[at]=0x4e
+  g.ram[at+1]=0xf9
+  putLong(mut g.ram,at+2,p[1])
+ }
+ g.cd.hook=0xfd0c
+ plainPicture(mut g)
+}
+fn toVdp(mut g:Mega,v:u64) {megaWrite(mut g,0xc00004,v)}
+fn intoVdp(mut g:Mega,v:u64) {megaWrite(mut g,0xc00000,v)}
+fn pointVdp(mut g:Mega,cmd:u64) {
+ toVdp(mut g,(cmd>>16)&65535)
+ toVdp(mut g,cmd&65535)
+}
+pub fn cramAt(i:u64)->u64 {0xc0000000|(i<<17)}
+pub fn vramAt(a:u64)->u64 {0x40000000|((a&0x3fff)<<16)|(a>>14)}
+priv fn plainPicture(mut g:Mega) {
+ for v in [0x8004u64,0x8124,0x9011,0x8b00,0x8c81,0x8328,0x8230,0x8407,0x855c,0x8d2f,0x8700,0x8a00,0x8f02,0x9100,0x9200] {tellVdp(mut g,v)}
+ put2(mut g,0xfffe2e,128)
+}
+// Registers cannot be read back, so a copy is kept where games look for it.
+fn tellVdp(mut g:Mega,v:u64) {
+ let r=(v>>8)&31
+ if r<19 {put2(mut g,0xfffdb4+r*2,v)}
+ toVdp(mut g,v)
+}
+fn get1(mut g:Mega,a:u64)->u64 {megaRead8(mut g,a&0xffffff)}
+fn get2(mut g:Mega,a:u64)->u64 {megaRead(mut g,a&0xfffffe)}
+fn get4(mut g:Mega,a:u64)->u64 {let hi=get2(mut g,a);(hi<<16)|get2(mut g,a+2)}
+fn put1(mut g:Mega,a:u64,v:u64) {megaWrite8(mut g,a&0xffffff,v&255)}
+fn put2(mut g:Mega,a:u64,v:u64) {megaWrite(mut g,a&0xfffffe,v&65535)}
+fn put4(mut g:Mega,a:u64,v:u64) {put2(mut g,a,v>>16);put2(mut g,a+2,v)}
+fn carry(mut g:Mega,on:bool) {g.cpu.f=(g.cpu.f&30)|if on {1} else {0}}
+
+// One of our own instructions was reached.
+pub fn biosCall(mut g:Mega,n:u64) {
+ if g.sub {
+  if n==1 {readySub(mut g)}
+  else if n==2 {g.cd.bios.up=true}
+  else if n==3 {g.cd.prg[0x5ea4]=0;g.cd.prg[0x5ea5]=0}
+  else if n==4 {driveCall(mut g)}
+  else if n==5 {saveCall(mut g)}
+  else if n==6 {let a=g.cpu.r[8];let h=g.cpu.r[9];g.cpu.r[8]=hookUp(mut g,h,a)}
+  g.ticks+=200
+  return
+ }
+ if n==32 {biosStep(mut g);return}
+ if n==33 {pictureCall(mut g);return}
+ if n==34 {
+  put1(mut g,0xfffe26,0)
+  let c=get1(mut g,0xfffe27)
+  put1(mut g,0xfffe27,c+1)
+  return
+ }
+ if n==35 {scramble(mut g);g.ticks+=40;return}
+ if n>=0x40 {routine(mut g,n-0x40);g.ticks+=100}
+}
+
+// Second processor. Its vectors point at slots that games may change.
+pub fn loadSub(mut c:Cd) {
+ for i in 0..0x6000 {c.prg[i]=0}
+ let code=subCode()
+ for i in 0..code.len() {c.prg[0x200+i]=code[i]}
+ putLong(mut c.prg,0,0x5e80)
+ putLong(mut c.prg,4,0x200)
+ for i in 2..64 {putLong(mut c.prg,i*4,0x5f40)}
+ for i in 0..9 {putLong(mut c.prg,(3+i)*4,0x5f40+i*6)}
+ for i in 0..7 {putLong(mut c.prg,(25+i)*4,0x5f76+i*6)}
+ for i in 0..16 {putLong(mut c.prg,(32+i)*4,0x5fa0+i*6)}
+ let list=Vec.new<Vec<u64>>()
+ list.push(pair64(0x5f0a,0x244))
+ list.push(pair64(0x5f10,0x22e))
+ list.push(pair64(0x5f16,0x240))
+ list.push(pair64(0x5f1c,0x248))
+ list.push(pair64(0x5f22,0x23c))
+ for i in 0..4 {list.push(pair64(0x5f28+i*6,0x248))}
+ for i in 0..9 {list.push(pair64(0x5f40+i*6,0x24e))}
+ for i in 0..7 {list.push(pair64(0x5f76+i*6,if i==1 {0x21e} else {0x24c}))}
+ for i in 0..16 {list.push(pair64(0x5fa0+i*6,0x24c))}
+ for p in list {
+  c.prg[p[0]]=0x4e
+  c.prg[p[0]+1]=0xf9
+  putLong(mut c.prg,p[0]+2,p[1])
+ }
+}
+// Reads the list of routines in a program's header and points slots at them.
+priv fn hookUp(mut g:Mega,head:u64,slot:u64)->u64 {
+ let base=head+((subRead(mut g,head+0x18)<<16)|subRead(mut g,head+0x1a))
+ let to=slot
+ for i in 0..64 {
+  let w=subRead(mut g,base+i*2)
+  if w==0 {break}
+  let at=if w>=0x8000 {base+w-65536} else {base+w}
+  subWrite(mut g,to,0x4ef9)
+  subWrite(mut g,to+2,(at>>16)&65535)
+  subWrite(mut g,to+4,at&65535)
+  to+=6
+ }
+ to
+}
+priv fn readySub(mut g:Mega) {
+ let _=hookUp(mut g,0x6000,0x5f28)
+ g.cd.regs[0x33]=4
+ g.cd.bios.up=false
+}
+
+// Drive calls. The number is in D0 and most arguments are behind A0.
+priv fn listStart(d:Disc,n:u64)->i64 {if n>=1 && n<=d.tracks.len() {d.tracks[n-1].start} else {0-1}}
+priv fn stopReading(mut c:Cd) {
+ c.bios.reading=false
+ c.bios.slots.clear()
+}
+priv fn music(mut g:Mega,to:i64,mode:u64) {
+ stopReading(mut g.cd)
+ if to<0 || to>=g.disc.last {return}
+ g.cd.bios.mode=mode
+ g.cd.bios.track=g.disc.trackAt(to)
+ seekDrive(mut g,to,if mode==0 {4} else {1})
+}
+pub fn playTrack(mut g:Mega,n:u64,mode:u64) {let to=listStart(g.disc,n);music(mut g,to,mode)}
+priv fn read(mut g:Mega,from:u64,count:i64) {
+ stopReading(mut g.cd)
+ g.cd.bios.mode=0
+ g.cd.bios.left=count
+ g.cd.bios.reading=count!=0
+ seekDrive(mut g,from.to_i64(),if count==0 {4} else {1})
+}
+priv fn unBcd(v:u64)->u64 {((v>>4)&15)*10+(v&15)}
+priv fn stampOf(lba:i64)->u64 {let t=if lba<0 {0} else {lba.to_u64()};(bcd(t/4500)<<24)|(bcd(t/75%60)<<16)|(bcd(t%75)<<8)}
+priv fn sub4(mut g:Mega,a:u64)->u64 {let hi=subRead(mut g,a);(hi<<16)|subRead(mut g,a+2)}
+priv fn driveCall(mut g:Mega) {
+ let n=g.cpu.r[0]&255
+ let a=g.cpu.r[8]
+ let d1=g.cpu.r[1]
+ carry(mut g,false)
+ if n==2 {stopReading(mut g.cd);g.cd.bios.mode=0;g.cd.state=0;g.cd.wait=0;g.cd.audible=false}
+ else if n==3 || n==8 {if g.cd.state==1 {g.cd.state=4;g.cd.audible=false} else if g.cd.state==2 {g.cd.after=4}}
+ else if n==4 || n==9 {if g.cd.state==4 {g.cd.state=1} else if g.cd.state==2 {g.cd.after=1}}
+ else if n==5 {if g.cd.bios.mode!=0 {g.cd.state=3;g.cd.scan=20}}
+ else if n==6 {if g.cd.bios.mode!=0 {g.cd.state=3;g.cd.scan=0-20}}
+ else if n==7 {if g.cd.state==3 {g.cd.state=1}}
+ else if n==10 {g.cd.open=true;stopReading(mut g.cd);g.cd.state=5;g.cd.audible=false}
+ else if n==0x10 {
+  // Reading the list of tracks takes a moment.
+  g.cd.bios.busy=g.ticks+if g.cd.fast {200000} else {6000000}
+  let first=subRead8(mut g,a)
+  if (first&128)!=0 {playTrack(mut g,first&127,1)}
+ }
+ else if n==0x11 || n==0x12 || n==0x13 || n==0x15 || n==0x19 {
+  let t=subRead(mut g,a)
+  playTrack(mut g,t,if n>0x13 {0} else {n-0x10})
+ }
+ else if n==0x14 || n==0x16 {
+  let v=sub4(mut g,a)
+  let to=((unBcd(v>>24)*60+unBcd((v>>16)&255))*75+unBcd((v>>8)&255)).to_i64()-150
+  music(mut g,to,if n==0x14 {1} else {0})
+ }
+ else if n==0x17 {let s=sub4(mut g,a);read(mut g,s,0-1)}
+ else if n==0x18 {let s=sub4(mut g,a);read(mut g,s,0)}
+ else if n==0x20 {let s=sub4(mut g,a);let c=sub4(mut g,a+4);read(mut g,s,if c>400000 {0-1} else {c.to_i64()})}
+ else if n==0x21 {let s=sub4(mut g,a);let e=sub4(mut g,a+4);read(mut g,s,if e>=s && e-s<400000 {(e-s+1).to_i64()} else {0-1})}
+ else if n==0x80 {carry(mut g,g.ticks<g.cd.bios.busy || g.cd.state==2)}
+ else if n==0x81 {tellState(mut g);g.cpu.r[8]=0x5e80}
+ else if n==0x83 {
+  let t=d1&255
+  let from=listStart(g.disc,t)
+  g.cpu.r[0]=if from<0 {0} else {stampOf(from+150)|bcd(t)}
+  g.cpu.r[1]=(d1&0xffffff00)|if from>=0 && g.disc.tracks[t-1].data {255} else {0}
+ }
+ else if n==0x85 {
+  let v=d1&0x7ff
+  if (d1&0x8000)!=0 {g.cd.bios.master=if v>1024 {1024} else {v}} else {g.cd.volume=if v>1024 {1024} else {v}}
+  if g.cd.volume>g.cd.bios.master || (d1&0x8000)!=0 {g.cd.volume=g.cd.bios.master}
+  g.cd.goal=g.cd.volume
+ }
+ else if n==0x86 {
+  let v=(d1>>16)&0x7ff
+  g.cd.goal=if v>g.cd.bios.master {g.cd.bios.master} else {v}
+  let by=d1&0xffff
+  g.cd.slide=if by==0 {1} else if by>1024 {1024} else {by}
+ }
+ else if n==0x89 {stopReading(mut g.cd);if g.cd.state==1 && g.cd.bios.mode==0 {g.cd.state=4} else if g.cd.state==2 && g.cd.bios.mode==0 {g.cd.after=4}}
+ else if n==0x8a {carry(mut g,g.cd.bios.slots.len()==0)}
+ else if n==0x8b {
+  if g.cd.bios.slots.len()==0 {carry(mut g,true);return}
+  let s=g.cd.bios.slots[0]
+  g.cd.from=s*0xa00+4
+  g.cd.count=if g.cd.bios.whole {2335} else {2047}
+  g.cpu.r[0]=headOf(g.cd,s)
+  beginMove(mut g)
+ }
+ else if n==0x8c {
+  if g.cd.bios.slots.len()==0 || (g.cd.regs[4]&64)==0 {carry(mut g,true);return}
+  let size=g.cd.count+1
+  let to=a
+  let from=g.cd.from
+  for i in 0..size {let v=g.cd.data[(from+i)&0x3fff].to_u64();subWrite8(mut g,to+i,v)}
+  let head=headOf(g.cd,g.cd.bios.slots[0])
+  let b=g.cpu.r[9]
+  subWrite(mut g,b,(head>>16)&65535)
+  subWrite(mut g,b+2,head&65535)
+  g.cpu.r[8]=(to+size)&0xffffffff
+  g.cpu.r[9]=(b+4)&0xffffffff
+  g.cd.regs[4]=(g.cd.regs[4]&7)|128
+  g.cd.moving=false
+  g.ticks+=size*8
+ }
+ else if n==0x8d {if g.cd.bios.slots.len()>0 {let _=g.cd.bios.slots.remove(0) ?? 0};g.cd.moving=false;g.cd.moveEnd=0;g.cd.regs[4]&=7}
+ else if n==0x91 {g.cpu.r[0]=0;g.cpu.r[1]=0}
+ else if n>=0x92 && n<=0x94 {carry(mut g,true)}
+ else if n==0x96 {g.cd.bios.whole=(d1&7)!=0}
+}
+priv fn headOf(c:Cd,s:u64)->u64 {
+ let i=s*0xa00
+ (c.data[i].to_u64()<<24)|(c.data[i+1].to_u64()<<16)|(c.data[i+2].to_u64()<<8)|c.data[i+3].to_u64()
+}
+priv fn tellState(mut g:Mega) {
+ let s=g.cd.state
+ let word=if g.cd.open {0x4000} else if g.disc.tracks.len()==0 {0x1000} else if g.ticks<g.cd.bios.busy {0x2000}
+ else if s==1 && g.cd.bios.mode!=0 {0x100} else if s==2 && g.cd.bios.mode!=0 {0x200} else if s==3 {0x300} else if s==4 && g.cd.bios.mode!=0 {0x500}
+ else if s==1 || s==2 {if g.cd.bios.reading {0x800} else {0}} else {0}
+ let at:u64=0x5e80
+ let put=Vec.filled<u64>(32,0)
+ put[0]=word>>8
+ put[3]=1
+ let t=g.disc.trackAt(g.cd.place)
+ let count=g.disc.tracks.len()
+ if count>0 {
+  put[4]=s
+  put[6]=if g.disc.tracks[t].data {4} else {0}
+  put[7]=bcd(t+1)
+  let abs=stampOf(g.cd.place+150)
+  let rel=stampOf(g.cd.place-g.disc.tracks[t].start)
+  let end=stampOf(g.disc.last+150)
+  for i in 0..4 {
+   put[8+i]=(abs>>(24-i*8))&255
+   put[12+i]=(rel>>(24-i*8))&255
+   put[20+i]=(end>>(24-i*8))&255
+  }
+  put[16]=1
+  put[17]=bcd(count)
+ }
+ put[18]=1
+ put[24]=g.cd.volume>>8
+ put[25]=g.cd.volume&255
+ put[26]=g.cd.bios.master>>8
+ put[27]=g.cd.bios.master&255
+ for i in 0..32 {g.cd.prg[at+i]=(put[i]&255).to_u8()}
+}
+// The drive has a sector for us. False asks it to wait.
+pub fn biosSector(mut g:Mega,data:bool)->bool {
+ if g.cd.bios.reading {
+  if g.cd.bios.slots.len()>=SLOTS {return false}
+  let d=g.disc.view(g.cd.place.to_u64())
+  if d==65535 {return false}
+  let s=g.cd.bios.fresh
+  if data {for i in 0..2340 {g.cd.data[s*0xa00+i]=g.disc.near[d+12+i]}} else {
+   let h=stampOf(g.cd.place+150)
+   for i in 0..4 {g.cd.data[s*0xa00+i]=((h>>(24-i*8))&255).to_u8()}
+   for i in 0..2352 {g.cd.data[s*0xa00+4+i]=g.disc.near[d+i]}
+  }
+  g.cd.bios.slots.push(s)
+  g.cd.bios.fresh=(s+1)%(SLOTS+1)
+  if g.cd.bios.left>0 {
+   g.cd.bios.left-=1
+   if g.cd.bios.left==0 {g.cd.bios.reading=false;g.cd.state=4;g.cd.place+=1}
+  }
+  return true
+ }
+ if g.cd.bios.mode>=2 {
+  let t=g.cd.bios.track
+  let end=if t+1<g.disc.tracks.len() {g.disc.tracks[t+1].first} else {g.disc.last}
+  if g.cd.place+1>=end {
+   if g.cd.bios.mode==2 {g.cd.bios.mode=0;g.cd.state=0} else {let to=g.disc.tracks[t].start;seekDrive(mut g,to,1)}
+  }
+ }
+ true
+}
+
+// Saved games. Block 0 has the count and each file has a line of 16 bytes at
+// the far end: name, kind, first block and size. Files sit side by side.
+const BLOCK:u64=64
+pub fn blankSaves()->Vec<u8> {
+ let b=Vec.filled<u8>(8192,0)
+ let name=std.bytes.of_str("BLOOD SAVES 1")
+ for i in 0..name.len() {b[i]=name[i]}
+ b
+}
+// The layout an original start-up program looks for.
+pub fn formattedSaves()->Vec<u8> {
+ let b=Vec.filled<u8>(8192,0)
+ let at:u64=8192-64
+ for i in 0..11 {b[at+i]=95}
+ b[at+15]=0x40
+ for i in 0..4 {b[at+17+i*2]=0x7d}
+ let name=std.bytes.of_str("SEGA_CD_ROM")
+ for i in 0..11 {b[at+32+i]=name[i]}
+ b[at+44]=1
+ let cart=std.bytes.of_str("RAM_CARTRIDGE___")
+ for i in 0..16 {b[at+48+i]=cart[i]}
+ b
+}
+priv fn tidy(b:Vec<u8>)->bool {b[0]==66 && b[1]==76 && b[2]==79 && b[3]==79 && b[4]==68 && b[12]==49 && b[16]<100}
+priv fn lineAt(i:u64)->u64 {8192-16*(i+1)}
+priv fn savePair(b:Vec<u8>,a:u64)->u64 {(b[a].to_u64()<<8)|b[a+1].to_u64()}
+priv fn usedBlocks(b:Vec<u8>)->u64 {
+ let top:u64=1
+ for i in 0..b[16].to_u64() {let e=lineAt(i);let end=savePair(b,e+12)+savePair(b,e+14);if end>top && end<=128 {top=end}}
+ top
+}
+priv fn freeBlocks(b:Vec<u8>)->u64 {
+ let lines=(b[16].to_u64()+4)/4
+ let used=usedBlocks(b)+lines
+ if used<128 {128-used} else {0}
+}
+priv fn saveName(mut g:Mega,a:u64)->Vec<u8> {
+ let out=Vec.new<u8>()
+ for i in 0..11 {out.push(subRead8(mut g,a+i).to_u8())}
+ // Whatever follows the end of a short name does not count.
+ let ended=false
+ for i in 0..11 {if out[i]==0 {ended=true};if ended {out[i]=0}}
+ out
+}
+priv fn findSave(b:Vec<u8>,name:Vec<u8>)->u64 {
+ for i in 0..b[16].to_u64() {
+  let same=true
+  for k in 0..11 {if b[lineAt(i)+k]!=name[k] {same=false}}
+  if same {return i}
+ }
+ 255
+}
+priv fn dropSave(mut b:Vec<u8>,i:u64) {
+ let e=lineAt(i)
+ let from=savePair(b,e+12)
+ let size=savePair(b,e+14)
+ let count=b[16].to_u64()
+ let top=usedBlocks(b)
+ if from<1 || from+size>top || size==0 {b[16]=0;return}
+ for a in (from+size)*BLOCK..top*BLOCK {b[a-size*BLOCK]=b[a]}
+ for k in i..count-1 {for j in 0..16 {b[lineAt(k)+j]=b[lineAt(k+1)+j]}}
+ b[16]=(count-1).to_u8()
+ for k in 0..count-1 {
+  let at=lineAt(k)+12
+  let f=savePair(b,at)
+  if f>from {b[at]=((f-size)>>8).to_u8();b[at+1]=((f-size)&255).to_u8()}
+ }
+}
+priv fn saveCall(mut g:Mega) {
+ let n=g.cpu.r[0]&255
+ let a=g.cpu.r[8]
+ let to=g.cpu.r[9]
+ if !tidy(g.cd.saved) {g.cd.saved=blankSaves()}
+ carry(mut g,false)
+ if n==0 {g.cpu.r[0]=2;g.cpu.r[1]=0;return}
+ if n==1 {g.cpu.r[0]=freeBlocks(g.cd.saved);g.cpu.r[1]=g.cd.saved[16].to_u64();return}
+ if n==6 {g.cd.saved=blankSaves();g.changed=true;return}
+ if n==7 {
+  // Names may end in a star that matches the rest.
+  let want=saveName(mut g,a)
+  let skip=g.cpu.r[1]>>16
+  let room=(g.cpu.r[1]&65535)/16
+  let put:u64=0
+  let count=g.cd.saved[16].to_u64()
+  for i in 0..count {
+   let e=lineAt(i)
+   let same=true
+   for k in 0..11 {if want[k]==42 {break};if want[k]!=g.cd.saved[e+k] {same=false;break}}
+   if !same {continue}
+   if skip>0 {skip-=1;continue}
+   if put>=room {carry(mut g,true);return}
+   for k in 0..16 {
+    let v=if k==11 {0} else {g.cd.saved[e+k].to_u64()}
+    subWrite8(mut g,to+put*16+k,v)
+   }
+   put+=1
+  }
+  if put<room {subWrite8(mut g,to+put*16,0)}
+  return
+ }
+ let name=saveName(mut g,a)
+ let i=findSave(g.cd.saved,name)
+ if n==2 || n==3 || n==8 {
+  if i==255 {carry(mut g,true);g.cpu.r[0]=0;return}
+  let e=lineAt(i)
+  let from=savePair(g.cd.saved,e+12)*BLOCK
+  let size=savePair(g.cd.saved,e+14)
+  let kind=g.cd.saved[e+11].to_u64()
+  let each:u64=if kind!=0 {32} else {64}
+  if n==2 {g.cpu.r[8]=0xfe0001+from*2}
+  else {
+   for b in 0..size {
+    for k in 0..each {
+     let v=g.cd.saved[(from+b*BLOCK+k)&8191].to_u64()
+     if n==3 {subWrite8(mut g,to+b*each+k,v)}
+     else if subRead8(mut g,to+b*each+k)!=v {carry(mut g,true);g.cpu.r[0]=0xffff;return}
+    }
+   }
+   g.ticks+=size*each*30
+  }
+  g.cpu.r[0]=size
+  g.cpu.r[1]=kind
+  return
+ }
+ if n==5 {
+  if i==255 {carry(mut g,true);return}
+  dropSave(mut g.cd.saved,i)
+  g.changed=true
+  return
+ }
+ if n==4 {
+  let kind=subRead8(mut g,a+11)
+  let size=subRead(mut g,a+12)
+  if name[0]==0 || size==0 || size>126 {carry(mut g,true);return}
+  let spare=freeBlocks(g.cd.saved)
+  if i!=255 {spare+=savePair(g.cd.saved,lineAt(i)+14)}
+  if size>spare || g.cd.saved[16]>=60 {carry(mut g,true);return}
+  if i!=255 {dropSave(mut g.cd.saved,i)}
+  let from=usedBlocks(g.cd.saved)
+  let e=lineAt(g.cd.saved[16].to_u64())
+  for k in 0..11 {g.cd.saved[e+k]=name[k]}
+  g.cd.saved[e+11]=kind.to_u8()
+  g.cd.saved[e+12]=0
+  g.cd.saved[e+13]=from.to_u8()
+  g.cd.saved[e+14]=0
+  g.cd.saved[e+15]=size.to_u8()
+  g.cd.saved[16]+=1
+  let each:u64=if kind!=0 {32} else {64}
+  for b in 0..size {for k in 0..each {g.cd.saved[(from+b)*BLOCK+k]=subRead8(mut g,to+b*each+k).to_u8()}}
+  g.ticks+=size*each*60
+  g.changed=true
+ }
+}
+
+// Finds where a disc's own program begins. Every disc starts with a fixed
+// block that differs by region, which we step over.
+priv fn discWord(near:Vec<u8>,i:u64)->u64 {(near[528+i].to_u64()<<8)|near[529+i].to_u64()}
+pub fn discEntry(near:Vec<u8>)->u64 {
+ if discWord(near,0)==0x43fa && discWord(near,8)==0x6000 {return 10+discWord(near,10)}
+ if discWord(near,0)==0x43fa && (discWord(near,8)>>8)==0x60 {return 10+(discWord(near,8)&255)}
+ 0x156
+}
+// Which country a disc was made for: Japan 1, America 2, Europe 4.
+pub fn discRegions(near:Vec<u8>)->u64 {
+ if !bootable(near) {return 0}
+ let e=discEntry(near)
+ if e==0x584 {2} else if e==0x56e {4} else {1}
+}
+priv fn discByte(d:Disc,a:u64)->u8 {let i=(a/2048)*2352+16+a%2048;if i<d.near.len() {d.near[i]} else {0}}
+priv fn discLong(d:Disc,a:u64)->u64 {(discByte(d,a).to_u64()<<24)|(discByte(d,a+1).to_u64()<<16)|(discByte(d,a+2).to_u64()<<8)|discByte(d,a+3).to_u64()}
+priv fn loadDisc(mut g:Mega) {
+ let saved=g.cd.saved.clone()
+ for i in 0..0x80000 {g.cd.prg[i]=0}
+ for i in 0..0x40000 {g.cd.word[i]=0}
+ startPcm(mut g.cd.wave)
+ waveAlign(mut g.cd.wave,g.cd.ticks)
+ g.cd.saved=saved
+ for i in 0x32..128 {g.cd.regs[i]=0}
+ g.cd.drawing=false
+ loadSub(mut g.cd)
+ let ip=discLong(g.disc,0x30)
+ let size=discLong(g.disc,0x34)
+ let end:u64=if ip>=0x200 && ip<0x8000 && size<=0x7000 && ip+size>0x800 {if ip+size>0x8000 {0x8000} else {ip+size}} else {0x800}
+ for i in 0..0xfd00 {g.ram[i]=0}
+ for a in 0x200..end {g.ram[a-0x200]=discByte(g.disc,a)}
+ let sp=discLong(g.disc,0x40)
+ let long=discLong(g.disc,0x44)
+ if sp<0x200 || sp>=0x8000 {sp=0x1000}
+ if long==0 || sp+long>0x8000 {long=0x8000-sp}
+ for i in 0..long {g.cd.prg[0x6000+i]=discByte(g.disc,sp+i)}
+ g.cd.regs[2]=0
+ g.cd.regs[3]=1
+ // Clear the picture memory the logo used.
+ g.vdp.ram=Vec.filled<u8>(65536,0)
+ for i in 0..64 {g.vdp.colors[i]=0}
+ g.vdp.list=Vec.filled<u8>(1024,0)
+ readyMain(mut g)
+ g.cd.state=0
+ g.cd.wait=0
+ g.cd.bios.mode=0
+ let c=Cpu68{r:Vec.filled<u64>(16,0)}
+ c.r[15]=0x5e80
+ c.pc=0x200
+ g.cd.cpu=move c
+ g.cd.running=true
+ g.cd.wanted=false
+ g.cd.bios.up=false
+}
+// Runs while no game has control.
+priv fn biosStep(mut g:Mega) {
+ g.ticks+=60
+ // Once per picture, as the hidden lines begin.
+ let below=g.vdp.line>=g.vdp.tall
+ let new=below && g.cd.bios.line==0
+ g.cd.bios.line=if below {1} else {0}
+ if g.cd.stage==6 {
+  if g.cd.bios.up {
+   g.cd.stage=7
+   let entry=discEntry(g.disc.near)
+   for i in 0..16 {g.cpu.r[i]=0}
+   g.cpu.r[15]=0xfffd00
+   // Games count on screen interrupts being on from their first instruction.
+   g.cpu.high=0x20
+   g.cpu.pc=0xff0000+entry
+  } else if new {g.cd.waiting|=4&g.cd.regs[0x33].to_u64()}
+  return
+ }
+ if !new {return}
+ g.cd.bios.frame+=1
+ let playable=g.disc.base==0 && bootable(g.disc.near) && !g.cd.open
+ if g.cd.stage==0 {
+  readyMain(mut g)
+  if g.cd.bios.quick && g.disc.tracks.len()>0 && g.disc.tracks[0].data && !g.cd.open {
+   if playable {g.cd.stage=5} else if g.cd.bios.frame>120 {beginShow(mut g);g.cd.stage=1}
+   return
+  }
+  beginShow(mut g)
+  g.cd.stage=1
+  return
+ }
+ if g.cd.stage==1 {
+  if stepShow(mut g) {
+   if playable {g.cd.stage=5} else {beginPlayer(mut g);g.cd.stage=2}
+  }
+  return
+ }
+ if g.cd.stage==2 {
+  if stepPlayer(mut g) && playable {g.cd.stage=5}
+  return
+ }
+ if g.cd.stage==5 {
+  loadDisc(mut g)
+  g.cd.stage=6
+ }
+}
