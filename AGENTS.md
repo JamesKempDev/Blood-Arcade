@@ -2,11 +2,11 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.19.5, 29 December 2026)
+## Where things stand (0.19.6, 29 December 2026)
 
-- Blood Arcade is a retro game library and player for Windows x64. It covers fifteen systems including Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD and Saturn.
-- `main` holds everything up to 0.18.2. 0.19.0 to 0.19.5 are on `claude/project-thread-h6eo0u` on GitHub. Keep it separate from `main` until the user asks to merge.
-- 0.19.0 is a first, early Saturn with our own BIOS in Blood. 0.19.2 fixes what 74 public homebrew demos showed, and all of them start. 0.19.4 fixes what stopped the first commercial games. Sonic 3D Blast (into Act 1) and Sega Rally (into a race) ran here. Panzer Dragoon Saga still needs the user's try. CLAUDE.md has the notes under 0.19.0, 0.19.2 and 0.19.4. 0.19.5 clears the old picture where Panzer Dragoon Saga asks for it. The user confirmed Sonic 3D Blast and Sega Rally.
+- Blood Arcade is a retro game library and player for Windows x64. It covers fifteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD and Saturn.
+- `main` holds everything up to 0.19.6 (PR 11). Start new work on a branch from it and keep that separate until the user asks to merge.
+- 0.19.0 is a first, early Saturn with our own BIOS in Blood. 0.19.2 fixes what 74 public homebrew demos showed, and all of them start. 0.19.4 fixes what stopped the first commercial games. Sonic 3D Blast (into Act 1) and Sega Rally (into a race) ran here. CLAUDE.md has the notes under 0.19.0, 0.19.2 and 0.19.4. 0.19.5 clears the old picture where Panzer Dragoon Saga asks for it. The user confirmed Sonic 3D Blast, Sega Rally and Panzer Dragoon Saga. 0.19.6 lets the two pictures of the shape chip change in the same frame a game asks, which fixed the opening and start menu of Dragon Force (run here into its first talks, no battle, and not yet confirmed by the user) and makes menus and movement smoother.
 - 0.19.1 fixes three Mega-CD games the user reported. Silpheed was played to the end of a game here. Sonic CD plays on the user's PC. Batman Returns still needs the user's try. 0.19.3 fixes pausing in Silpheed.
 - 0.18.2 adds the drawing calls of our System Card (pcdraw.blood).
 - 0.18.1 fixes Neo Drift Out going back to its menu before a race, and a seam in shrunken Neo Geo scenery.
@@ -15,7 +15,7 @@ This file is a short handoff. **CLAUDE.md is the full one**: it has the source m
 - GBA is experimental. Start with **GB Advance → Comet Cove**. The Windows demo ran at 59.8 FPS with the meter at 100%. The built-in Blood firmware needs no BIOS file. The user reported good graphics in real games and reversed Up and Down in 0.16.0. Version 0.16.1 corrects the GBA keypad conversion. Ask before borrowing one.
 - Confirmed by the user in real games: Final Fight CD (Mega-CD), Metal Gear Solid and Tekken 3 (PlayStation), Super Mario Kart (Super Nintendo). NES and Master System games were reported as working too.
 - The user confirmed that Star Fox and Super Mario World both start in 0.15.5. The next checks are gameplay, sound and save restoration. Start with Star Fox's first stage to exercise Super FX.
-- Not yet reported on: 32X, Virtua Racing, PC Engine, light guns, SA-1 games such as Super Mario RPG, controller vibration.
+- Not yet reported on: 32X, Virtua Racing, PC Engine cartridges, light guns, SA-1 games such as Super Mario RPG, controller vibration.
 
 ## What the user wants
 
@@ -44,7 +44,7 @@ blood test --release
 blood build --release -o "Blood Arcade.exe"
 ```
 
-- All 198 tests passed on Windows for 0.17.1. Of the 202 in 0.17.2, 201 passed on Linux. Of the 210 in 0.18.0, 209 passed there, 211 of the 212 in 0.18.1, 212 of the 213 in 0.18.2, 224 of the 225 in 0.19.0 and 225 of the 226 in 0.19.1 and 226 of the 227 in 0.19.2 and 227 of the 228 in 0.19.3 and 230 of the 231 in 0.19.4 and 231 of the 232 in 0.19.5. The OAuth PKCE test requires Windows libraries.
+- All 198 tests passed on Windows for 0.17.1. Of the 202 in 0.17.2, 201 passed on Linux. Of the 210 in 0.18.0, 209 passed there, 211 of the 212 in 0.18.1, 212 of the 213 in 0.18.2, 224 of the 225 in 0.19.0 and 225 of the 226 in 0.19.1 and 226 of the 227 in 0.19.2 and 227 of the 228 in 0.19.3 and 230 of the 231 in 0.19.4 and 231 of the 232 in 0.19.5 and 232 of the 233 in 0.19.6. The OAuth PKCE test requires Windows libraries.
 - One test: `blood test --release "exact name of the test"`. While fixing something, repeat only what failed.
 - Blood compiles every .blood file below the folder. Do experiments in a copy outside the repo, or a stray file breaks the build.
 
@@ -61,7 +61,7 @@ blood build --release -o "Blood Arcade.exe"
 
 This has worked every time so far:
 
-1. Ask for an **F5 quick save** at the fault. It is `Saves\<key>.orbit`. `.resume` is written on leaving the game. Both are JSON with all processor and memory state. On the PlayStation, Super Nintendo, Game Boy Advance and Neo Geo the first line is a checksum, so skip it.
+1. Ask for an **F5 quick save** at the fault. It is `Saves\<key>.orbit`. `.resume` is written on leaving the game. Both are JSON with all processor and memory state. On the PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD and Saturn the first line is a checksum, so skip it.
 2. Look at where the processors stand and what they wait for. That was enough for Metal Gear Solid, Tekken 3 and the black screen in Super Mario Kart.
 3. If it lasts only a moment, ask for a screen recording and take stills with ffmpeg.
 4. If that is not enough, ask to borrow the game and run it without the window. In a copy of the source, add a temporary test that loads it, sets the buttons and steps through it. For the Super Nintendo: `loadSnes(mut s,rom)`, then `s.pad=...` and `snFrame(mut s)` for each frame, with the picture in `s.fixed.pixels`. Write pictures and logs to files, as test output is cut short. File access needs `provide {std.sys.Host} {f()?}` around a function with `needs {std.sys.Fs} fails {std.sys.IoError}`.
@@ -87,7 +87,7 @@ A save made in an older version can keep the damage of an old fault. Tell the us
 1. Change the version in package.blood, main.blood (two places) and the title of README.md. Update CLAUDE.md (current release, history, number of tests, a section on what was learned) and this file.
 2. Run check, lint and all tests, then build, start the program and play a demo.
 3. Pack a ZIP with every .blood file, README.md and `Blood Arcade.exe`, and look at its contents.
-4. The user's test copies are in `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`, one program per version, such as `Blood Arcade 0.17.1.exe`. Put a new one beside them and leave `Saves`, `orbit.ini` and the JSON files as they are.
+4. The user's test copies are in `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`, one program per version, such as `Blood Arcade 0.19.6.exe`. Put a new one beside them and leave `Saves`, `orbit.ini` and the JSON files as they are.
 
 ## Ideas for what comes next
 

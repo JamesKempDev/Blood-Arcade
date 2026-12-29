@@ -42,6 +42,11 @@ priv fn erase1(mut m:Vec<u16>,r:Vec<u16>) {
   y+=1
  }
 }
+// Many games ask for the clearing only while the screen is dark. The switch is
+// looked at as that time ends, before the interrupt that takes it back.
+priv fn vdp1Dark(mut v:Vdp1) {
+ if (v.reg[0]&8)!=0 && (v.reg[1]&3)==3 && v.turn {erase1(mut v.show,v.reg)}
+}
 // A new picture begins. Tells whether the next list should be drawn.
 priv fn vdp1Swap(mut v:Vdp1)->bool {
  let mode=v.reg[1]&3
@@ -49,9 +54,7 @@ priv fn vdp1Swap(mut v:Vdp1)->bool {
  if v.wipe==2 {v.wipe=1}
  let swap=mode<2 || v.turn
  if !swap {return false}
- // Many games ask for the clearing only while the screen is dark, so the
- // switch is looked at here, as that time ends.
- if mode<2 || (v.reg[0]&8)!=0 {erase1(mut v.show,v.reg)}
+ if mode<2 {erase1(mut v.show,v.reg)}
  v.turn=false
  let old=std.mem.replace(mut v.show,[])
  v.show=std.mem.replace(mut v.draw,[])
