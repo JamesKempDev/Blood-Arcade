@@ -45,7 +45,7 @@ test "Super Nintendo cartridges are told apart by their description" {
  // The maths chip sits in other places on each layout.
  for (size,at,mode,data,status) in [(0x100000u64,0x7fc0u64,0x20u8,0x308000u64,0x30c000u64),(0x200000,0x7fc0,0x20,0x600000,0x604000),(0x80000,0xffc0,0x21,0x006000,0x007000)] {
   let maths=superImage(size,at,mode,5)
-  assert loadSnes(mut s,maths) && snBoardName(maths).ends_with("with DSP") && (snRead(mut s,status)&0x80)!=0
+  assert loadSnes(mut s,maths) && snBoardName(maths).ends_with("with DSP") && snRead(mut s,status)==0 && (snRead(mut s,status)&0x80)!=0
   for b in [0u64,0,0x40,0,0x40] {snWrite(mut s,data,b)}
   assert snRead(mut s,data)==0 && snRead(mut s,data)==0x20 && s.save.len()==8192
  }

@@ -7,7 +7,7 @@ namespace orbit
 // last digit can differ.
 @derive(std.Json)
 pub struct Dsp {
- there:bool=false, command:u64=0, state:u64=0, high:bool=false, held:u64=0, at:u64=0, need:u64=0, give:u64=0, ins:Vec<i64> = [], outs:Vec<i64> = [],
+ there:bool=false, command:u64=0, state:u64=0, high:bool=false, late:bool=false, held:u64=0, at:u64=0, need:u64=0, give:u64=0, ins:Vec<i64> = [], outs:Vec<i64> = [],
  // Three turned systems of axes, nine numbers each.
  axes:Vec<f64> = [],
  // The viewer: place, two angles, the distance to the picture, and the middle
@@ -31,7 +31,12 @@ priv fn wrapPart(v:f64)->i64 {wide16(low32(std.f64.floor(v).to_i64())&65535)}
 priv fn angleOf(v:i64)->f64 {v.to_f64()*0.00009587379924285257}
 priv fn toAngle(v:f64)->i64 {wrapPart(v+0.5)}
 pub fn dspRead(mut d:Dsp,status:bool)->u64 {
- if status {return if d.state==1 || d.high {0x80} else {0x84}}
+ if status {
+  // The status has two halves as well, and the first one is empty. Super Mario
+  // Kart ends the rows of a floor with the 0x8000 it finds here.
+  d.late= !d.late
+  return if d.late {0} else if d.state==0 {0x84} else {0x80}
+ }
  if d.state!=2 {return 0x80}
  let v=low32(d.outs[d.at])&65535
  if !d.high {d.held=v}
@@ -257,7 +262,9 @@ priv fn floorRow(mut d:Dsp) {
  d.outs.push(dsp16(t*k))
  d.outs.push(dsp16(0.0-low*s))
  d.outs.push(dsp16(t*s))
- d.outs.push(dsp16(low*k))
+ // The lowest number would read as the end of the rows.
+ let last=dsp16(low*k)
+ d.outs.push(if last==0-32768 {0-32767} else {last})
 }
 priv fn askDsp(mut d:Dsp,command:u64,ins:Vec<i64>)->Vec<i64> {
  dspWrite(mut d,command)
@@ -311,6 +318,17 @@ test "the maths chip looks at a floor the same way in all its commands" {
  dspWrite(mut d,0)
  dspWrite(mut d,0x80)
  assert d.state==0 && askDsp(mut d,0,[0x4000,0x4000])[0]==0x2000
+ // A game may also end them with the status, read as one number.
+ let _=askDsp(mut d,0x0a,[10])
+ assert d.state==2
+ for _ in 0..4 {
+  let low=dspRead(mut d,true)
+  let all=low|(dspRead(mut d,true)<<8)
+  assert all==0x8000
+  dspWrite(mut d,all&255)
+  dspWrite(mut d,all>>8)
+ }
+ assert d.state==0 && dspRead(mut d,true)==0 && dspRead(mut d,true)>=128
  // Just below the horizon the picture moves up instead of breaking.
  let q=askDsp(mut d,2,[0,0,100,0,256,0,0x3f00])
  assert q[0]>30 && q[1]<0 && q[1]>0-60
