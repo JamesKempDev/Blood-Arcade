@@ -179,7 +179,7 @@ priv fn swapPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
    if openDisc("Games/${a.names[i]}") is .Some(disc) {
     if m.system=="PlayStation" {changePsDisc(mut m.psx,disc.clone())} else {changeDisc(mut m.mega,disc.clone(),false)}
     a.status="Disc in: ${clip(a.titles[i],30)}"
-   } else {a.status="Could not read that disc"}
+   } else {a.status=if missingCopies(a,i).len()>0 {"Start that disc once from the library"} else {"Could not read that disc"}}
    a.swapOpen=false
    return
   }

@@ -1,0 +1,154 @@
+namespace orbit
+
+// Archives made with 7-Zip from our own demos and from the made-up disc of
+// 2,700 numbered sectors, for testing.
+priv fn sevenFixture(parts:Vec<str>)->Vec<u8> {
+ let text=""
+ for part in parts {text.push(part)}
+ let out=Vec.filled<u8>(text.len(),0)
+ let n=std.enc.base64_decode_into(std.bytes.of_str(text),.Standard,mut out) ?? 0
+ out.slice(0,n)
+}
+// LZMA2 with a packed list.
+priv fn sevenOne()->Vec<u8> {
+ sevenFixture([
+  "N3q8ryccAATen/t+vQQAAAAAAABaAAAAAAAAAFO72Xngf/8EtV0AebtGbP8BsF4/lKEcpAx7+LzfRX8VI0uXPt5vYDitIWN+UKbfx6hpL2TXJEp4GmZfBFWcVMsU2VElxMJ7T0AxQulyDfcwpCPmWcbhBtAUadQTsi/3NXSb9JSA0tiCcynbK7dvy6qxJ099gcULvcMFRYO9JalKqrIb12gnL3uYQ6qmcCrFMmos6SUttnIh9frXxDiZ3ZSkywH8grKN9nhPMCT/ScHr9veTw9vXn9Czqasz7IZ42ZP/FB3VfJ90fd77KWzMhZ0qnvRYLTmEkE/e44ksFL/1dF5DV+p4p9XTzPw5MoM6Agpv6LZQbKlmf3kkMvBDKCWonwWfMRVJCJVRK9tNzXSMJ95N6VQJxlRwaZNmtQvKRM7DNeVrb96sHb3RoCB3oIXo8ws+ccLd1hwV0u/6JuukDLpb3iWbbBunYlnbmOUB4I6ZuEkCIEYfRuK0ByKHuDPzistmf4Ffauh9+RudLRgyDPYw7RHmo2uXPi2UCMSZZ1b6tr7L2JgWuwpqoMevjn577n4ix/DGPJQPnkXdwbQe+2smFZmlZsFfeqNGxpTyRnOAtufXif49mmisR7J6xSr6SdZAkCdzaattl/4oP7ats3t1TSEIpljJJEKZtX05IvLQysznHMne94SYOUpLz7QeFRlWH7q5p6ouaWhDwSjMLaCGfJwmMC8J6tDT6Z+VIgek+Bf8/gFJGe4/mWUo6xy3f2WHKPTVpVvNSwBFkNfLnPqrDmdVKinkA9ChiG3cSrzZS74pO60+4v09de7iVCihn5GgwJyRPxw5VGX6HDugs8pc1MCzg/TWE4ImoSz8f3XqRE8RTod7xfysbXMJm13Xhl4ahhFaqZ1AEviQOsEhxt8Z+FZOzo2AxO4bXYlBEW7WIvsVJuYsuqBPlKXAgRxcuZtueTmC0DmhrlVjb3HEv4EGIpuT8nBiCCLpz2kWHZKm",
+  "gdQ2ufNStbvL0GqhmMLckw/795IWvqgMt5GJC+OaXzI4jw8PGL53mpBNTfYD2uOj8kADhMvVijHFb1K1gNRHut9F/2Pq3Xnh7h8Y5zHA7pksEpLXqBWFLThD44S3JAhNCipe2R8CvND6bP7nmYCAYrfL2hSbYDyuBzYRewiqbjUFx9YMh7tHEZRKHA/7WeHOkZx5npR6RUvf6mnTNVOz40wSW/5zjz5kZmBPCPbY3wXd2bS00htp7fjO+zvhGbXGvr4lSSlyEFEZ0H1rDotHjcUyAedVnzpZ8zn34lbXScxr4tshcmkMk/fyG6c8IOq6l66os7DXmcB4EulEa2uOQqlytGIofyhgBSlFcIiK9i6ZoBTDVLHkVyvfr95A2t2/Of5SGKtt1Rm9niwKveeB2n7BEP2lDT1T0zM2HcnhHD+bhMpn7SYKiy2VRaZI9GXOMJzRCEgj8AZDYmUabVpboOcq16N7rVsLM0VdXAMYic6gf5m6i5hTXkWJgU3ecyP5aPtrHIUUIguRjg7YkIgSpl96SArSDOGc+1asTNoTgDh4P72vUTDmrKQC+qssC0Tj5PdhIMS2Jt9wg0lEF+/CYtmgTmTgJgObwrdB/8s7xBzLwwDF4C1chr26MDpjXVsqUZ990LK9i36EAUL18y4AAQQGAAEJhL0ABwsBAAEhIQEGDMAAgAAICgH6OejZAAAFARkJAAAAAAAAAAAAERUAQwBvAHIAYQBsAC4AcwBtAHMAAAAUCgEAO1eHSZuX3QEVBgEAIICAgQAA"
+ ])
+}
+// Two games in one stream, with a plain list.
+priv fn sevenPair()->Vec<u8> {
+ sevenFixture([
+  "N3q8ryccAATV2oDYjQQAAAAAAACeAAAAAAAAAHCylO3g4A8EhV0AAG/ZA7zzoCJtunmpp5UNToexLHbpu+dVQB6WHlNg0BxKN7n8uOjBxjSrnX/FQbLiaScwJTOydazlS6chwSfLw2sojnSee8nRp5nnwv1rKrI4OsdCd+MlKEjNrydcc6ibOUHKm6syJqUN9Ay3BMQ2abZCi0kg2MY88wht7WnYzPUH+9OdP22Y73RobG/VO5wC5YjWrMruWJ3H26OBk/R0tvncTG9U7Dax1yXUJxNSN09ZUQ86URBUirU1uzt9q4SfbH+9SO8F+5Vvri2yUsuaeThRfL8T0h3RMDkdR5TiEovEGpkv7UrsSmYIlkybhVKCk2zE99qo2DNzf4fFJvHzE9QuboGN2c9J5+wV4r3GxvA9WLXecFIEYFrAoQQvCw6K1pL01LuPGQF6gU+z6VGMMza2UMxv09vDoZPobCSHD35vMpToKxeyRj41/ylmcSGoVuE93Q79SFBRcZBojlrAjXWaRfWtdVyGJ4l+jY5LkBMckR4/hFmiwYreFsyWNw24kb2HJ8ug6+0F/iuS8W4j4hzD+CAe7zNNfJ2Xj7Sf98TInW6O7upSPAmXPJ+XUk8EQn/VIknSPUME49YsKleXjX2gxF40VRSHkCxT/QlCeMEAvrNJLkLhNLZkcxkUQHMxWpcWBDWM+fBxQbeHNwByM1S+lQl1b6wpZvyXSGMVXIFKaiZaa5OoutYkZTSahOVG090PCPvBjkSQ5/SqvrQ40UmI6dC20WNvBgO0m69HhP8PJOrfEn1zXqLumSAH4USXJWzcPzdVldwYd98hy/3RPLjTgKa+MKt7pkxobeLTvuKHdt6w2hlw0pGUUUamQi9AcQYNRU2/n8NOrlGbTL5ZguwKF804NJ06mNGr13nz63Zt3hbdjRw11+rA9OtXr+//i6hg1l1HyyuFbgXdqDYGi4WZzDFbnvJ6tkJuxwMnLz2rh+hsbM1b",
+  "C+r8mg/acua5DaqQmDfZ2F0OAggnhA4VzPR5MFYvQt5b4pxlZh6Of4fM9RZ7OPLVv/pr5XNmM38t4qLuEZZ35Y2MAsy0mu+piEMNa7yASRRUBUmbLqDCzIV/KI2oq/+2qMrfSN28CSdfyhbPjkRDUCIe3pziEPzzXs5BqUzDZTzqg0rzjZOfr7dR3ltJ0Dmjgw30m0jyUEiqd4DrfluDXhlaBaPNb+20pFtUeiCdpsaXZ/8BJpnIQ637M0kk4PDjFDkiWaO93hU5Yx5zySkXckhqJUmu04SK56kYgcGuowRn8tMv9UIoWrlihR4iZHMatLY1aMdjB1182W74lakzgJwuLWMWwjIryyJi0irwSLmPXK6WyjZfpFkHQB2em8dk+4k6cgaL4OGLwrfiMumlubn5g5nph1iQU5QTXaSLzetif5E1nZrEEBVNgZrOX+p6v8K0kmeLdHVVvr0Cgp/qP2UAQUz+3GIM5qaQboBLy9M7O3k7/yoWLUzGDLXToVtr+/OJsMwYgrXE9keTWqyMkd3bLArHGfHtXI8YnRtOG+oMJUJY1G/GegifpqxWJRSNVD2j1t4PfhfvtdABqzgAAQQGAAEJhI0ABwsBAAEhIQEIDMAQ4AAIDQIJwACACgGgCVuWz/neHwAABQIZDwAAAAAAAAAAAAAAAAAAABE7AEwAdQBuAGEAcgAgAEQAcgBpAGYAdAAuAGcAYgAAAE4AbwB2AGEAIABEAHIAbwBwAC4AbgBlAHMAAAAZABQSAQA7V4dJm5fdATtXh0mbl90BFQoBACCAgIEggICBAAA="
+ ])
+}
+// A disc packed with LZMA.
+priv fn sevenTale()->Vec<u8> {
+ sevenFixture([
+  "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"
+ ])
+}
+test "cartridges come out of 7z archives, on disk and in memory" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Games")?
+  std.sys.Fs.make_dir_all("far")?
+  std.sys.Fs.write("far/One.7z",sevenOne())?
+  std.sys.Fs.write("Games/Pair.7z",sevenPair())?
+  std.sys.Fs.write("Games/Bad.7z",sevenPair().slice(0,900))?
+  let why=""
+  assert bringIn("far/One.7z","",mut why)=="One.7z" && why.is_empty()
+  std.sys.Fs.write("far/Cut.7z",sevenOne().slice(0,1000))?
+  assert bringIn("far/Cut.7z","",mut why)=="" && why.contains("damaged")
+  let coral=openGame("One.7z",sevenOne())
+  assert coral.name=="coral.sms" && slot(coral.data)==slot(segaDemo(false))
+  assert !sevenCrowded(sevenOne()) && sevenCrowded(sevenPair()) && sevenCrowded(sevenTale())
+  assert openGame("One.7z",sevenTale()).data.is_empty()
+  // The demos themselves are in every list already, so look at the notes.
+  let a=App{names:[]}
+  scan(mut a,5)?
+  assert a.known.len()==3 && a.trouble=="Bad.7z is damaged or not a real 7z file." && a.zips.len()==0 && a.names.len()==DEMOS
+  let i=knownAt(a,openSeven("Games/Pair.7z").id,"Nova Drop.nes")
+  assert a.known[i].system=="NES" && a.known[i].key==slot(nesDemo())
+  assert slot(cartridge("Pair.7z>Nova Drop.nes").data)==slot(nesDemo()) && slot(cartridge("Pair.7z>Lunar Drift.gb").data)==slot(demo(0))
+  assert cartridge("Pair.7z>None.gb").data.is_empty() && cartridge("Bad.7z").data.is_empty()
+  // The notes are kept, and go when the archive does.
+  let b=App{names:[]}
+  readKnown(mut b)
+  assert b.known.len()==3
+  std.sys.Fs.remove("Games/One.7z")?
+  scan(mut b,6)?
+  assert b.known.len()==2
+ }
+}
+test "a disc in a 7z archive plays from a copy that can be made again" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Games")?
+  let data=sevenTale()
+  std.sys.Fs.write("Games/Tale.7z",data)?
+  let a=App{names:[]}
+  scan(mut a,5)?
+  assert a.zips.len()==1 && a.names.len()==DEMOS
+  for _ in 0..60 {if a.zips.len()>0 {readingStep(mut a,5)?}}
+  assert a.zips.len()==0 && !a.unroll.busy && a.names.len()==DEMOS+1
+  let i=a.sel.to_u64()
+  assert a.names[i]=="Tale.7z" && a.titles[i]=="Tale" && a.systems[i]=="Mega-CD" && missingCopies(a,i).len()==0
+  let .Some(found)=openDisc("Games/Tale.7z") else {assert false;return}
+  let d=found.clone()
+  assert d.last==2700 && d.key==a.keys[i]
+  for lba in [0i64,2650,1000,30,2699] {
+   fillDisc(mut d,lba)
+   assert d.ready(lba)
+   let n=lba.to_u64()+150
+   let at=d.view(lba.to_u64())+12
+   assert d.near[at+1].to_u64()==n/75/10*16+n/75%10 && d.near[at+2].to_u64()==n%75/10*16+n%75%10
+  }
+  // The same disc in a ZIP is the same game.
+  std.sys.Fs.write("Games/Zipped.zip",zipFixture())?
+  let r=startReading("Games/Zipped.zip")
+  while stepReading(mut r,SMALL)==0 {}
+  assert (openDisc("Games/Zipped.zip")?? Disc{}).key==d.key
+  std.sys.Fs.remove("Games/Zipped.zip")?
+  // Without its copy the game stays listed, and starting it makes a new one.
+  let id=openSeven("Games/Tale.7z").id
+  dropCopy(id)
+  scan(mut a,7)?
+  assert a.names.len()==DEMOS+1 && a.zips.len()==0
+  i=DEMOS
+  let need=missingCopies(a,i)
+  assert need.len()==1
+  awaitCopies(mut a,i,move need)
+  assert launchReady(mut a)== -1 && a.launch=="Tale.7z"
+  for _ in 0..60 {if a.zips.len()>0 {readingStep(mut a,8)?}}
+  assert launchReady(mut a)==DEMOS.to_i32() && a.launch.is_empty() && openDisc("Games/Tale.7z") is .Some(_)
+  // Too little room drops what was not played for longest, but not a paused game.
+  roomFor(mut a,"",COPIES)
+  assert missingCopies(a,i).len()==1
+  a.zips=["Tale.7z"]
+  for _ in 0..60 {if a.zips.len()>0 {readingStep(mut a,9)?}}
+  a.suspended="Tale.7z"
+  roomFor(mut a,"",COPIES)
+  assert missingCopies(a,i).len()==0
+  std.sys.Fs.remove("Games/Tale.7z")?
+  scan(mut a,9)?
+  assert copies(a).len()==0 && a.known.len()==0 && a.names.len()==DEMOS
+ }
+}
+test "damaged 7z archives are refused without a crash" {
+ provide {std.sys.MemFs} {
+  let one=sevenOne()
+  let good=slot(segaDemo(false))
+  let at:u64=33
+  while at<one.len() {
+   let bad=one.clone()
+   bad[at]^=(1u64<<(at%8)).to_u8()
+   let got=openGame("a.7z",bad).data
+   assert got.is_empty() || slot(got)==good
+   at+=13
+  }
+  // A list that adds up but talks nonsense.
+  let pair=sevenPair()
+  let list=32+littleAt(pair,12,8)
+  at=list
+  let opened:u64=0
+  while at<pair.len() {
+   for v in [0u8,1,127,128,255] {
+    let bad=pair.clone()
+    bad[at]=v
+    let sum=sumOf(bad.slice(list,bad.len()))
+    for k in 0..4 {bad[28+k]=((sum>>(k*8))&255).to_u8()}
+    let s=openWell(Well{data:bad.clone()},bad.len())
+    if s.there {opened+=1;let _=openGame("a.7z",bad);let _=sevenCrowded(bad)}
+   }
+   at+=1
+  }
+  assert opened>0
+ }
+}

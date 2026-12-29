@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine and PlayStation. The current release is **0.12.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine and PlayStation. The current release is **0.13.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation and 0.12.1 a Drive page fix. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix and 0.13.0 7z archives. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150 and 0.12.1 152, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150, 0.12.1 152 and 0.13.0 155, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -63,6 +63,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | bios.blood, routine.blood, show.blood | Our own Mega-CD BIOS: calls, library routines, opening show and CD player |
 | disc.blood, bay.blood, discmenu.blood | Disc images, reading them from files, Mega-CD choices in the player |
 | vault.blood, vaulttest.blood | Discs inside ZIP archives and their index files |
+| seven.blood, sevens.blood, seventest.blood | Unpacking 7z archives, the games in them and copies of discs, tests |
 | chd.blood, lzma.blood, flac.blood, zstd.blood, chdtest.blood | CHD images and their packing |
 | intake.blood, fetch.blood | File picker, copying games in, progress box, disc downloads from Drive |
 | cdtest.blood | A test disc and tests for the 32X and Mega-CD |
@@ -266,6 +267,14 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce and a Psx. Its ki
 
 - In 0.12.0 every way into the signed-in Drive page crashed, because its button positions were lists with nine entries for ten systems. driveSpots in drive.blood now holds one entry per system, and a test compares it with SYSTEMS.
 - The page only draws its buttons with a token. To test it without an account, set a.cloud.token and a.cloud.tried after readPin in a separate copy.
+
+### 0.13.0 7z archives
+
+- The user's files are .7z. seven.blood parses the list and unpacks LZMA, LZMA2, stored data and the delta filter (7-Zip adds it to .wav files by itself). The order of the two coders varies, so crumbFolder goes by which output is unbound. PPMd, BZip2, Deflate, BCJ and passwords are refused with a message from sevenTrouble.
+- The unpacker needs a window as large as the dictionary, often 64 MB, so the note scheme of vault.blood cannot work here. Discs are unpacked to Saves/Discs/7z<id>-<file number>, where the id comes from the first 32 bytes of the archive. COPIES limits their total to 20 GB. roomFor removes the ones not played for longest and spares a paused game and the other discs of its set.
+- archives.json in Saves/Discs remembers key, details and system of each game in an archive (Known), so a scan does not unpack anything twice and a disc without its copy stays listed.
+- a.zips is the queue for both kinds of archive. Starting a disc without its copy puts it first (awaitCopies), and launchReady starts the game when it is there.
+- Checked against archives made by 7-Zip 23 with nine sets of options, by checksum. Unpacking ran at about 28 MB a second on Linux. Under Wine a 470 MB disc took about 30 seconds.
 
 ## Local data and releases
 

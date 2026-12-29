@@ -15,7 +15,7 @@ priv fn trimmedTitle(s:str)->str {
  let bare=s[from..s.len()].clone()
  let name=bare.replace(" (SGB Enhanced)","").replace(" (World)","").replace(" (Rev A)","").replace("_"," ")
  let short=lower(name)
- for ext in [".zip",".nes",".gbc",".gb",".sms",".gg",".md",".gen",".smd",".68k",".32x",".pce",".bin",".cue",".iso",".chd"] {if short.ends_with(ext) && name.len()>ext.len() {return name[0..name.len()-ext.len()].clone()}}
+ for ext in [".zip",".7z",".nes",".gbc",".gb",".sms",".gg",".md",".gen",".smd",".68k",".32x",".pce",".bin",".cue",".iso",".chd"] {if short.ends_with(ext) && name.len()>ext.len() {return name[0..name.len()-ext.len()].clone()}}
  name
 }
 // Labels are looked up every frame, so keep the finished text.

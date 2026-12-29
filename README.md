@@ -1,10 +1,10 @@
-# Blood Arcade 0.12.1 for Windows x64
+# Blood Arcade 0.13.0 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
 ## Play
 
-Blood Arcade plays Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and PC Engine cartridges, and Mega-CD and PlayStation discs. Drop a .gb, .gbc, .nes, .sms, .gg, .md, .32x, .pce, .cue, .chd, .iso or .zip onto the library, or click **Add games** and pick files. They are copied into Games. You can also copy files there yourself and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. A ZIP must contain exactly one cartridge game, or one or more discs, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32. Files that hold no game are not listed. File imports skip identical filenames. Use simple ASCII filenames.
+Blood Arcade plays Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and PC Engine cartridges, and Mega-CD and PlayStation discs. Drop a .gb, .gbc, .nes, .sms, .gg, .md, .32x, .pce, .cue, .chd, .iso, .zip or .7z onto the library, or click **Add games** and pick files. They are copied into Games. You can also copy files there yourself and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. A ZIP must contain exactly one cartridge game, or one or more discs, stored or DEFLATE compressed, without encryption. A 7z archive can hold any number of cartridge games, and each is listed on its own. It can be packed with LZMA, LZMA2 or not at all, which is what 7-Zip does unless told otherwise. Archives with a password, or packed with PPMd, BZip2 or Deflate, are refused with a message. Archive contents are checked against CRC32. Files that hold no game are not listed. File imports skip identical filenames. Use simple ASCII filenames.
 
 Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo, Nova Drop is for the NES, Coral Dive for the Master System, Ember Run for the Game Gear, Aurora Reef for the Mega Drive, Solar Drift for the 32X Neon Orchard for the PC Engine and Crystal Run for the PlayStation. Disc Player starts the Mega-CD without a disc.
 
@@ -69,6 +69,7 @@ These choices are kept for each game in nes.local.json and more.local.json besid
 Click **Add games** and pick a disc, or drop it onto the library. Blood Arcade reads:
 
 - **.zip** with a disc inside. It stays zipped and plays from the archive. A new one is read through once first, about five seconds for a full disc, with progress in the sidebar. This also checks it for damage. A small index in Saves/Discs, up to 3% of the size of the disc, lets the game jump to any place. It is made again if you delete it.
+- **.7z** with a disc inside. The archive stays as it is, but 7z can only be read from its start, so the disc plays from an unpacked copy in Saves/Discs. Making it takes about half a minute for a full disc, with progress in the sidebar. The copies together stay under 20 GB. Beyond that, those not played for longest are removed, and starting such a game unpacks it again first. Removing the archive from Games removes its copy too. If disk space matters, .chd and .zip need no copy.
 - **.chd** version 5 CD images, with any of the usual kinds of packing. Images that depend on a parent file are not read.
 - **.cue** with its .bin or .wav files. Picking the .cue brings the others along. In Games they can be in a folder of their own.
 - **.iso**, without music.
@@ -88,7 +89,7 @@ Each game has its own 8 KB of save memory, so it never fills up with other games
 
 ## PlayStation discs
 
-Add PlayStation discs the same way as Mega-CD discs: **.zip**, **.chd**, **.cue** with its .bin files, or **.iso**. The disc itself says which console it is for. No original firmware is needed. Blood Arcade starts discs with its own program, written from scratch in Blood, and plays games from Japan, America and Europe without any setting. European discs run at 50 Hz unless you choose otherwise.
+Add PlayStation discs the same way as Mega-CD discs: **.zip**, **.7z**, **.chd**, **.cue** with its .bin files, or **.iso**. The disc itself says which console it is for. No original firmware is needed. Blood Arcade starts discs with its own program, written from scratch in Blood, and plays games from Japan, America and Europe without any setting. European discs run at 50 Hz unless you choose otherwise.
 
 Press **F7** during a PlayStation game for these choices:
 
@@ -181,7 +182,7 @@ The extra sound channels of MMC5, VRC6, VRC7, Namco 163 and Sunsoft 5B are inclu
 
 ### Master System and Game Gear
 
-Reads .sms and .gg files from 8 KB to 4 MB, with or without a 512-byte copier header. Supported cartridges are plain ones, the Sega board with its battery RAM, the Codemasters board and the common Korean board. The file extension decides the system. A ZIP goes by the name inside it. Pictures of 192, 224 and 240 lines work, as does the older picture mode that a few early games use. A name containing (Japan) makes the console report itself as a Japanese one.
+Reads .sms and .gg files from 8 KB to 4 MB, with or without a 512-byte copier header. Supported cartridges are plain ones, the Sega board with its battery RAM, the Codemasters board and the common Korean board. The file extension decides the system. An archive goes by the name inside it. Pictures of 192, 224 and 240 lines work, as does the older picture mode that a few early games use. A name containing (Japan) makes the console report itself as a Japanese one.
 
 The FM sound unit and the Light Phaser are supported. Not supported: the paddle and 3-D glasses, the Game Gear link cable and the few baseball games that save to a special memory chip. No firmware is needed or used.
 
@@ -240,6 +241,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - serial.blood is the save memory chip of some Mega Drive games. opll.blood is the small FM chip of the Master System sound unit and the VRC7 board. guns.blood holds the Sega light guns.
 - pce.blood holds the PC Engine memory, ports, cartridge boards and controllers. huc.blood, vdc.blood and wsg.blood hold its processor, picture and sound. pcestate.blood handles snapshots and save files. pcedemo.blood is the Neon Orchard cartridge, and pcetest.blood holds tests.
 - psx.blood holds the PlayStation memory, interrupts, timers, transfers and frame loop. mips.blood is its processor, gte.blood the 3D maths, psgpu.blood the graphics, psspu.blood the sound, psmdec.blood the films, pscd.blood the disc drive and psport.blood the controllers and memory cards. kernel.blood and kernfile.blood are the built-in start-up program, and psshow.blood its opening show. psstate.blood handles snapshots, memory card files and starting discs. psdemo.blood is Crystal Run, and psxtest.blood holds tests.
+- seven.blood unpacks 7z archives. sevens.blood lists the games in them and looks after the unpacked copies of discs. seventest.blood holds tests.
 - vault.blood plays discs from inside ZIP archives. chd.blood reads CHD images with lzma.blood, flac.blood and zstd.blood. intake.blood holds the file picker and copies new games in. fetch.blood downloads discs from Google Drive.
 - cd.blood holds the Mega-CD memory, drive and interrupts, stamp.blood its scaling unit and wave.blood its sample chip. bios.blood and routine.blood are the built-in start-up program and its library, and show.blood the opening show and CD player. disc.blood understands disc images, bay.blood reads them from Windows and discmenu.blood holds the Mega-CD choices. cdtest.blood holds tests for both add-ons.
 - cartridge.blood and save.blood handle banking, RTC, battery files and states.

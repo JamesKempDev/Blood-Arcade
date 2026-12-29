@@ -1,0 +1,292 @@
+namespace orbit
+
+// Games inside 7z archives. Cartridges are unpacked in memory. A disc game
+// jumps about, which 7z cannot do, so it plays from a private copy in
+// Saves/Discs. The archive stays as it is. The oldest copies go when they take
+// too much room, and are made again when their game is started.
+@derive(std.Json)
+pub struct Known {id:str="",name:str="",key:str="",meta:str="",system:str="",used:u64=0}
+const KNOWN:str="Saves/Discs/archives.json"
+const COPIES:u64=21474836480
+priv fn isSeven(name:str)->bool {name.lower().ends_with(".7z")}
+// The archive a library name belongs to, and the file inside it if named.
+priv fn archiveOf(name:str)->str {name[0..insideZip(name)].clone()}
+priv fn insideOf(name:str)->str {let n=insideZip(name);if n<name.len() {name[n+1..name.len()].clone()} else {""}}
+priv fn sevenDiscs(s:Seven)->Vec<str> {
+ let list=Vec.new<ZipEntry>()
+ for f in s.files {list.push(ZipEntry{name:f.name.clone(),size:f.size})}
+ zipDiscs(list)
+}
+priv fn sevenParts(s:Seven)->Vec<u64> {
+ let out=Vec.new<u64>()
+ for i in 0..s.files.len() {if s.files[i].size>0 && discPart(ZipEntry{name:s.files[i].name.clone()}) {out.push(i)}}
+ out
+}
+priv fn sevenGames(s:Seven)->Vec<u64> {
+ let out=Vec.new<u64>()
+ for i in 0..s.files.len() {
+  let n=s.files[i].size
+  if n>=8192 && n<=8388608 && gameEnding(s.files[i].name.lower()) && !fileOf(s.files[i].name).starts_with(".") {out.push(i)}
+ }
+ out
+}
+// Says what is wrong with an archive, or nothing if its games can be read.
+priv fn sevenTrouble(s:Seven)->str {
+ if !s.there {return "is damaged or not a real 7z file"}
+ let want=if sevenDiscs(s).len()>0 {sevenParts(s)} else {sevenGames(s)}
+ if want.len()==0 {return "has no game Blood Arcade can read"}
+ for i in want {
+  let kind=s.folders[s.files[i].folder].kind
+  if kind==S7_LOCKED {return "needs a password"}
+  if kind==S7_UNKNOWN {return "is packed in a rare way. Pack it again with LZMA2"}
+ }
+ ""
+}
+priv fn sevenCopied(s:Seven)->bool needs {std.sys.Fs} {
+ for i in sevenParts(s) {if sizeOf("${s.id}-$i")!=s.files[i].size {return false}}
+ true
+}
+// Finds the working copy of one file for the disc reader.
+priv fn sevenPack(mut p:Pack,name:str) needs {std.sys.Fs} {
+ let s=openSeven(p.zip)
+ for i in 0..s.files.len() {
+  if s.files[i].name.lower()!=name || sizeOf("${s.id}-$i")!=s.files[i].size {continue}
+  p.copy="${s.id}-$i"
+  p.entry.size=s.files[i].size
+  return
+ }
+}
+// One cartridge out of an archive, the first if no name is given.
+priv fn sevenGame(move w:Well,size:u64,inside:str)->Loaded needs {std.sys.Fs} {
+ let s=openWell(w,size)
+ if !sevenTrouble(s).is_empty() || sevenDiscs(s).len()>0 {return Loaded{}}
+ for i in sevenGames(s) {
+  let name=s.files[i].name.clone()
+  if !inside.is_empty() && name!=inside {continue}
+  let u=startUnroll(move w,move s,[i],"")
+  let state:u64=0
+  while state==0 {state=stepUnroll(mut u,CRUSHED)}
+  if state!=1 {return Loaded{}}
+  return Loaded{data:std.mem.replace(mut u.made[0],[]),name:lower(name)}
+ }
+ Loaded{}
+}
+// Discs and collections from Drive are fetched to the PC instead of memory.
+priv fn sevenCrowded(data:Vec<u8>)->bool needs {std.sys.Fs} {
+ let s=openWell(Well{data:data.clone()},data.len())
+ sevenTrouble(s).is_empty() && (sevenDiscs(s).len()>0 || sevenGames(s).len()>1)
+}
+priv fn knownAt(a:App,id:str,name:str)->u64 {
+ for i in 0..a.known.len() {if a.known[i].id==id && a.known[i].name==name {return i}}
+ a.known.len()
+}
+priv fn readKnown(mut a:App) needs {std.sys.Fs} {
+ a.known=std.json.decode<Vec<Known>>(std.sys.Fs.read_text(KNOWN) ?? "") ?? []
+}
+priv fn storeKnown(mut a:App) needs {std.sys.Fs} {
+ if !a.fresh {return}
+ a.fresh=false
+ if !(try std.sys.Fs.make_dir_all("Saves/Discs")).is_ok() {return}
+ if !(try std.sys.Fs.write(KNOWN,std.bytes.of_str(std.json.encode(a.known)))).is_ok() {a.fresh=true}
+}
+priv fn learn(mut a:App,move k:Known) {
+ let i=knownAt(a,k.id,k.name)
+ if i<a.known.len() {a.known[i]=move k} else {a.known.push(move k)}
+ a.fresh=true
+}
+// Notes the cartridges that have come out so far.
+priv fn learnMade(mut a:App,mut u:Unroll,mut next:u64) {
+ for i in 0..u.made.len() {
+  let data=std.mem.replace(mut u.made[i],[])
+  let name=u.box.files[u.want[next]].name.clone()
+  next+=1
+  let k=Known{id:u.box.id.clone(),name:name.clone()}
+  if !strayFile(name,data) {
+   k.system=systemOf(data,lower(name))
+   k.key=slot(data)
+   k.meta=describe(data,k.system)
+  }
+  learn(mut a,move k)
+ }
+ u.made=[]
+}
+priv fn learnDiscs(mut a:App,archive:str,s:Seven,now:u64) needs {std.sys.Fs} {
+ for n in sevenDiscs(s) {
+  let k=Known{id:s.id.clone(),name:n.clone(),key:slot(std.bytes.of_str("$archive>$n")),meta:"Some of this disc's files are missing",system:"Mega-CD",used:now}
+  if openDisc("Games/$archive>$n") is .Some(d) {
+   k.key=d.key.clone()
+   k.meta=discMeta(d)
+   if psDisc(d.near) {k.system="PlayStation"}
+  }
+  learn(mut a,move k)
+ }
+}
+priv struct Row {name:str,at:u64}
+// What the library shows for an archive. New ones join the queue, apart from a
+// few small ones that are quick to read. spare counts the bytes left for those.
+priv fn sevenRows(mut a:App,archive:str,mut spare:u64,mut ids:Vec<str>,now:u64)->Vec<Row> needs {std.sys.Fs} {
+ let s=openSeven("Games/$archive")
+ let out=Vec.new<Row>()
+ if s.there {ids.push(s.id.clone())}
+ if a.tried.contains(archive) {return out}
+ let bad=sevenTrouble(s)
+ if !bad.is_empty() {
+  a.tried.push(archive.clone())
+  a.trouble="${clip(archive,40)} $bad."
+  return out
+ }
+ let discs=sevenDiscs(s)
+ let games=sevenGames(s)
+ let inside=if discs.len()>0 {discs.clone()} else {Vec.new<str>()}
+ if discs.len()==0 {for i in games {inside.push(s.files[i].name.clone())}}
+ let missing=false
+ for n in inside {if knownAt(a,s.id,n)>=a.known.len() {missing=true}}
+ if missing && discs.len()>0 && sevenCopied(s) {learnDiscs(mut a,archive,s,now);missing=false}
+ let id=s.id.clone()
+ if missing {
+  let size:u64=0
+  for i in games {if s.files[i].from+s.files[i].size>size {size=s.files[i].from+s.files[i].size}}
+  if discs.len()>0 || size>spare || games.len()>8 {
+   if !a.zips.contains(archive) {a.zips.push(archive.clone())}
+   return out
+  }
+  spare-=size
+  let u=startUnroll(Well{path:"Games/$archive"},move s,move games,"")
+  let state:u64=0
+  let next:u64=0
+  while state==0 {state=stepUnroll(mut u,CRUSHED);learnMade(mut a,mut u,mut next)}
+  if state!=1 {a.tried.push(archive.clone());return out}
+ }
+ for n in inside {
+  let at=knownAt(a,id,n)
+  if at<a.known.len() && !a.known[at].system.is_empty() {out.push(Row{name:if inside.len()==1 {archive.clone()} else {"$archive>$n"},at})}
+ }
+ out
+}
+// Works on the first archive of the queue. Returns 0 while there is more to do,
+// 1 when it is ready and 2 when it cannot be used.
+priv fn sevenStep(mut a:App,now:u64,mut why:str)->u64 needs {std.sys.Fs} {
+ let archive=a.zips[0].clone()
+ if !a.unroll.busy {
+  let s=openSeven("Games/$archive")
+  why=sevenTrouble(s)
+  if !why.is_empty() {return 2}
+  let disc=sevenDiscs(s).len()>0
+  if disc && !(try std.sys.Fs.make_dir_all("Saves/Discs")).is_ok() {why="could not be unpacked. Check disk space";return 2}
+  let want=if disc {sevenParts(s)} else {sevenGames(s)}
+  let to=if disc {s.id.clone()} else {""}
+  a.unroll=startUnroll(Well{path:"Games/$archive"},move s,move want,to)
+  a.unroll.busy=true
+  a.learned=0
+  if disc {roomFor(mut a,to,a.unroll.whole)}
+ }
+ let u=std.mem.replace(mut a.unroll,Unroll{})
+ let state=stepUnroll(mut u,CRUSHED)
+ let next=a.learned
+ learnMade(mut a,mut u,mut next)
+ a.learned=next
+ if state==0 {a.unroll=move u;return 0}
+ if state==2 {
+  why="could not be unpacked. It may be damaged, or the disk is full"
+  if !u.to.is_empty() {dropCopy(u.to)}
+  return 2
+ }
+ if !u.to.is_empty() {learnDiscs(mut a,archive,u.box,now)} else {a.stale=true}
+ 1
+}
+// The archives a disc still needs before it can start: its own and those of
+// the other discs of the same game.
+priv fn missingCopies(a:App,i:u64)->Vec<str> needs {std.sys.Fs} {
+ let out=Vec.new<str>()
+ if i<DEMOS || !onDisc(a,i) {return out}
+ let group=setName(a.folded[i])
+ for j in DEMOS..a.names.len() {
+  let archive=archiveOf(a.names[j])
+  if (j!=i && (group.is_empty() || a.systems[j]!=a.systems[i] || setName(a.folded[j])!=group)) || !isSeven(archive) || out.contains(archive) {continue}
+  let s=openSeven("Games/$archive")
+  if s.there && !sevenCopied(s) {out.push(archive)}
+ }
+ out
+}
+// Puts the missing copies first in the queue. The game starts when they are done.
+priv fn awaitCopies(mut a:App,i:u64,move need:Vec<str>) {
+ let all=Vec.new<str>()
+ let busy=a.unroll.busy || a.reading.busy()
+ if busy {all.push(a.zips[0].clone())}
+ for n in need {if !all.contains(n) {all.push(n.clone())}}
+ for n in a.zips {if !all.contains(n) {all.push(n.clone())}}
+ a.zips=move all
+ a.launch=a.names[i].clone()
+}
+// The game that was waiting for its copy, once that is there.
+priv fn launchReady(mut a:App)->i32 needs {std.sys.Fs} {
+ if a.launch.is_empty() || a.unroll.busy || a.reading.busy() {return -1}
+ for i in 0..a.names.len() {
+  if a.names[i]!=a.launch {continue}
+  let need=missingCopies(a,i)
+  for n in need {if a.zips.contains(n) {return -1}}
+  a.launch=""
+  return if need.len()==0 {i.to_i32()} else {-1}
+ }
+ a.launch=""
+ -1
+}
+priv fn touchKnown(mut a:App,i:u64,now:u64) needs {std.sys.Fs} {
+ for k in 0..a.known.len() {if a.known[k].key==a.keys[i] {a.known[k].used=now;a.fresh=true}}
+ storeKnown(mut a)
+}
+priv struct Copied {id:str,size:u64,used:u64}
+priv fn copies(a:App)->Vec<Copied> needs {std.sys.Fs} {
+ let out=Vec.new<Copied>()
+ for e in std.sys.Fs.list("Saves/Discs") ?? [] {
+  if !e.name.starts_with("7z") {continue}
+  let cut:u64=0
+  for i in 0..e.name.len() {if e.name.byte(i)==45 {cut=i}}
+  if cut==0 {continue}
+  let id="Saves/Discs/${e.name[0..cut]}"
+  let size=sizeOf("Saves/Discs/${e.name}")
+  let found=false
+  for c in 0..out.len() {if out[c].id==id {out[c].size+=size;found=true}}
+  if found {continue}
+  let used:u64=0
+  for k in a.known {if k.id==id && k.used>used {used=k.used}}
+  out.push(Copied{id:id,size,used})
+ }
+ out
+}
+priv fn dropCopy(id:str) needs {std.sys.Fs} {
+ for e in std.sys.Fs.list("Saves/Discs") ?? [] {if "Saves/Discs/${e.name}".starts_with("$id-") {let _=sweepAway("Saves/Discs/${e.name}")}}
+}
+// Makes room for a new copy by removing those not played for longest. A game
+// that is only paused, or about to start, keeps its own.
+priv fn roomFor(mut a:App,mine:str,size:u64) needs {std.sys.Fs} {
+ let all=copies(a)
+ let total=size
+ let keep:Vec<str> = [mine.clone()]
+ for i in DEMOS..a.names.len() {
+  if !isSeven(archiveOf(a.names[i])) || (a.names[i]!=a.suspended && a.names[i]!=a.launch) {continue}
+  let group=setName(a.folded[i])
+  for j in DEMOS..a.names.len() {
+   if j!=i && (group.is_empty() || setName(a.folded[j])!=group) {continue}
+   for k in a.known {if k.key==a.keys[j] {keep.push(k.id.clone())}}
+  }
+ }
+ for c in all {if c.id!=mine {total+=c.size}}
+ while total>COPIES {
+  let old=all.len()
+  for i in 0..all.len() {if !keep.contains(all[i].id) && (old==all.len() || all[i].used<all[old].used) {old=i}}
+  if old==all.len() {break}
+  dropCopy(all[old].id)
+  total-=all[old].size
+  keep.push(all[old].id.clone())
+ }
+}
+// Forgets archives that have left the Games folder, with their copies.
+priv fn sweepCopies(mut a:App,ids:Vec<str>) needs {std.sys.Fs} {
+ for c in copies(a) {if !ids.contains(c.id) {dropCopy(c.id)}}
+ let left=Vec.new<Known>()
+ let old=std.mem.replace(mut a.known,[])
+ for k in old {if ids.contains(k.id) {left.push(Known{id:k.id.clone(),name:k.name.clone(),key:k.key.clone(),meta:k.meta.clone(),system:k.system.clone(),used:k.used})} else {a.fresh=true}}
+ a.known=move left
+ storeKnown(mut a)
+}

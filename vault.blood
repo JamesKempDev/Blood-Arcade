@@ -14,7 +14,7 @@ pub struct Note {at:u64=0, hold:u64=0, held:u64=0, out:u64=0}
 @derive(std.Json)
 pub struct Slice {pack:u64=0, note:u64=0, data:Vec<u8> = []}
 @derive(std.Json)
-pub struct Pack {path:str="", zip:str="", entry:ZipEntry=ZipEntry{}, notes:Vec<Note> = []}
+pub struct Pack {path:str="", zip:str="", copy:str="", entry:ZipEntry=ZipEntry{}, notes:Vec<Note> = []}
 @derive(std.Json)
 pub struct Vault {packs:Vec<Pack> = [], slices:Vec<Slice> = [], next:u64=0}
 struct Flow {path:str="", at:u64=0, end:u64=0, data:Vec<u8> = [], pos:u64=0, hold:u64=0, held:u64=0, dry:bool=false}
@@ -320,6 +320,11 @@ priv fn packOf(mut v:Vault,path:str)->u64 needs {std.sys.Fs} {
  let mark=insideZip(path)
  p.zip=path[0..mark].clone()
  let name=path[mark+1..path.len()].lower()
+ if isSeven(p.zip) {
+  sevenPack(mut p,name)
+  v.packs.push(move p)
+  return v.packs.len()-1
+ }
  for e in zipList(p.zip) {
   if e.name.lower()!=name || (e.method!=0 && e.method!=8) {continue}
   let from=packedAt(p.zip,e)
@@ -360,6 +365,7 @@ pub fn vaultPiece(mut v:Vault,path:str,from:u64,bytes:u64)->Vec<u8> needs {std.s
  let i=packOf(mut v,path)
  let size=v.packs[i].entry.size
  if from>=size {return []}
+ if !v.packs[i].copy.is_empty() {return piece(v.packs[i].copy,from,bytes)}
  let end=if from+bytes>size {size} else {from+bytes}
  if v.packs[i].entry.method==0 {return piece(v.packs[i].zip,v.packs[i].notes[0].at+from,end-from)}
  let out=Vec.with_capacity<u8>(end-from)
@@ -380,7 +386,7 @@ pub fn vaultPiece(mut v:Vault,path:str,from:u64,bytes:u64)->Vec<u8> needs {std.s
 }
 // The first disc of an archive stands for the archive itself.
 priv fn insidePath(path:str)->str needs {std.sys.Fs} {
- if !path.lower().ends_with(".zip") {return path.clone()}
- let all=zipDiscs(zipList(path))
+ if !path.lower().ends_with(".zip") && !isSeven(path) {return path.clone()}
+ let all=if isSeven(path) {sevenDiscs(openSeven(path))} else {zipDiscs(zipList(path))}
  if all.len()==0 {path.clone()} else {"$path>${all[0]}"}
 }
