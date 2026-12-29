@@ -1,4 +1,4 @@
-# Blood Arcade 0.18.0 for Windows x64
+# Blood Arcade 0.18.1 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -264,7 +264,7 @@ Press **Enter** for P1 Start or **P** for P2 Start. Open **F6 → Neo Geo** to c
 
 Games default to the AES home console. To try the MVS arcade board, press **F7**, change **Machine**, return to the library and choose **Details → Restart**. In MVS, tap **Shift** for a P1 coin or **Y** for a P2 coin, then press that player’s Start. On a controller, release **Back** before pressing **Start** to avoid pausing. The choice is saved per game. Snapshots from one mode cannot load in the other. Battery data and the virtual card are local to the cartridge.
 
-Metal Slug X, Neo Drift Out, Pulstar and Alpha Mission II start and play as a home console and as an arcade machine. Other games may still stall or show wrong pictures or sound. Encrypted games, special boards and sets that need another set are refused.
+Metal Slug X, Neo Drift Out, Pulstar and Alpha Mission II start and play as a home console and as an arcade machine. If you saved Neo Drift Out in a version before 0.18.1, use Restart once, or it still goes back to its menu before a race. Other games may still stall or show wrong pictures or sound. Encrypted games, special boards and sets that need another set are refused.
 
 ### Game Boy Advance
 

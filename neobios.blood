@@ -82,7 +82,13 @@ priv fn neoBios(mut g:Mega) {
   g.ram[0xfd94]=1;g.ram[0xfd9a]=1
   let dip=ngLong(g.fixed.cart.program,0x11a)
   if dip!=0 && dip+32<=g.fixed.cart.program.len() {
-   for i in 0..16 {g.ram[0xfd84+i]=g.fixed.cart.program[dip+16+i]}
+   // Two times and two counts, as they are. Ten choices follow, each with
+   // the usual one in the high digit and how many there are in the low one.
+   // Games want the number of the choice alone.
+   for i in 0..16 {
+    let v=g.fixed.cart.program[dip+16+i]
+    g.ram[0xfd84+i]=if i<6 {v} else {v>>4}
+   }
   }
   ngCredits(mut g)
   if arcade && ngKnown(mut g) {let _=ngScores(mut g,false);ngUser(mut g,2)} else {ngUser(mut g,0)}
@@ -194,13 +200,13 @@ priv fn ngCard(mut g:Mega)->u64 {
 // Returns whether this game has been here before, and enters it if not.
 priv fn ngKnown(mut g:Mega)->bool {
  let number=ngWord(g.fixed.cart.program,0x108)
+ for i in 0..16 {g.sram[0x220+i]=g.ram[0xfd84+i]}
  if ngWord(g.sram,0x124)==number && ngWord(g.sram,0x10)==0x4241 {return true}
  let name="BACKUP RAM OK !"
  for i in 0..15 {g.sram[0x10+i]=name.byte(i)}
  ngPut(mut g.sram,0x124,number)
  for i in 1..8 {ngPut(mut g.sram,0x124+4*i,0);ngPut(mut g.sram,0x126+4*i,65535)}
  ngPut(mut g.sram,0x126,0)
- for i in 0..16 {g.sram[0x220+i]=g.ram[0xfd84+i]}
  g.changed=true
  // Saves of 0.17 kept the block behind the memory card.
  if g.sram[71712]!=1 {return false}

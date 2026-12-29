@@ -283,3 +283,27 @@ test "Neo Geo arcade board starts over when its watchdog is not fed" {
  for _ in 0..20 {neoFrame(mut g)}
  assert g.ram[0x110]==1 && g.ram[0xfdae]==2 && ngWord(g.sram,0x124)==1
 }
+test "Neo Geo games get the number of each setting and not its description" {
+ let r=neoDemo()
+ let at:u64=0x3d00
+ ngPutLong(mut r,4096+0x11a,at)
+ let bytes:Vec<u64> = [255,255,255,255,255,255,0x38,0x12,0x02,0,0,0,0,0,0,0]
+ for i in 0..8 {ngPut(mut r,4096+at+16+2*i,bytes[2*i]*256+bytes[2*i+1])}
+ let g=Mega{}
+ assert loadNeo(mut g,r)
+ neoMode(mut g,true)
+ neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0xfd84]==255 && g.ram[0xfd89]==255
+ assert g.ram[0xfd8a]==3 && g.ram[0xfd8b]==1 && g.ram[0xfd8c]==0
+ assert g.sram[0x226]==3
+}
+test "Neo Geo shrunken columns are drawn from both ends and repeat without a seam" {
+ // Full size leaves every line in its place.
+ for i in 0..256 {assert ngShrunk(i,256,false)==i && ngShrunk(i,256,true)==i}
+ // Half size: the first half is over after 128 lines, or repeats.
+ assert ngShrunk(127,128,false)==254 && ngShrunk(128,128,false)==512
+ assert ngShrunk(128,128,true)==257 && ngShrunk(255,128,true)==511
+ // Going up from the top of the column continues at its end.
+ for i in 0..256 {assert 511-ngShrunk(i,194,true)<512}
+ assert ngShrunk(0,194,true)==0 && 511-ngShrunk(0,194,true)==511
+}

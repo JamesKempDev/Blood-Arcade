@@ -2,10 +2,11 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.18.0, 29 December 2026)
+## Where things stand (0.18.1, 29 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers fourteen systems including Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo and PC Engine CD.
-- 0.18.0 is on `claude/project-thread-h6eo0u` on GitHub and holds everything from `feature/neo-geo-0.17.0` too. Keep it separate from `main` until the user asks to merge.
+- 0.18.1 is on `claude/project-thread-h6eo0u` on GitHub and holds everything from `feature/neo-geo-0.17.0` too. Keep it separate from `main` until the user asks to merge.
+- 0.18.1 fixes Neo Drift Out going back to its menu before a race, and a seam in shrunken Neo Geo scenery.
 - PC Engine CD is new in 0.18.0, with our own System Card in Blood. Only public test programs and our demo Paper Harbour have run, no commercial game. CLAUDE.md has the notes under 0.18.0.
 - Neo Geo is experimental. Try **Neo Geo → Sky Relay**. Move with the arrows and fire with Z. F7 selects AES or MVS for the next restart. Metal Slug X, Neo Drift Out, Pulstar and Alpha Mission II start and play here since 0.17.2, at home and as arcade machine. F6 → Neo Geo includes both Start keys (Enter / P) and Select or Coin keys (Shift / Y). The second profile is shared. Ask before borrowing one.
 - GBA is experimental. Start with **GB Advance → Comet Cove**. The Windows demo ran at 59.8 FPS with the meter at 100%. The built-in Blood firmware needs no BIOS file. The user reported good graphics in real games and reversed Up and Down in 0.16.0. Version 0.16.1 corrects the GBA keypad conversion. Ask before borrowing one.
@@ -40,7 +41,7 @@ blood test --release
 blood build --release -o "Blood Arcade.exe"
 ```
 
-- All 198 tests passed on Windows for 0.17.1. Of the 202 in 0.17.2, 201 passed on Linux. Of the 210 in 0.18.0, 209 passed there. The OAuth PKCE test requires Windows libraries.
+- All 198 tests passed on Windows for 0.17.1. Of the 202 in 0.17.2, 201 passed on Linux. Of the 210 in 0.18.0, 209 passed there, and 211 of the 212 in 0.18.1. The OAuth PKCE test requires Windows libraries.
 - One test: `blood test --release "exact name of the test"`. While fixing something, repeat only what failed.
 - Blood compiles every .blood file below the folder. Do experiments in a copy outside the repo, or a stray file breaks the build.
 
