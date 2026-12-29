@@ -1,5 +1,7 @@
 namespace orbit
 priv extern service Win {
+ fn process()->u64 = "GetCurrentProcess"
+ fn times(h:u64,@ptr mut born:[u64],@ptr mut endTime:[u64],@ptr mut kernel:[u64],@ptr mut user:[u64])->i32 = "GetProcessTimes"
  fn monitor(h:u64,flags:u32)->u64 = "MonitorFromWindow"
  fn bounds(m:u64,@ptr mut r:[i32])->i32 = "GetMonitorInfoW"
  fn placement(h:u64,@ptr mut r:[i32])->i32 = "GetWindowPlacement"
@@ -80,6 +82,7 @@ priv fn down(k:i32)->bool needs {Win} { (Win.key(k)&32768)!=0 }
 @derive(std.Json)
 priv struct Record {key:str, name:str, cloud:str="", system:str="", played:u64=0, touched:u64=0}
 priv struct App {
+ lab:Lab=Lab{},
  graphics:bool=false,setup:bool=false,sharp:i32=4,floors:bool=true,steady:bool=true,rumble:bool=true,nes:Setup=Setup{},setups:Vec<Setup> = [],pads:Vec<PadChoice> = [],wanted:Wanted=Wanted{},setupChanged:bool=false,swapPads:bool=false,fx:Effects=Effects{},display:Display=Display{},settings:bool=false,full:bool=false,card:bool=true,cardName:str="",
  shelf:Shelf=Shelf{},rewinding:bool=false,rewindWait:u64=0,
  profiles:Vec<Profile> = [],remap:Remap=Remap{},turbo:Turbo=Turbo{},turbo2:Turbo=Turbo{},turboHalf:u64=3,
@@ -344,7 +347,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
     if j==6 {toggleDemos(mut a)}
    }
   }
-  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.19.6      Windows x64")
+  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.20.0      Windows x64")
   return -1
  }
  if a.details {
@@ -436,6 +439,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  icon(d,x+303,266,19,if star(a,i) {0xff5770} else {0xffffff},if star(a,i) {0xeb52} else {0xeb51})
  if a.details {
   label(d,x,355,22,0xffffff,"Cartridge")
+  label(d,x+151,360,16,0x85f5d6,"Compatibility    ${readRating(a.keys[idx])}")
   label(d,x,402,17,0xe0e0ef,clip(name,42))
   let hidden=isHidden(a.catalog,a.keys[idx])
   let inside=groupsWith(a.catalog,a.keys[idx])
@@ -763,15 +767,15 @@ priv fn displayPanel(mut a:App,mut m:Session,p:Pen) needs {Win} {
  label(d,760,514,14,0xb5b6d0,"Rewind Off clears its buffer.")
  if btn(p,754,554,292,"Back to playback     F2",true) {a.settings=false}
 }
-priv fn showMeter(d:u64,r:Viewport,m:Meter,paused:bool,rewind:bool) needs {Win} {
+priv fn showMeter(d:u64,r:Viewport,m:Meter,l:Lab,paused:bool,rewind:bool) needs {Win} {
  if r.w<185 || r.h<50 {return}
  let x=r.x+10
  let y=r.y+10
  Win.select(d,Win.stock(18))
  Win.select(d,Win.stock(8))
  Win.mode(d,1)
- box(d,x,y,165,31,10,0x12141e)
- label(d,x+11,y+6,16,meterTone(m,paused || rewind),meterText(m,paused,rewind))
+ box(d,x,y,if r.w>=420 {400} else {165},31,10,0x12141e)
+ label(d,x+11,y+6,16,meterTone(m,paused || rewind),overlayLine(m,l,paused,rewind,r.w>=420))
 }
 priv fn meterTone(m:Meter,still:bool)->u32 {if !still && m.percent>0 && m.percent<95 {0xffac78} else {0x85f5d6}}
 priv fn meterText(m:Meter,paused:bool,rewind:bool)->str {
@@ -831,7 +835,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.19.6  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.20.0  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -907,11 +911,13 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
   }
   if Win.alive(h)==0 {break}
   if a.active<0 {a.full=false; a.expanded=false; a.settings=false; a.graphics=false; a.setup=false; a.swapOpen=false; surface.valid=false}
-  if key==117 && !a.shelf.open && !a.remap.open && !a.typing && !a.cloud.typing && a.dialog.kind==0 {
+  if !a.lab.open && key==117 && !a.shelf.open && !a.remap.open && !a.typing && !a.cloud.typing && a.dialog.kind==0 {
    openRemap(mut a,if a.active>=0 {machine.system} else {a.systems[a.sel.to_u64()]})
    key=0
   }
-  if a.active>=0 && !a.shelf.open && !a.remap.open {
+  if a.active>=0 && !a.shelf.open && !a.remap.open && !a.lab.open {
+   if key==119 {a.lab.open=true;key=0}
+   if key==123 {writeReport(mut a.lab,machine);a.status=a.lab.message.clone();key=0}
    if key==122 {a.full= !a.full; a.expanded=false}
    if key==121 {a.expanded= !a.expanded; a.full=false}
    if (a.full || a.expanded) && ((click && !aiming(a,machine)) || key==27) {
@@ -941,7 +947,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
   let width=rect[2]
   let height=rect[3]
   if width<10 || height<10 {a.paused=true; Win.sleep(50); continue}
-  let modal=a.shelf.open || a.remap.open
+  let modal=a.shelf.open || a.remap.open || a.lab.open
   let large=(a.expanded || a.full) && !modal && a.active>=0
   pollLogin(mut a.cloud,Win.tick())
   let library=a.active<0
@@ -1007,6 +1013,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
   }
   if large && a.paused && (edge&PAD_B)!=0 {a.full=false;a.expanded=false;edge&=PAD_B^0xffffffff}
   let previousFrames=machine.frames
+  let priorHealth=if library {""} else {health(a.lab.monitor.data,machine)}
   if a.active<0 {
    meter=Meter{}
    intakeStep(mut a,seconds())?
@@ -1106,6 +1113,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
      a.shelf=Shelf{}
      a.rewinding=false
      setDuration(mut machine,a.display.rewind)
+     a.lab=Lab{rating:readRating(a.keys[chosen.to_u64()])}
      a.active=chosen
      a.recent=a.names[chosen.to_u64()].clone()
      a.suspended=a.recent.clone()
@@ -1125,18 +1133,24 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
    if Win.tick()-rtcAt>=500 {syncClock(mut machine,seconds());rtcAt=Win.tick()}
    if modal {
     painted=""
-    if a.remap.open {remapView(mut a,p,key,edge,Win.tick())} else {shelfView(mut a,mut machine,p,key,edge)}
-    if !a.shelf.open && !a.remap.open {surface.valid=false;continue}
+    if a.lab.open {
+     let was=a.lab.recording
+     labView(mut a.lab,mut machine,p,key,edge,a.keys[a.active.to_u64()])
+     if !was && a.lab.recording {a.paused=false;a.fast=false;a.settings=false;a.graphics=false;a.setup=false}
+    } else if a.remap.open {remapView(mut a,p,key,edge,Win.tick())} else {shelfView(mut a,mut machine,p,key,edge)}
+    if !a.shelf.open && !a.remap.open && !a.lab.open {surface.valid=false;meter=Meter{};a.lab.monitor.data.at=0;continue}
    } else {
     if key==70 || (edge&512)!=0 {a.fast= !a.fast}
     if key==9 || (edge&32768)!=0 || (!a.settings && p.click && hit(p,759,350,281,38)) {
      a.rewinding=false
      meter=Meter{}
+     interruptTrace(mut a.lab)
      openShelf(mut a.shelf,machine)
      continue
     }
     a.rewinding=focus && machine.history.capacity!=0 && (down(82) || (buttons&256)!=0)
     if a.rewinding {
+     interruptTrace(mut a.lab)
      // Sparse checkpoints stay on screen longer, so time runs back at one pace.
      a.rewindWait=(a.rewindWait+1)%(machine.history.stride/4)
      if a.rewindWait==0 {rewindAt(mut machine,seconds())}
@@ -1148,6 +1162,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
      if key==120 || (!a.settings && p.click && hit(p,904,265,136,38)) {
       if recallQuick(mut machine,seconds()) {
        surface.valid=false
+       interruptTrace(mut a.lab)
        a.status="State restored"
        a.paused=false
       } else {a.status="No valid state"}
@@ -1169,7 +1184,10 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
       aimGun(mut machine,((xy[0]-r.x)*machine.width/r.w).to_u64(),((xy[1]-r.y)*machine.height/r.h).to_u64(),fire)
      } else {aimGun(mut machine,999,999,fire)}
     }
+    if a.settings && (a.setup || a.lab.recording) {interruptTrace(mut a.lab)}
     player(mut a,mut machine,p,key,hands,edge,buttons2)
+    if priorHealth!=health(a.lab.monitor.data,machine) {refresh=true}
+    if a.active<0 {a.lab=Lab{}}
     if a.setupChanged {
      a.setupChanged=false
      let choice=a.nes.clone()
@@ -1277,14 +1295,19 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
     let _=Win.stretch(out,r.x,r.y,r.w,r.h,0,0,machine.width,machine.height,machine.picture(),info,0,0xcc0020)
    }
    sampleRate(mut meter,counter(),hz,machine.frames-previousFrames,machine.rate,machine.period)
-   if a.display.overlay && !carded {showMeter(out,r,meter,a.paused,a.rewinding)}
+   let stamp=Win.tick()
+   if a.paused || a.rewinding {a.lab.monitor.data.at=0}
+   if machine.frames>previousFrames && stamp-a.lab.monitor.data.at>=500 {
+    hostSample(mut a.lab.monitor.data,meter,sound,stamp,processWork())
+   }
+   if a.display.overlay && !carded {showMeter(out,r,meter,a.lab,a.paused,a.rewinding)}
    if carded {
     if a.rewinding && machine.history.capacity>0 {
      let bar=if area.w>900 {360} else {area.w/3}
      let filled=(machine.history.count*1000/machine.history.capacity).to_i32()
      noteGlass(mut glass,out,(area.w-bar)/2,area.h-60,bar,41,rewindNote(machine),0xffffff,filled)
     } else if a.display.overlay && r.w>=185 {
-     noteGlass(mut glass,out,r.x-area.x+10,r.y-area.y+10,166,32,meterText(meter,a.paused,a.rewinding),meterTone(meter,a.paused || a.rewinding),-1)
+     noteGlass(mut glass,out,r.x-area.x+10,r.y-area.y+10,if r.w>=420 {400} else {166},32,overlayLine(meter,a.lab,a.paused,a.rewinding,r.w>=420),meterTone(meter,a.paused || a.rewinding),-1)
     }
     showGlass(mut glass)
     if !glass.ready {painted=""}
@@ -1319,13 +1342,13 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
 pub fn main() fails {std.sys.IoError} {provide {std.Unsafe} {provide {Win,Gl,Card,Wave,Net,std.sys.Host} {run()?}}}
 
 priv fn panelKey(a:App,p:Pen,w:i32,h:i32,tall:i32,fault:bool)->str {
- let hover:i32=if hit(p,733,24,155,38) {11} else if a.graphics && hit(p,754,487,292,38) {17} else if a.settings && hit(p,754,150,292,339) && (p.y-150)%58<49 {12+(p.y-150)/58} else if a.settings && hit(p,754,554,292,38) {16} else if a.setup && hit(p,754,498,292,38) {20} else if hit(p,33,24,125,38) {1} else if hit(p,733,24,334,38) {2}
+ let hover:i32=if hit(p,889,96,152,38) {21} else if hit(p,733,24,155,38) {11} else if a.graphics && hit(p,754,487,292,38) {17} else if a.settings && hit(p,754,150,292,339) && (p.y-150)%58<49 {12+(p.y-150)/58} else if a.settings && hit(p,754,554,292,38) {16} else if a.setup && hit(p,754,498,292,38) {20} else if hit(p,33,24,125,38) {1} else if hit(p,733,24,334,38) {2}
  else if hit(p,759,151,135,38) {3} else if hit(p,904,151,136,38) {4}
  else if hit(p,759,203,135,38) {5} else if hit(p,904,203,136,38) {18} else if hit(p,758,265,135,38) {6}
  else if hit(p,904,265,136,38) {7} else if hit(p,759,307,281,38) {8}
  else if hit(p,759,538,135,38) {9} else if hit(p,894,538,146,38) {19} else if hit(p,759,350,281,38) {10} else {0}
  let more=padFor(a.pads,a.nes.key)
- "$w/$h/$tall/$hover/${a.active}/${a.paused}/${a.fast}/${a.settings}/${a.graphics}/${a.setup}/${a.nes.gun}/${a.nes.tv}/${more.pad}${more.fm}/${a.swapPads}/${a.quickStart}/${a.discBios}/${a.psBios}${a.cardBios}/${a.fastDiscs}/${a.swapOpen}/${a.swapPage}/${a.fx.grid}/${a.fx.ghost}/${a.fx.correction}${a.fx.tube}/${a.sharp}${a.steady}${a.floors}${a.rumble}/${a.card}${a.cardName}/${a.display.boost}/${a.display.scale}/${a.display.overlay}/${a.display.rewind}/${a.rewinding}/${a.pal}/${a.volume}/${a.padded}/${a.saveError}/$fault/${a.status}"
+ "${a.lab.recording}/$w/$h/$tall/$hover/${a.active}/${a.paused}/${a.fast}/${a.settings}/${a.graphics}/${a.setup}/${a.nes.gun}/${a.nes.tv}/${more.pad}${more.fm}/${a.swapPads}/${a.quickStart}/${a.discBios}/${a.psBios}${a.cardBios}/${a.fastDiscs}/${a.swapOpen}/${a.swapPage}/${a.fx.grid}/${a.fx.ghost}/${a.fx.correction}${a.fx.tube}/${a.sharp}${a.steady}${a.floors}${a.rumble}/${a.card}${a.cardName}/${a.display.boost}/${a.display.scale}/${a.display.overlay}/${a.display.rewind}/${a.rewinding}/${a.pal}/${a.volume}/${a.padded}/${a.saveError}/$fault/${a.status}"
 }
 test "player panel refreshes on view, hover and playback changes" {
  let a=App{names:[],active:3}
@@ -1433,6 +1456,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32) needs {Wi
  if a.paused && a.settings && (e&PAD_B)!=0 {if a.swapOpen {a.swapOpen=false} else {a.settings=false;a.graphics=false;a.setup=false}}
  if a.graphics {graphicsPanel(mut a,m,p)} else if a.setup {setupPanel(mut a,mut m,p)} else if a.settings {displayPanel(mut a,mut m,p)} else {
   label(d,759,102,22,0xffffff,"Playback")
+  if btn(p,889,96,152,if a.lab.recording {"Recording   F8"} else {"Diagnostics F8"},a.lab.recording) {a.lab.open=true;return}
   if btn(p,759,151,135,if a.paused {"Resume"} else {"Pause"},true) {a.paused= !a.paused}
   if btn(p,904,151,136,if a.fast {"Speed  ${a.display.boost}x"} else {"Speed  1x"},a.fast) {a.fast= !a.fast}
   if btn(p,759,203,135,"Graphics  F4",false) {a.settings=true;a.graphics=true}
@@ -1479,17 +1503,23 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32) needs {Wi
   for _ in 0..if a.fast {a.display.boost} else {1} {
    feedSession(mut m)
    let input=gameInput(mut a,mine,controls,k,b&(a.mute^0xffffffff),m.frames,false)
+   let two:u64=0
    if television(m) {
     let mine2=profileFor(a.profiles,secondPlayer())
     let other=gameInput(mut a,mine2,controlsFor(secondPlayer()),k,b2,m.frames,true)
-    secondPad(mut m,if a.swapPads {input} else {other})
+    two=if a.swapPads {input} else {other}
+    secondPad(mut m,two)
     if a.swapPads {input=other}
    }
+   let frameInput=if a.lab.recording {traceInput(m,input,two)} else {TraceFrame{}}
    advance(mut m,input,0,1)
+   if a.lab.recording {finishTrace(mut a.lab,m,frameInput)}
+   observe(mut a.lab.monitor,m)
+   if m.fault {break}
   }
  }
  box(d,41,89,640,576,0,0x08090e)
- label(d,752,650,16,0xff7287,if refusedDisc(m) {if m.kind==.Pce {m.pce.cd.bios.trouble.clone()} else if m.kind==.Sat {m.sat.b.bios.trouble.clone()} else {m.psx.kern.trouble.clone()}} else if m.fault {"Stopped: invalid instruction"} else if a.rewinding {"Rewinding"} else if a.paused {if a.padded {"Paused     /     A  Choose     B  Back"} else {"Paused"}} else if a.fast {"Fast forward   /   Muted"} else {"Playing     /     ${m.width} x ${m.height}"})
+ label(d,752,650,16,0xff7287,if refusedDisc(m) {if m.kind==.Pce {m.pce.cd.bios.trouble.clone()} else if m.kind==.Sat {m.sat.b.bios.trouble.clone()} else {m.psx.kern.trouble.clone()}} else if m.fault {"Stopped: invalid instruction"} else if a.rewinding {"Rewinding"} else if a.paused {if a.padded {"Paused     /     A  Choose     B  Back"} else {"Paused"}} else if health(a.lab.monitor.data,m)!="Monitoring" {"Possible stall    /    F8"} else if a.fast {"Fast forward   /   Muted"} else {"Playing     /     ${m.width} x ${m.height}"})
 }
 // A disc that cannot start says why.
 priv fn refusedDisc(m:Session)->bool {(m.system=="PlayStation" && !m.psx.kern.trouble.is_empty()) || (m.system=="PC Engine CD" && !m.pce.cd.bios.trouble.is_empty()) || (m.system=="Saturn" && !m.sat.b.bios.trouble.is_empty())}

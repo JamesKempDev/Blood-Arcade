@@ -1,0 +1,278 @@
+namespace orbit
+
+// Sample the game, never the host's scaled or filtered image.
+priv fn programAddress(s:Session)->u64 {
+ match s.kind {
+  .Handheld=>s.core.pc, .Nes=>s.nes.cpu.pc, .Sega=>s.sega.cpu.pc,
+  .Mega=>s.mega.cpu.pc, .Neo=>s.mega.cpu.pc, .Pce=>s.pce.cpu.pc,
+  .Psx=>s.psx.cpu.pc, .Sat=>s.sat.master.pc, .Snes=>(s.snes.cpu.k<<16)|s.snes.cpu.pc,
+  .Gba=>if s.gba.r.len()>15 {s.gba.r[15]} else {0}
+ }
+}
+priv fn pictureStamp(p:[u32],step:u64)->u64 {
+ let h=p.len()
+ let i:u64=0
+ while i<p.len() {h=(h*65599+p[i].to_u64())&0xffffffff;i+=step}
+ h
+}
+priv fn soundStamp(p:Vec<i16>)->u64 {
+ let h=p.len()
+ for v in p {h=(h*65599+(v.to_i64()+32768).to_u64())&0xffffffff}
+ h
+}
+priv fn signalPeak(p:Vec<i16>)->u64 {
+ let high:i64=0
+ for sample in p {
+  let n=sample.to_i64()
+  if n>high {high=n}
+  if 0-n>high {high=0-n}
+ }
+ high.to_u64()*100/32768
+}
+
+priv struct Vitals {
+ fps:u64=0,speed:u64=0,cpu:u64=0,at:u64=0,work:u64=0,
+ peak:u64=0,high:u64=0,queued:u64=0,failed:bool=false,
+ still:u64=0,looping:u64=0,last:u64=0
+}
+priv struct Monitor {
+ data:Vitals=Vitals{},pcs:Vec<u64> = [],cursor:u64=0
+}
+priv fn observe(mut v:Monitor,s:Session) {
+ let pixels=s.picture()
+ let stamp=pictureStamp(pixels,pixels.len()/1024+1)
+ let pc=programAddress(s)
+ let peak=signalPeak(s.sound())
+ if peak>v.data.high {v.data.high=peak}
+ if stamp==v.data.last {v.data.still+=1} else {v.data.still=0;v.data.last=stamp}
+ // Repeated PCs alone are ordinary idle loops. Require a static picture too.
+ if v.pcs.contains(pc) {v.data.looping+=1} else {v.data.looping=0}
+ if v.pcs.len()<16 {v.pcs.push(pc)} else {v.pcs[v.cursor]=pc;v.cursor=(v.cursor+1)%16}
+}
+priv fn health(v:Vitals,s:Session)->str {
+ if s.fault {"CPU fault"} else if refusedDisc(s) {"Disc startup failed"}
+ else if v.still*s.period>=5*s.rate && v.looping*s.period>=3*s.rate {"Possible loop / static picture"}
+ else if v.still*s.period>=8*s.rate {"Static picture / check input"}
+ else {"Monitoring"}
+}
+priv fn hostSample(mut v:Vitals,m:Meter,sound:Stream,now:u64,work:u64) {
+ if v.at!=0 && now>v.at && work>=v.work {v.cpu=(work-v.work)/((now-v.at)*100)}
+ v.at=now;v.work=work;v.peak=v.high;v.high=0
+ if m.fps10!=0 {v.fps=m.fps10;v.speed=m.percent}
+ v.failed=sound.failed
+ v.queued=if sound.sent>=sound.done {sound.sent-sound.done} else {0}
+}
+
+// Record resolved controls after remapping, swapping and turbo. A replay
+// owns its machine. Neither the live timeline nor the save writers see it.
+priv struct TraceFrame {
+ one:u64=0,two:u64=0,clock:u64=0,left:u64=0,right:u64=0,
+ x:u64=999,y:u64=999,trigger:u64=0,
+ video:u64=0,audio:u64=0,pc:u64=0,fault:bool=false
+}
+priv struct Lab {
+ open:bool=false,monitor:Monitor=Monitor{},recording:bool=false,
+ seed:Vec<Session> = [],trial:Vec<Session> = [],frames:Vec<TraceFrame> = [],
+ pos:u64=0,result:str="",message:str="",rating:u64=0
+}
+priv fn beginTrace(mut l:Lab,mut s:Session) {
+ if s.fault {l.message="Restart the game before recording.";return}
+ l.seed=[];l.trial=[];l.frames=[];l.pos=0;l.result="";l.message=""
+ let history=std.mem.replace(mut s.history,Timeline<Point>{capacity:0})
+ l.seed.push(s.clone())
+ s.history=move history
+ l.recording=true
+}
+priv fn sticks(s:Session,i:u64)->u64 {
+ let p=s.psx.port.pads[i]
+ p.lx|(p.ly<<8)|(p.rx<<16)|(p.ry<<24)
+}
+priv fn traceInput(s:Session,one:u64,two:u64)->TraceFrame {
+ let f=TraceFrame{one,two}
+ if s.kind==.Handheld {f.clock=s.core.cart.last}
+ if s.kind==.Gba {f.clock=s.gba.rtc.now}
+ if s.kind==.Sat {f.clock=s.sat.b.smpc.clock}
+ if s.kind==.Psx {f.left=sticks(s,0);f.right=sticks(s,1)}
+ if s.kind==.Nes {f.x=s.nes.aimX;f.y=s.nes.aimY;f.trigger=s.nes.trigger}
+ if s.kind==.Mega {f.x=s.mega.gun.x;f.y=s.mega.gun.y;f.trigger=s.mega.gun.trigger}
+ if s.kind==.Sega {f.x=s.sega.gun.x;f.y=s.sega.gun.y;f.trigger=s.sega.gun.trigger}
+ f
+}
+priv fn finishTrace(mut l:Lab,s:Session,f:TraceFrame) {
+ let out=f.clone()
+ out.pc=programAddress(s);out.video=pictureStamp(s.picture(),1);out.audio=soundStamp(s.sound());out.fault=s.fault
+ l.frames.push(move out)
+ if l.frames.len()>=600 || s.fault {l.recording=false}
+}
+priv fn replayStart(mut l:Lab) {
+ if l.frames.is_empty() || l.seed.is_empty() {l.message="Record some frames first.";return}
+ l.recording=false;l.trial=[];l.pos=0;l.message="";l.result=""
+ l.trial.push(l.seed[0].clone())
+}
+priv fn replayFrame(mut s:Session,f:TraceFrame)->bool {
+ syncClock(mut s,f.clock)
+ if s.kind==.Psx {
+  for i in 0..2 {
+   let packed=if i==0 {f.left} else {f.right}
+   s.psx.port.pads[i].lx=packed&255;s.psx.port.pads[i].ly=(packed>>8)&255
+   s.psx.port.pads[i].rx=(packed>>16)&255;s.psx.port.pads[i].ry=packed>>24
+  }
+ }
+ if hasGun(s) {
+  aimGun(mut s,f.x,f.y,false)
+  s.nes.trigger=f.trigger;s.mega.gun.trigger=f.trigger;s.sega.gun.trigger=f.trigger
+ }
+ if television(s) {secondPad(mut s,f.two)}
+ advance(mut s,f.one,0,1)
+ s.fault==f.fault && programAddress(s)==f.pc && pictureStamp(s.picture(),1)==f.video && soundStamp(s.sound())==f.audio
+}
+priv fn replayStep(mut l:Lab) needs {std.sys.Fs} {
+ if l.trial.is_empty() {return}
+ feedSession(mut l.trial[0])
+ let ok=replayFrame(mut l.trial[0],l.frames[l.pos])
+ l.pos+=1
+ if !ok || l.pos==l.frames.len() {
+  l.result=if ok {"Matched all ${l.pos} frames"} else {"First difference at frame ${l.pos}"}
+  l.trial=[]
+ }
+}
+priv fn interruptTrace(mut l:Lab) {
+ if l.recording {l.recording=false;l.message="Recording stopped at a session change."}
+ l.monitor=Monitor{}
+}
+priv fn ratingName(i:u64)->str {
+ if i==1 {"Won't start"} else if i==2 {"Starts"} else if i==3 {"Playable"} else if i==4 {"Completed"} else {"Untested"}
+}
+priv fn readRating(key:str)->u64 needs {std.sys.Fs} {
+ let value=std.sys.Fs.read_text("$key.rating") ?? ""
+ for i in 1..5 {if value==ratingName(i) {return i}}
+ 0
+}
+priv fn reportText(l:Lab,s:Session)->str {
+ let v=l.monitor.data.clone()
+ "Blood Arcade 0.20.0\nSystem: ${s.system}\nRating: ${ratingName(l.rating)}\nStatus: ${health(v,s)}\nFrame: ${s.frames}\nMain PC (decimal): ${programAddress(s)}\nImage: ${s.width} x ${s.height}\nFPS: ${v.fps/10}.${v.fps%10}\nSpeed: ${v.speed}%\nCPU (one logical core = 100%): ${v.cpu}%\nAudio: ${soundRate(s)} Hz, peak ${v.peak}%, queued ${v.queued} blocks, device failed ${v.failed}\nStatic frames: ${v.still}\nRepeated PC samples: ${v.looping}\nTrace frames: ${l.frames.len()}\nReplay: ${l.result}\n"
+}
+priv fn writeReport(mut l:Lab,s:Session) needs {std.sys.Fs} {
+ let path="Diagnostics.local.txt"
+ l.message=if (try std.sys.Fs.write_atomic(path,std.bytes.of_str(reportText(l,s)))).is_ok() {"Saved Diagnostics.local.txt beside Blood Arcade."} else {"Could not write report. Check folder access."}
+}
+priv fn overlayLine(m:Meter,l:Lab,paused:bool,rewind:bool,wide:bool)->str {
+ let v=l.monitor.data.clone()
+ let base=meterText(m,paused,rewind)
+ if !wide {base} else {"$base    CPU ${v.cpu}%    Audio ${v.peak}%"}
+}
+priv fn processWork()->u64 needs {Win} {
+ let born:Vec<u64> = [0]
+ let endTime:Vec<u64> = [0]
+ let kernel:Vec<u64> = [0]
+ let user:Vec<u64> = [0]
+ if Win.times(Win.process(),mut born,mut endTime,mut kernel,mut user)==0 {return 0}
+ kernel[0]+user[0]
+}
+priv fn labTile(d:u64,x:i32,title:str,value:str) needs {Win} {
+ box(d,x,108,235,99,16,0x202131)
+ label(d,x+18,124,14,0xb3b4c9,title)
+ label(d,x+18,150,26,0xffffff,value)
+}
+priv fn labPreview(d:u64,s:Session) needs {Win} {
+ if s.width<=0 || s.height<=0 || s.picture().len()<(s.width*s.height).to_u64() {return}
+ let r=layout(432,238,s.width,s.height)
+ let info:Vec<u32> = [40,s.width.to_u32(),4294967295-s.height.to_u32()+1,2097153,0,0,0,0,0,0]
+ let _=Win.stretch(d,591+r.x,239+r.y,r.w,r.h,0,0,s.width,s.height,s.picture(),info,0,0xcc0020)
+}
+priv fn labView(mut l:Lab,mut s:Session,p:Pen,k:u64,e:u32,key:str) needs {Win,std.sys.Fs} {
+ let d=p.dc
+ let v=l.monitor.data.clone()
+ box(d,0,0,1100,700,0,0x101119)
+ label(d,52,32,32,0xffffff,"Diagnostics")
+ label(d,272,46,16,0xaaaac1,s.system)
+ if btn(p,638,33,215,"Save report     F12",true) || k==123 {writeReport(mut l,s)}
+ if btn(p,868,33,175,"Back     Esc / B",false) || k==27 || k==119 || (e&PAD_B)!=0 {
+  if !l.trial.is_empty() {l.result="Playback cancelled";l.trial=[]}
+  l.open=false;return
+ }
+ labTile(d,52,"FRAME RATE","${v.fps/10}.${v.fps%10} FPS")
+ labTile(d,305,"GAME SPEED","${v.speed}%")
+ labTile(d,558,"CPU    /    ONE CORE","${v.cpu}%")
+ labTile(d,811,"AUDIO PEAK",if v.failed {"Device error"} else {"${v.peak}%"})
+ box(d,52,224,488,270,18,0x1b1c27)
+ label(d,76,244,22,0xffffff,"Session snapshot")
+ label(d,76,286,18,if health(v,s)=="Monitoring" {0x85f5d6} else {0xffad74},health(v,s))
+ label(d,76,324,16,0xccc5de,"Frame   ${s.frames}       Main PC   ${programAddress(s)}")
+ label(d,76,354,16,0xccc5de,"${s.width} x ${s.height}       ${soundRate(s)} Hz       ${v.queued} audio blocks queued")
+ label(d,76,384,16,0xccc5de,"Static frames   ${v.still}       Repeated PC samples   ${v.looping}")
+ label(d,76,426,15,0xaaaac1,"Static menus and idle loops can trigger a warning.")
+ label(d,76,453,15,0xaaaac1,"Reports exclude game names, inputs and save data.")
+ box(d,568,224,478,270,18,0x070810)
+ if l.trial.is_empty() {labPreview(d,s)} else {labPreview(d,l.trial[0]);replayStep(mut l)}
+ let busy= !l.trial.is_empty()
+ label(d,54,515,19,0xffffff,if busy {"Playback   ${l.pos} / ${l.frames.len()}"} else {"Input recording    ${l.frames.len()} / 600 frames"})
+ label(d,570,515,19,0xffffff,"My compatibility rating")
+ if btn(p,52,554,177,if l.recording {"Stop recording"} else {"Record    1"},l.recording) || k==49 {
+  if !busy {
+   if l.recording {l.recording=false} else {beginTrace(mut l,mut s);if l.recording {l.open=false}}
+  }
+ }
+ if btn(p,241,554,155,if busy {"Cancel"} else {"Replay    2"},false) || k==50 {
+  if busy {l.trial=[];l.result="Playback cancelled"} else {replayStart(mut l)}
+ }
+ if btn(p,408,554,128,"Clear    3",false) || k==51 {
+  let rating=l.rating
+  let data=std.mem.replace(mut l.monitor,Monitor{})
+  l=Lab{open:true,rating,monitor:move data}
+ }
+ if btn(p,568,554,477,"${ratingName(l.rating)}     /     Change    4",false) || k==52 {
+  let next=(l.rating+1)%5
+  if (try std.sys.Fs.write_atomic("$key.rating",std.bytes.of_str(ratingName(next)))).is_ok() {l.rating=next;l.message="Rating saved in Library details."}
+  else {l.message="Could not save rating."}
+ }
+ label(d,54,609,16,0xff9db0,l.result)
+ label(d,54,640,16,0xc3c4db,if l.message.is_empty() {"F8 returns here. Replay checks video, audio and CPU position on a private copy. Recordings last for this session."} else {l.message.clone()})
+}
+test "diagnostic replay agrees on every system without mutating the original" {
+ let names=systemNames()
+ for i in 0..15 {
+  let s=Session{}
+  if i==7 {assert bootDisc(mut s,[],Disc{})}
+  else if i==9 {assert bootStation(mut s,[],Disc{})}
+  else if i==13 {assert bootTurbo(mut s,[],harbourDisc())}
+  else if i==14 {assert bootRings(mut s,[],Disc{})}
+  else {
+   let game=if i==0 {demo(0)} else if i==1 {colorDemo()} else if i==2 {nesDemo()} else if i==3 || i==4 {segaDemo(i==4)} else if i==5 {megaDemo()} else if i==6 {marsDemo()} else if i==8 {pceDemo()} else if i==10 {snesDemo()} else if i==11 {gbaDemo()} else {neoDemo()}
+   assert bootAs(mut s,game,names[i])
+  }
+  assert s.system==names[i]
+  advance(mut s,0,0,2)
+  let l=Lab{}
+  beginTrace(mut l,mut s)
+  assert l.seed[0].history.capacity==0 && s.history.count>0
+  for j in 0..8 {
+   let f=traceInput(s,if j<4 {17} else {2},32)
+   if television(s) {secondPad(mut s,f.two)}
+   advance(mut s,f.one,0,1)
+   finishTrace(mut l,s,f)
+  }
+  assert !s.fault && s.frames==10
+  replayStart(mut l)
+  for f in l.frames {assert replayFrame(mut l.trial[0],f)}
+  assert s.frames==10 && programAddress(s)==programAddress(l.trial[0])
+  replayStart(mut l)
+  l.frames[0].video^=1
+  assert !replayFrame(mut l.trial[0],l.frames[0])
+ }
+}
+test "diagnostic samples measure CPU and audio and flag only possible stalls" {
+ let s=Session{}
+ assert boot(mut s,demo(0))
+ let l=Lab{}
+ for _ in 0..310 {observe(mut l.monitor,s)}
+ assert health(l.monitor.data,s)=="Possible loop / static picture"
+ s.core.pixels[0]^=1
+ observe(mut l.monitor,s)
+ assert health(l.monitor.data,s)=="Monitoring"
+ hostSample(mut l.monitor.data,Meter{},Stream{},500,1000)
+ hostSample(mut l.monitor.data,Meter{},Stream{sent:9,done:5},1000,2501000)
+ assert l.monitor.data.cpu==50 && l.monitor.data.queued==4 && signalPeak([0,16384])==50
+ s.core.cart.name="PrivateGameName"
+ assert !reportText(l,s).contains("PrivateGameName")
+}

@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD and Saturn. The current version is **0.19.6**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD and Saturn. The current version is **0.20.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -518,6 +518,12 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - The leftovers only show if the logo is skipped while it flies in. Skipping at 480, 520 and 560 frames gave them every time before, and not now. In the menu, presses of four frames were lost before and all three count now.
 - Continued from the user's saves, Panzer Dragoon Saga changes its picture 30 times a second. That costs more time on the PC: about 12 ms a frame on the build machine.
 - The user lent the disc. It ran from the start through country select into the first talks, and was deleted afterwards. Battles were not reached. Ask again for any other game.
+
+### 0.20.0 Universal diagnostics
+
+- diagnostics.blood reads the shared Session, Meter and Stream. F3 shows process CPU time per elapsed time and pre-volume audio peak when there is room. F8 pauses for the last reading. Idle warnings combine sparse picture sampling and a 16-address history. Never treat this heuristic as a crash or update ratings automatically.
+- The F8 recorder clones the active session without its rewind history. It records up to 600 resolved input frames, including both pads, clocks, sticks and gun coordinates. Replay uses a second clone, feedSession and advance without battery, slot or resume writes. Full image and sound checksums plus the primary PC and fault flag catch differences. Static setup and accessible disc data are assumed. Clear the trace to free its copies.
+- F12 overwrites Diagnostics.local.txt with measurements only. Ratings use the library key plus .rating and show in Details. Leave old history and setup schemas alone. Test all adapters with the diagnostic replay test and keep user game data out of fixtures.
 
 ## Local data and releases
 

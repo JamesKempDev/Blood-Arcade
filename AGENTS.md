@@ -2,9 +2,10 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.19.6, 29 December 2026)
+## Where things stand (0.20.0, 29 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers fifteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD and Saturn.
+- 0.20.0 on `feature/diagnostics-0.20.0` adds F8 diagnostics, F3 process CPU/audio, a private replay check, F12 local reports and manual ratings. Add new systems to programAddress, traceInput and the replay regression in diagnostics.blood. Keep recordings in memory and reports free of user content.
 - `main` holds everything up to 0.19.6 (PR 11). Start new work on a branch from it and keep that separate until the user asks to merge.
 - 0.19.0 is a first, early Saturn with our own BIOS in Blood. 0.19.2 fixes what 74 public homebrew demos showed, and all of them start. 0.19.4 fixes what stopped the first commercial games. Sonic 3D Blast (into Act 1) and Sega Rally (into a race) ran here. CLAUDE.md has the notes under 0.19.0, 0.19.2 and 0.19.4. 0.19.5 clears the old picture where Panzer Dragoon Saga asks for it. The user confirmed Sonic 3D Blast, Sega Rally and Panzer Dragoon Saga. 0.19.6 lets the two pictures of the shape chip change in the same frame a game asks, which fixed the opening and start menu of Dragon Force (run here into its first talks, no battle, and not yet confirmed by the user) and makes menus and movement smoother.
 - 0.19.1 fixes three Mega-CD games the user reported. Silpheed was played to the end of a game here. Sonic CD plays on the user's PC. Batman Returns still needs the user's try. 0.19.3 fixes pausing in Silpheed.

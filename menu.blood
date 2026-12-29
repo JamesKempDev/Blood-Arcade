@@ -68,7 +68,7 @@ pub fn menuItems(kind:u64)->Vec<Viewport> {
   Viewport{x:759,y:203,w:135,h:38},Viewport{x:904,y:203,w:136,h:38},
   Viewport{x:758,y:265,w:135,h:38},Viewport{x:904,y:265,w:136,h:38},
   Viewport{x:759,y:307,w:281,h:38},Viewport{x:759,y:350,w:281,h:38},Viewport{x:759,y:538,w:281,h:38},
-  Viewport{x:33,y:24,w:125,h:38},Viewport{x:733,y:24,w:155,h:38},Viewport{x:899,y:24,w:168,h:38}
+  Viewport{x:33,y:24,w:125,h:38},Viewport{x:733,y:24,w:155,h:38},Viewport{x:899,y:24,w:168,h:38},Viewport{x:889,y:96,w:152,h:38}
  ]
 }
 // Opening a panel starts at its top. Leaving it returns to its button.

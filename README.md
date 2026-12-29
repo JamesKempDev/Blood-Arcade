@@ -1,6 +1,15 @@
-# Blood Arcade 0.19.6 for Windows x64
+# Blood Arcade 0.20.0 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
+
+## Diagnostics
+
+**F3** toggles the live meter. Wider pictures include process CPU usage (100% is one logical CPU) and the peak of generated audio before volume adjustment. The meter samples twice a second. **F8** pauses play for a snapshot with the main processor address, frame number, audio queue and possible stalls. A still picture and repeated addresses are clues. Menus and waiting for input can look the same.
+
+- **F12** or **Save report** replaces Diagnostics.local.txt beside the program. It contains measurements and replay results. It omits game names, identifiers, paths, pictures, sound, inputs and saves. Nothing is uploaded.
+- **1** starts recording and resumes play. Open F8 and press 1 to stop early. **2** runs a muted replay on a private copy, comparing picture and audio checksums, processor address and fault status every frame. **3** frees it. The original game stays where you left it. The copy uses extra memory and needs the same disc available.
+- Each recording covers up to 600 emulated frames, including both players, analog sticks, light gun and clock inputs. Rewind, opening slots, quick load or setup can stop a recording. Recordings stay in memory until cleared, replaced or you leave the game. A match verifies repeatability, not hardware accuracy.
+- **4** cycles your own compatibility rating. Find it again in Library → Details. Ratings live beside saves and are independent of automatic warnings.
 
 ## Play
 

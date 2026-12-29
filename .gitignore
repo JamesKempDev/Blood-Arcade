@@ -36,3 +36,5 @@ Library/
 *.preview
 *.resume
 *.slot[1-6]*
+Diagnostics.local.txt
+*.rating
