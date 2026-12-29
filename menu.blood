@@ -7,10 +7,11 @@ namespace orbit
 pub struct Menu {at:u64=0,kind:u64=0}
 // Kind 3 is Graphics for a console, which has a TV look in place of colours. Kind 4 is the
 // player with a console game. Kind 5 is the NES and PC Engine setup panel and kind 6 the
-// Game Gear one, which has no light gun.
+// Game Gear and Super Nintendo one, which has no light gun.
 // Kind 7 is the Mega-CD panel and kind 8 its list of discs. Kind 9 is
 // the Mega Drive and Master System panel. Kind 10 is Graphics for the PlayStation and
-// kind 11 its setup panel, with one more button than the Mega-CD.
+// kind 11 its setup panel, with one more button than the Mega-CD. Kind 12 is Graphics
+// for the Super Nintendo.
 pub fn menuItems(kind:u64)->Vec<Viewport> {
  if kind==7 || kind==8 || kind==11 {
   let items=Vec.new<Viewport>()
@@ -37,6 +38,11 @@ pub fn menuItems(kind:u64)->Vec<Viewport> {
   let items=menuItems(2)
   items[5]=Viewport{x:754,y:487,w:292,h:38}
   items.push(Viewport{x:754,y:554,w:292,h:38})
+  return items
+ }
+ if kind==12 {
+  let items=menuItems(2)
+  items[4]=Viewport{x:754,y:487,w:292,h:38}
   return items
  }
  if kind==3 {
@@ -69,7 +75,7 @@ pub fn menuItems(kind:u64)->Vec<Viewport> {
 pub fn menuKind(mut m:Menu,kind:u64) {
  if m.kind==kind {return}
  let base=kind==0 || kind==4
- if !base || m.kind!=0 && m.kind!=4 {m.at=if !base {0} else if m.kind==1 || m.kind==3 || m.kind==10 {2} else if m.kind>=5 {8} else {10}}
+ if !base || m.kind!=0 && m.kind!=4 {m.at=if !base {0} else if m.kind==1 || m.kind==3 || m.kind==10 || m.kind==12 {2} else if m.kind>=5 {8} else {10}}
  m.kind=kind
 }
 priv fn apart(a:i32,b:i32)->i32 {if a>b {a-b} else {b-a}}

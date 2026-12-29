@@ -1,14 +1,14 @@
-# Blood Arcade 0.14.1 for Windows x64
+# Blood Arcade 0.15.0 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
 ## Play
 
-Blood Arcade plays Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and PC Engine cartridges, and Mega-CD and PlayStation discs. Drop a .gb, .gbc, .nes, .sms, .gg, .md, .32x, .pce, .cue, .chd, .iso, .zip or .7z onto the library, or click **Add games** and pick files. They are copied into Games. You can also copy files there yourself and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. A ZIP must contain exactly one cartridge game, or one or more discs, stored or DEFLATE compressed, without encryption. A 7z archive can hold any number of cartridge games, and each is listed on its own. It can be packed with LZMA, LZMA2 or not at all, which is what 7-Zip does unless told otherwise. Archives with a password, or packed with PPMd, BZip2 or Deflate, are refused with a message. Archive contents are checked against CRC32. Files that hold no game are not listed. File imports skip identical filenames. Use simple ASCII filenames.
+Blood Arcade plays Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, PC Engine and Super Nintendo cartridges, and Mega-CD and PlayStation discs. Drop a .gb, .gbc, .nes, .sms, .gg, .md, .32x, .pce, .sfc, .smc, .cue, .chd, .iso, .zip or .7z onto the library, or click **Add games** and pick files. They are copied into Games. You can also copy files there yourself and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. A ZIP must contain exactly one cartridge game, or one or more discs, stored or DEFLATE compressed, without encryption. A 7z archive can hold any number of cartridge games, and each is listed on its own. It can be packed with LZMA, LZMA2 or not at all, which is what 7-Zip does unless told otherwise. Archives with a password, or packed with PPMd, BZip2 or Deflate, are refused with a message. Archive contents are checked against CRC32. Files that hold no game are not listed. File imports skip identical filenames. Use simple ASCII filenames.
 
 Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo, Nova Drop is for the NES, Coral Dive for the Master System, Ember Run for the Game Gear, Aurora Reef for the Mega Drive, Solar Drift for the 32X Neon Orchard for the PC Engine and Crystal Run for the PlayStation. Disc Player starts the Mega-CD without a disc.
 
-By default, use arrow keys, X and Z for A and B, S and A for turbo A and B, Enter for Start and Shift for Select. Space pauses Blood Arcade and Esc suspends in memory. See Controls to change the game buttons or use an XInput controller. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. Nova Drop, Coral Dive, Ember Run, Aurora Reef, Solar Drift, Neon Orchard and Crystal Run have sound. The Game Boy demos are silent.
+By default, use arrow keys, X and Z for A and B, S and A for turbo A and B, Enter for Start and Shift for Select. Space pauses Blood Arcade and Esc suspends in memory. See Controls to change the game buttons or use an XInput controller. Use M to cycle volume. Fast forward mutes sound. Losing window focus pauses the emulator. Nova Drop, Coral Dive, Ember Run, Aurora Reef, Solar Drift, Neon Orchard, Crystal Run and Lantern Run have sound. The Game Boy demos are silent.
 
 ## Organise the library
 
@@ -21,7 +21,7 @@ These choices follow the cartridge contents, like saves, and live in library.loc
 
 ## Controls
 
-Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Each system keeps its own mapping for the keyboard and controller, stored in orbit.ini. Player 2 has one list, used by the NES, the Master System, the Mega Drive, the PC Engine and the PlayStation.
+Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Each system keeps its own mapping for the keyboard and controller, stored in orbit.ini. Player 2 has one list, used by the NES, the Master System, the Mega Drive, the PC Engine, the PlayStation and the Super Nintendo.
 
 - Pick a cell and press Enter or A, then press the new key or button. Esc cancels, and listening stops after 8 seconds.
 - A key or button already used by another game button trades places with it. Delete or X clears a cell.
@@ -29,6 +29,7 @@ Press **F6** in the library or during a game, or choose Settings then Controls. 
 - On the Sega systems Z is button 1 and X is button 2. A controller uses B for button 1 and A for button 2. Enter is Pause on the Master System and Start on the Game Gear. The console's Reset button has no key until you set one.
 - On the Mega Drive, 32X and Mega-CD A, S and D are the buttons A, B and C, and Q, W and E are X, Y and Z. Shift is Mode. A controller uses X, A and B for A, B and C, with the triggers and left stick click for X, Z and Y. Turbo has no keys until you set them.
 - On the PC Engine X and Z are buttons I and II, Enter is Run and Shift is Select. S and D are turbo I and II, or the triggers on a controller. A, Q, W and E are buttons III to VI for six-button games. A controller has III on X and IV on left stick click, and V and VI are free to set.
+- On the Super Nintendo X, Z, S and A are A, B, X and Y, and Q and W are L and R. D and E are turbo B and Y, or the triggers on a controller. A controller has the four buttons in the places they have on the console, so its lower button is B. As every button belongs to the game, the shortcuts need **Back** held down, as on the PlayStation.
 - On the PlayStation X, S, Z and A are Cross, Circle, Square and Triangle. Q and W are L1 and R1, E and T are L2 and R2, and 1 and 2 are L3 and R3. A controller has every button in its usual place, so the player's own shortcuts need **Back** held down: with LB to rewind, RB for fast-forward, Y for save slots and Start to pause.
 - **Copy** replaces the mapping of the system named on the button. **Reset to defaults** restores the selected system. Both ask for a second press.
 
@@ -46,13 +47,13 @@ The keys on this screen are fixed, and Esc, F6 and the other player shortcuts ca
 | Left stick click | Change sort order. Hide in Details. Link the NES folder in Drive. X links a Sega folder when you opened Drive from that section. | Unassigned |
 | Right stick click | Refresh | Pause. B then returns to the library. |
 
-LB, RB, Y and right stick click are reserved during a game, except on the PlayStation, where they need Back held down. The rest can be mapped. Setting up or disconnecting Google Drive still needs a mouse or keyboard.
+LB, RB, Y and right stick click are reserved during a game, except on the PlayStation and the Super Nintendo, where they need Back held down. The rest can be mapped. Setting up or disconnecting Google Drive still needs a mouse or keyboard.
 
 **While paused**, the controller works the player's own menus. Click the right stick to pause, move the white outline with the D-pad or left stick and press A to choose. This covers Graphics, Display, Controls, save and load, volume, save slots, fullscreen and End session. B goes back one step: out of fullscreen, then out of a panel, then to the library. In Graphics, hold X to compare with the original frame. Press the right stick again to resume from anywhere.
 
 ## Console setup
 
-Press **F7** or click **Setup** while an NES, Master System, Mega Drive, 32X, Mega-CD, PC Engine or PlayStation game is open. The choices depend on the system.
+Press **F7** or click **Setup** while an NES, Master System, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation or Super Nintendo game is open. The choices depend on the system.
 
 - **Second player:** a second XInput controller plays as player 2. On the keyboard, player 2 uses I, J, K and L to move, O and U for A and B, P for Start and Y for Select. On the Mega Drive O, U and N are C, B and A, and Y is Mode. Change any of these under Player 2 in Controls. **Your controls** swaps the two players, which helps when a game wants one person on the second controller.
 - **Light gun:** aim with the mouse. Left click fires. Right click fires away from the screen, which some games use to reload. While the gun is on, clicking the picture in fullscreen fires instead of leaving, so use Esc or F11 to return. Auto turns the gun on for games known to use one, going by the cartridge header or file name.
@@ -60,7 +61,7 @@ Press **F7** or click **Setup** while an NES, Master System, Mega Drive, 32X, Me
 - **Pad buttons:** Mega Drive games get a six-button pad, except a few known to misread one. PC Engine games get two buttons, except Street Fighter II. Change it if a game ignores or confuses buttons.
 - **FM sound:** adds the Japanese FM sound unit to the Master System. Many games use it when they find it. Restart the game after changing it.
 - **Multitap:** lets a second player join on the PC Engine. Turn it off if one player's buttons go wrong.
-- **TV standard:** European games ran at 50 Hz and slower music speed. Auto goes by the NES cartridge header, then by names such as (Europe) or (E). Master System cartridges do not say, so only the name counts there. Mega Drive cartridges list their countries, and the name chooses when there are several. Choose 50 Hz or 60 Hz if it guesses wrong.
+- **TV standard:** European games ran at 50 Hz and slower music speed. Auto goes by the NES cartridge header, then by names such as (Europe) or (E). Master System cartridges do not say, so only the name counts there. Mega Drive cartridges list their countries, and the name chooses when there are several. Super Nintendo cartridges say it themselves, and games of every region start. Choose 50 Hz or 60 Hz if it guesses wrong.
 
 These choices are kept for each game in nes.local.json and more.local.json beside the executable. Loading a save does not change them.
 
@@ -132,9 +133,10 @@ Click **Graphics** or press **F4** during play. Changes preview immediately, eve
 - **Game Boy** offers Mint LCD, Classic green, Monochrome, Pocket, Amber, Ice blue and Lavender. The same palette is available in library settings.
 - **Game Boy Color** offers Off, Soft and LCD colour correction. These are aesthetic approximations of a handheld screen, not calibration profiles.
 - **Game Gear** has the same colour correction choices as Game Boy Color.
-- **NES**, **Master System**, **Mega Drive**, **32X**, **Mega-CD**, **PC Engine** and **PlayStation** use their own television colours, so they have no palette or LCD correction.
+- **NES**, **Master System**, **Mega Drive**, **32X**, **Mega-CD**, **PC Engine**, **PlayStation** and **Super Nintendo** use their own television colours, so they have no palette or LCD correction.
 - **LCD grid** and **Ghosting** each have Off, Light, Medium and Strong settings. The grid needs at least 3x enlargement in both directions. Ghosting blends successive displayed frames and stops accumulating while paused.
 - **TV look** on the consoles adds the lines, colour stripes and soft glow of a television, soft or strong. It needs the graphics card and a picture at least twice the original size.
+- **Sharper floors** on the Super Nintendo draws the turned and tilted floors of games such as racers again on the graphics card, as fine as the window allows. Near the player their dots stay crisp, and in the distance they no longer flicker. Everything else in the picture stays as the console drew it. It is on at the start. Hold **C** to compare. Ghosting, rewinding and floors with extra effects show the original.
 - **Sharper 3D** on the PlayStation draws the picture again on the graphics card at 2, 4 or 8 times the original size. The start is 4x. Films, and pictures shown while rewinding, stay at their own size, and Ghosting has no effect on the sharper picture. Turn it off if a game shows faults, or hold **C** to compare.
 - **Steady shapes** goes with it. The console rounded every point to a whole pixel, which makes shapes tremble and textures bend. This keeps the exact places. Turn it off if shapes show gaps.
 - **Reset graphics** clears the shared grid and ghosting settings and resets the active system's palette or colour correction.
@@ -161,7 +163,7 @@ Press **Tab** or **Y**, or click **Save slots**. The game stops while you browse
 
 Saving over an occupied slot requires a second press. The slot state includes cartridge RAM. Loading an earlier save can replace subsequent battery progress. Files live in Saves alongside the quick state and automatic resume, with extensions .slot1 through .slot6. The cartridge content determines the save key for both local and Drive games. No ROM is stored in a snapshot.
 
-At the default setting the player keeps up to 300 checkpoints in RAM, one every four emulated frames, or about 20 seconds at 60 Hz. For the handhelds this uses roughly 45–95 MiB when full, depending on cartridge RAM. An NES, Master System or Game Gear game needs about 45 to 60 MiB, and a Mega Drive or PC Engine game about 90 to 100 MiB. 32X and Mega-CD games keep a checkpoint every twelve frames instead, which needs about 120 MiB. PlayStation games keep one every 24 frames, about 200 MiB. A full 60-second buffer requires roughly three times that amount.
+At the default setting the player keeps up to 300 checkpoints in RAM, one every four emulated frames, or about 20 seconds at 60 Hz. For the handhelds this uses roughly 45–95 MiB when full, depending on cartridge RAM. An NES, Master System or Game Gear game needs about 45 to 60 MiB, and a Mega Drive or PC Engine game about 90 to 100 MiB. 32X and Mega-CD games keep a checkpoint every twelve frames instead, which needs about 120 MiB. PlayStation games keep one every 24 frames, about 200 MiB, and Super Nintendo games one every six, about 75 to 130 MiB. A full 60-second buffer requires roughly three times that amount.
 
 F5 writes one quick state per ROM. F9 restores that snapshot, including cartridge RAM. Save your current progress before replacing an older state. The quick save and automatic resume file formats are unchanged from 0.4.2. Only use trusted local files. Returning to the library or exiting writes a separate automatic resume point and last-frame preview. Restart starts from the cartridge with its battery save. End session clears automatic resume. F5 and F9 remain independent.
 
@@ -219,6 +221,14 @@ Metal Gear Solid is the first commercial game known to start. Few others have be
 
 The processor draws every picture at the console's own resolution, and games only see that one. With Sharper 3D the graphics card draws the same shapes again, larger, for the screen. Not supported yet: light guns, mice, adapters for more than two players, the link cable and discs with special copy protection. The option for an original BIOS is untested because no file was at hand.
 
+### Super Nintendo
+
+Reads .sfc and .smc files up to 8 MB, with or without a 512-byte copier header, in the LoROM, HiROM and ExHiROM layouts, with battery saves. All eight background modes are included, with fine and interlaced pictures, windows, colour sums, large squares, offsets per tile and transfers during the picture. The sound processor has its own start-up program written for Blood Arcade, so no original firmware is needed.
+
+The main and sound processors matched public test vectors for nearly 230,000 cases. Of 83 public test pictures, all those that stand still match apart from single edge columns, small rounding differences and one that sits a few lines higher. No commercial game has been tried yet. Timing inside a line is approximate: a line is drawn at once, so a game that changes settings in the middle of one will look different.
+
+Not supported yet: cartridges with an extra chip (DSP, Super FX, SA-1, S-DD1, SPC7110, CX4 and others). The library names the chip, and such a game does not start. The mouse, light gun and adapters for more players are not supported either.
+
 ### Game Boy and Game Boy Color
 
 Game Boy and Game Boy Color modes are selected by cartridge header, including dual-mode games. Color rendering uses the cartridge's native palettes. Supports ROM-only, MBC1, MBC2, MBC3 and MBC5 including banked RAM and the MBC3 clock. No Super Game Boy borders, link cable, rumble, unusual multicarts or special chips. CPU timing, LCD effects, audio envelopes and mixing are approximate. Four-channel audio is generated at 32768 Hz. No claim of cycle accuracy. Windows XInput import libraries may produce a linker warning for DllMain.
@@ -245,6 +255,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - serial.blood is the save memory chip of some Mega Drive games. opll.blood is the small FM chip of the Master System sound unit and the VRC7 board. guns.blood holds the Sega light guns.
 - pce.blood holds the PC Engine memory, ports, cartridge boards and controllers. huc.blood, vdc.blood and wsg.blood hold its processor, picture and sound. pcestate.blood handles snapshots and save files. pcedemo.blood is the Neon Orchard cartridge, and pcetest.blood holds tests.
 - psx.blood holds the PlayStation memory, interrupts, timers, transfers and frame loop. mips.blood is its processor, gte.blood the 3D maths, psgpu.blood the graphics, psspu.blood the sound, psmdec.blood the films, pscd.blood the disc drive and psport.blood the controllers and memory cards. kernel.blood and kernfile.blood are the built-in start-up program, and psshow.blood its opening show. psstate.blood handles snapshots, memory card files and starting discs. psdemo.blood is Crystal Run, and psxtest.blood holds tests.
+- snes.blood holds the Super Nintendo memory, ports, transfers, cartridge layouts and frame loop. w65.blood is its processor, sppu.blood its picture, spc.blood its sound processor and sdsp.blood its sound chip. snestate.blood handles snapshots and battery files. floor.blood notes turned floors for the graphics card and tilt.blood draws them there. snesdemo.blood is the Lantern Run cartridge, and snestest.blood holds tests.
 - seven.blood unpacks 7z archives. sevens.blood lists the games in them and looks after the unpacked copies of discs. seventest.blood holds tests.
 - vault.blood plays discs from inside ZIP archives. chd.blood reads CHD images with lzma.blood, flac.blood and zstd.blood. intake.blood holds the file picker and copies new games in. fetch.blood downloads discs from Google Drive.
 - cd.blood holds the Mega-CD memory, drive and interrupts, stamp.blood its scaling unit and wave.blood its sample chip. bios.blood and routine.blood are the built-in start-up program and its library, and show.blood the opening show and CD player. disc.blood understands disc images, bay.blood reads them from Windows and discmenu.blood holds the Mega-CD choices. cdtest.blood holds tests for both add-ons.

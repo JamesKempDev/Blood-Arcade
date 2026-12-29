@@ -1,0 +1,235 @@
+namespace orbit
+
+// Notes about a turned background of the Super Nintendo, so the graphics card
+// can draw it again as fine as the window allows. The console still draws every
+// picture itself. Each row notes where on the floor it starts and in which
+// direction it runs. For everything else a picture dot keeps two things: how
+// much of the floor shows through, and the colour to add to it.
+@derive(std.Json)
+pub struct Floor {
+ // Whether the player wants this, and whether this picture has such a floor.
+ on:bool=false, there:bool=false, rows:u64=0, clipped:bool=false,
+ lines:Vec<FloorLine> = [], over:Vec<u32> = [], less:Vec<u32> = [], dark:bool=false,
+ // The whole floor of 1024 by 1024 dots, what it was made from, and a count of
+ // its versions.
+ art:Vec<u32> = [], key:u64=0, shade:u64=0, version:u64=0
+}
+@derive(Copy,std.Json)
+pub struct FloorLine {on:bool=false,u:f64=0.0,v:f64=0.0,du:f64=0.0,dv:f64=0.0}
+pub fn wantFloor(mut f:Floor,on:bool) {
+ if f.on==on {return}
+ f=Floor{on:on}
+}
+@overflow(wrap)
+priv fn floorSum(p:Sppu,whole:bool)->u64 {
+ let id:u64=14695981039346656037+(p.regs[13]&1)
+ for c in p.pal {id=(id^c.to_u64())*1099511628211}
+ if whole {for i in 0..16384 {id=(id^p.vram[i].to_u64())*1099511628211}}
+ id
+}
+priv fn litDot(rgb:Vec<u32>,c:u64,light:u32)->u32 {
+ let v=rgb[c&0x7fff]
+ if light==16 {return v}
+ 0xff000000|((((v>>16)&255)*light/16)<<16)|((((v>>8)&255)*light/16)<<8)|((v&255)*light/16)
+}
+// Called for every row once the console has drawn it. to is its place on the
+// screen.
+pub fn noteFloor(p:Sppu,mut w:SnLine,r:u64,to:u64) {
+ if r==0 {
+  w.floor.there=false
+  w.floor.dark=false
+  if w.floor.rows!=p.rows {
+   w.floor.rows=p.rows
+   w.floor.lines=Vec.filled<FloorLine>(p.rows,FloorLine{})
+   w.floor.over=Vec.filled<u32>(p.rows*256,0)
+   w.floor.less=Vec.filled<u32>(p.rows*256,0)
+  }
+ }
+ if r>=w.floor.lines.len() {return}
+ w.floor.lines[r]=FloorLine{}
+ if p.wide || p.laced {w.floor.there=false;w.floor.lines[0]=FloorLine{};return}
+ let light:u32=if p.blank || p.light==0 {0} else {p.light.to_u32()+1}
+ let at=r*256
+ if w.floor.dark {for x in 0..256 {w.floor.less[at+x]=0}}
+ // A plain floor: no large squares and no second layer in it.
+ let good=light>0 && (p.mode&7)==7 && ((p.regs[9]|p.regs[10])&1)!=0 && (p.blocks<16 || (p.blocks&1)==0) && (p.regs[16]&64)==0
+ if good {
+  let sum=floorSum(p,!w.floor.there)
+  if !w.floor.there {
+   if sum!=w.floor.key || w.floor.art.len()==0 {drawFloorArt(p,mut w);w.floor.key=sum;w.floor.version+=1}
+   w.floor.there=true
+   w.floor.clipped=(p.spin&128)!=0
+   w.floor.shade=floorSum(p,false)
+  } else if sum!=w.floor.shade {good=false}
+ }
+ if !good {
+  for x in 0..256 {w.floor.over[at+x]=litDot(w.rgb,p.screen[to+x].to_u64(),light)&0xffffff}
+  return
+ }
+ w.floor.lines[r]=floorPlace(p,r)
+ for x in 0..256 {
+  let shown=litDot(w.rgb,p.screen[to+x].to_u64(),light)
+  let front=w.front[x]
+  let back=w.back[x]
+  let share=if (front>>20)!=1 && (back>>20)!=1 {0} else {floorShare(p,front,back,w.cover[x])}
+  if share==0 {w.floor.over[at+x]=shown&0xffffff;continue}
+  let f=w.rgb[(if (front>>20)==1 {front} else {back}).to_u64()&0x7fff]
+  let more:u32=0
+  let less:u32=0
+  for s in [0u32,8,16] {
+   let have=(shown>>s)&255
+   let mine=((f>>s)&255)*share*light/32
+   if have>=mine {more|=(have-mine)<<s} else if mine-have>12 {less|=(mine-have)<<s}
+  }
+  w.floor.over[at+x]=((255*share*light/32)<<24)|more
+  if less==0 {continue}
+  if !w.floor.dark {w.floor.dark=true;w.floor.less=Vec.filled<u32>(p.rows*256,0)}
+  w.floor.less[at+x]=less
+ }
+}
+// How much of the floor is in a dot of the picture, in halves.
+priv fn floorShare(p:Sppu,front:u32,back:u32,cover:u8)->u32 {
+ let how=p.regs[13]
+ let math=p.regs[14]
+ let inside=(cover&32)!=0
+ let mine=(front>>20)==1
+ let clip=how>>6
+ if clip==3 || (clip==1 && !inside) || (clip==2 && inside) {return 0}
+ let stop=(how>>4)&3
+ let layer=(front>>20).to_u64()
+ let bit:u64=if layer==0 {32} else if layer==6 {0} else {1<<(layer-1)}
+ if stop==3 || (stop==1 && !inside) || (stop==2 && inside) || (math&bit)==0 {return if mine {2} else {0}}
+ let half=(math&64)!=0 && ((how&2)==0 || back!=0)
+ let other=(how&2)!=0 && (back>>20)==1
+ if mine {return if half && !(other && (math&128)==0) {1} else {2}}
+ if !other || (math&128)!=0 {0} else if half {1} else {2}
+}
+// Where a row lies on the floor, without the rounding of the console.
+priv fn floorPlace(p:Sppu,r:u64)->FloorLine {
+ let y=(r+1).to_i64()
+ if (p.spin&2)!=0 {y=255-y}
+ let h=clip7(p.m7[6]-p.m7[4])
+ let v=clip7(p.m7[7]-p.m7[5])+y
+ let u=(p.m7[0]*h+p.m7[1]*v).to_f64()/256.0+p.m7[4].to_f64()
+ let w=(p.m7[2]*h+p.m7[3]*v).to_f64()/256.0+p.m7[5].to_f64()
+ let du=p.m7[0].to_f64()/256.0
+ let dv=p.m7[2].to_f64()/256.0
+ if (p.spin&1)!=0 {return FloorLine{on:true,u:u+du*255.0,v:w+dv*255.0,du:0.0-du,dv:0.0-dv}}
+ FloorLine{on:true,u:u,v:w,du:du,dv:dv}
+}
+priv fn drawFloorArt(p:Sppu,mut w:SnLine) {
+ let direct=(p.regs[13]&1)!=0
+ let tone=Vec.with_capacity<u32>(256)
+ for i in 0..256 {tone.push(w.rgb[if direct && i>0 {directColor(i,0)} else {p.pal[i].to_u64()&0x7fff}])}
+ if w.floor.art.len()==0 {w.floor.art=Vec.filled<u32>(1048576,0)}
+ for ty in 0..128 {
+  for tx in 0..128 {
+   let from=(p.vram[ty*128+tx].to_u64()&255)*64
+   for y in 0..8 {
+    let to=(ty*8+y)*1024+tx*8
+    for x in 0..8 {w.floor.art[to+x]=tone[p.vram[from+y*8+x].to_u64()>>8]}
+   }
+  }
+ }
+}
+// Whether two rows belong to the same view of the floor. A split screen has a
+// jump in between.
+priv fn sameView(a:FloorLine,b:FloorLine)->bool {
+ if !a.on || !b.on {return false}
+ let one=a.du*a.du+a.dv*a.dv
+ let two=b.du*b.du+b.dv*b.dv
+ let both=a.du*b.du+a.dv*b.dv
+ one<two*4.0 && two<one*4.0 && both>0.0 && both*both>one*two*0.8
+}
+// The floor under the upper edge of row r, or under its lower one. Between
+// rows of one view the edges meet halfway.
+pub fn floorEdge(f:Floor,r:u64,low:bool)->FloorLine {
+ let me=f.lines[r]
+ let up=r>0 && sameView(f.lines[r-1],me)
+ let down=r+1<f.rows && sameView(me,f.lines[r+1])
+ let next=if low {down} else {up}
+ let far=if next {if low {f.lines[r+1]} else {f.lines[r-1]}} else if low && up {f.lines[r-1]} else if !low && down {f.lines[r+1]} else {return me}
+ // Without a neighbour on this side the row goes on as on the other one.
+ let k=if next {0.5} else {0.0-0.5}
+ FloorLine{on:true,u:me.u+(far.u-me.u)*k,v:me.v+(far.v-me.v)*k,du:me.du+(far.du-me.du)*k,dv:me.dv+(far.dv-me.dv)*k}
+}
+// What the card makes of a dot, for tests and for the finished sum below.
+priv fn floorSample(f:Floor,l:FloorLine,x:f64)->u32 {
+ let u=std.f64.floor(l.u+l.du*(x-0.5)).to_i64()&1023
+ let v=std.f64.floor(l.v+l.dv*(x-0.5)).to_i64()&1023
+ f.art[(v*1024+u).to_u64()]
+}
+test "a turned floor and its notes add up to the console's own picture" {
+ let s=Snes{}
+ assert loadSnes(mut s,snesDemo())
+ wantFloor(mut s.fixed.work.floor,true)
+ for i in 0..90 {s.pad=if i>40 {0x100} else {0};snFrame(mut s)}
+ let f=s.fixed.work.floor
+ assert f.there && f.rows==224 && !f.lines[100].on && f.lines[112].on && f.lines[223].on && !f.clipped && !f.dark && f.version>0
+ let off:u64=0
+ let floor:u64=0
+ for r in 0..224 {
+  for x in 0..256 {
+   let o=f.over[r*256+x]
+   let a=o>>24
+   if a>0 {floor+=1}
+   let want=s.fixed.pixels[r*256+x]&0xffffff
+   // The console rounds the start of a row down to quarters of a dot.
+   let same=false
+   for shift in 0..if a>0 {9u64} else {1} {
+    let made=o&0xffffff
+    if a>0 {
+     let l=f.lines[r]
+     l.u-=(shift%3).to_f64()*0.24
+     l.v-=(shift/3).to_f64()*0.24
+     let c=floorSample(f,l,x.to_f64()+0.5)
+     let sum:u32=0
+     for k in [0u32,8,16] {let n=((made>>k)&255)+((c>>k)&255)*a/255;sum|=(if n>255 {255} else {n})<<k}
+     made=sum
+    }
+    let near=true
+    for k in [0u32,8,16] {
+     let one=(made>>k)&255
+     let two=(want>>k)&255
+     if one>two+2 || two>one+2 {near=false}
+    }
+    if near {same=true;break}
+   }
+   if !same {off+=1}
+  }
+ }
+ assert floor>25000 && off<900
+ // Rows in between meet, and the first row has nothing above it to meet.
+ let low=floorEdge(f,150,true)
+ let high=floorEdge(f,151,false)
+ assert std.f64.abs(low.u-high.u)<0.001 && std.f64.abs(low.v-high.v)<0.001 && low.v!=f.lines[150].v
+ let top=floorEdge(f,112,false)
+ assert std.f64.abs(top.v-(f.lines[112].v*1.5-f.lines[113].v*0.5))<0.001
+ // A jump back in time shows the plain picture until the next one is drawn.
+ let point=snPoint(mut s)
+ installSnes(mut s,move point)
+ assert !s.fixed.work.floor.there && s.fixed.work.floor.on
+ snFrame(mut s)
+ assert s.fixed.work.floor.there
+}
+test "shadows, half see-through layers and split views keep their share of the floor" {
+ let p=freshSppu()
+ p.regs[14]=0x01
+ let floor:u32=(1<<20)|0x10010
+ let thing:u32=(5<<20)|0x10020
+ assert floorShare(p,floor,0,0)==2 && floorShare(p,thing,floor,0)==0
+ // Half of both screens.
+ p.regs[14]=0x51
+ p.regs[13]=2
+ assert floorShare(p,thing,floor,0)==1 && floorShare(p,floor,thing,0)==1 && floorShare(p,floor,0,0)==2 && floorShare(p,floor,floor,0)==2
+ // Taken away from the front screen: the rest is the console's own.
+ p.regs[14]=0xd1
+ assert floorShare(p,thing,floor,0)==0
+ // Outside the window nothing is mixed.
+ p.regs[14]=0x51
+ p.regs[13]=0x12
+ assert floorShare(p,thing,floor,0)==0 && floorShare(p,thing,floor,32)==1 && floorShare(p,floor,thing,0)==2
+ let near=FloorLine{on:true,du:0.5}
+ let far=FloorLine{on:true,du:4.0}
+ assert !sameView(near,far) && sameView(near,FloorLine{on:true,du:0.55}) && !sameView(near,FloorLine{on:true,dv:0.5}) && !sameView(near,FloorLine{})
+}

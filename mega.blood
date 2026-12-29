@@ -44,7 +44,7 @@ priv fn megaMark(rom:Vec<u8>)->bool {
 pub fn isMega(rom:Vec<u8>,name:str)->bool {
  let s=name.lower()
  if s.ends_with(".gen") || s.ends_with(".smd") || s.ends_with(".68k") {return true}
- for other in [".gb",".gbc",".nes",".sms",".gg",".pce"] {if s.ends_with(other) {return false}}
+ for other in [".gb",".gbc",".nes",".sms",".gg",".pce",".sfc",".smc"] {if s.ends_with(other) {return false}}
  megaMark(rom)
 }
 pub fn megaFits(rom:Vec<u8>)->bool {

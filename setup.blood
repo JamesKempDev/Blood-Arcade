@@ -61,6 +61,7 @@ pub fn wantedBy(s:Session,rom:Vec<u8>,name:str)->Wanted {
   return Wanted{pal:mine==4,home:mine==1,three:threeButton(rom),gun:segaGun(name,s.system)!=0,kind:segaGun(name,s.system)}
  }
  if s.system=="PC Engine" {return Wanted{six:rom.len()>1048576}}
+ if s.system=="Super Nintendo" {return Wanted{pal:snAbroad(rom)}}
  Wanted{pal:home=="Europe",home:home=="Japan",gun:segaGun(name,s.system)!=0}
 }
 priv fn wantsSix(a:App)->bool {
@@ -87,6 +88,7 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
  let mega=megaFamily(m.system)
  let master=m.system=="Master System"
  let card=m.system=="PC Engine"
+ let super=m.system=="Super Nintendo"
  label(d,757,104,22,0xffffff,"${m.system} setup")
  let gun=if wantsGun(a.nes,a.wanted) {"On"} else {"Off"}
  let speed=if wantsPal(a.nes,a.wanted) {"50 Hz"} else {"60 Hz"}
@@ -134,6 +136,7 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
  else if mega {["Auto asks the cartridge. If a game","misreads the controller or looks wrong,","try the other choices."]}
  else if master {["Many games have better music for the FM","chip. The light gun uses the mouse.",""]}
  else if card {["The multitap lets two people play. Turn","it off if one player's buttons go wrong.",""]}
+ else if super {["Auto asks the cartridge. If a game runs","at the wrong speed, try the other","standard."]}
  else {["Auto goes by the file name. If a game","looks wrong or runs too fast, try the","other standard."]}
  for i in 0..3 {label(d,760,y+i.to_i32()*24,15,0xb5b6d0,help[i])}
  if y<380 && !card {label(d,760,421,15,0xb5b6d0,"European games run at 50 Hz.")}

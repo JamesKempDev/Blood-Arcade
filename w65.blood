@@ -1,0 +1,464 @@
+namespace orbit
+
+// Super Nintendo processor, a 65816: a 6502 that grew to 16 bits. Every memory
+// access goes over the bus as it happens. b and k hold the data and program
+// banks, already in place at bits 16 to 23.
+@derive(std.Json)
+pub struct W65 {
+ a:u64=0, x:u64=0, y:u64=0, s:u64=0x1ff, d:u64=0, b:u64=0, k:u64=0, pc:u64=0, p:u64=0x34, old:bool=true,
+ // Waiting for an interrupt, stopped for good, and whether one is due.
+ waits:bool=false, stopped:bool=false, nmi:bool=false, irq:bool=false
+}
+// Bits: carry 1, zero 2, interrupt off 4, decimal 8, short index 16, short
+// accumulator 32, overflow 64, negative 128.
+const NEARBY:u64=0x1000000
+priv fn mark65(mut s:Snes,bit:u64,on:bool) {s.cpu.p=if on {s.cpu.p|bit} else {s.cpu.p&(255-bit)}}
+priv fn nz65(mut s:Snes,v:u64,short:bool) {
+ let top:u64=if short {v&128} else {(v>>8)&128}
+ s.cpu.p=(s.cpu.p&125)|top|(if v==0 {2} else {0})
+}
+priv fn next65(mut s:Snes)->u64 {
+ let pc=s.cpu.pc
+ s.cpu.pc=(pc+1)&65535
+ snRead(mut s,s.cpu.k|pc)
+}
+priv fn word65(mut s:Snes)->u64 {let lo=next65(mut s);lo|(next65(mut s)<<8)}
+// The old instructions keep the stack inside its page in 6502 mode. The new
+// ones may leave it for a moment.
+priv fn push65(mut s:Snes,v:u64) {
+ let at=s.cpu.s
+ snWrite(mut s,at,v)
+ s.cpu.s=if s.cpu.old {0x100|((at+255)&255)} else {(at+65535)&65535}
+}
+priv fn pop65(mut s:Snes)->u64 {
+ let at=if s.cpu.old {0x100|((s.cpu.s+1)&255)} else {(s.cpu.s+1)&65535}
+ s.cpu.s=at
+ snRead(mut s,at)
+}
+priv fn pushNew(mut s:Snes,v:u64) {let at=s.cpu.s;snWrite(mut s,at,v);s.cpu.s=(at+65535)&65535}
+priv fn popNew(mut s:Snes)->u64 {let at=(s.cpu.s+1)&65535;s.cpu.s=at;snRead(mut s,at)}
+priv fn stackBack(mut s:Snes) {if s.cpu.old {s.cpu.s=0x100|(s.cpu.s&255)}}
+// The flags changed at once: short registers lose their upper halves.
+priv fn flags65(mut s:Snes,v:u64) {
+ s.cpu.p=if s.cpu.old {v|48} else {v}
+ if (s.cpu.p&16)!=0 {s.cpu.x&=255;s.cpu.y&=255}
+}
+priv fn after65(a:u64)->u64 {if a>=NEARBY {NEARBY|((a+1)&65535)} else {(a+1)&0xffffff}}
+priv fn read65(mut s:Snes,a:u64,short:bool)->u64 {
+ let lo=snRead(mut s,a&0xffffff)
+ if short {return lo}
+ lo|(snRead(mut s,after65(a)&0xffffff)<<8)
+}
+priv fn write65(mut s:Snes,a:u64,v:u64,short:bool) {
+ snWrite(mut s,a&0xffffff,v&255)
+ if !short {snWrite(mut s,after65(a)&0xffffff,v>>8)}
+}
+// A place in the direct page.
+priv fn direct65(mut s:Snes,by:u64)->u64 {
+ let o=next65(mut s)
+ let d=s.cpu.d
+ if (d&255)!=0 {snIdle(mut s)}
+ if s.cpu.old && (d&255)==0 {return NEARBY|d|((o+by)&255)}
+ NEARBY|((d+o+by)&65535)
+}
+priv fn pointer65(mut s:Snes,a:u64)->u64 {
+ let lo=snRead(mut s,a&65535)
+ let hi=if s.cpu.old && (s.cpu.d&255)==0 {(a&0xff00)|((a+1)&255)} else {a+1}
+ lo|(snRead(mut s,hi&65535)<<8)
+}
+priv fn long65(mut s:Snes,a:u64)->u64 {
+ let v=snRead(mut s,a&65535)
+ v|=snRead(mut s,(a+1)&65535)<<8
+ v|(snRead(mut s,(a+2)&65535)<<16)
+}
+// Adds an index. A write, a long index or a new page costs a cycle.
+priv fn index65(mut s:Snes,base:u64,by:u64,write:bool)->u64 {
+ let a=(base+by)&0xffffff
+ if write || (s.cpu.p&16)==0 || ((a^base)&0xff00)!=0 {snIdle(mut s)}
+ a
+}
+// Places for the main group, by the low five bits of the instruction.
+priv fn place65(mut s:Snes,m:u64,write:bool)->u64 {
+ match m {
+  0x05 => direct65(mut s,0),
+  0x0d => {let w=word65(mut s);s.cpu.b|w},
+  0x15 => directX(mut s,s.cpu.x),
+  0x1d => {let w=word65(mut s);index65(mut s,s.cpu.b|w,s.cpu.x,write)},
+  0x19 => {let w=word65(mut s);index65(mut s,s.cpu.b|w,s.cpu.y,write)},
+  0x0f => {let w=word65(mut s);w|(next65(mut s)<<16)},
+  0x1f => {let w=word65(mut s);let t=w|(next65(mut s)<<16);(t+s.cpu.x)&0xffffff},
+  0x11 => {let z=direct65(mut s,0);let w=pointer65(mut s,z);index65(mut s,s.cpu.b|w,s.cpu.y,write)},
+  0x12 => {let z=direct65(mut s,0);let w=pointer65(mut s,z);s.cpu.b|w},
+  0x01 => {let z=directX(mut s,s.cpu.x);let w=pointer65(mut s,z);s.cpu.b|w},
+  0x07 => {let z=directLong(mut s);long65(mut s,z)},
+  0x17 => {let z=directLong(mut s);(long65(mut s,z)+s.cpu.y)&0xffffff},
+  0x03 => {let o=next65(mut s);snIdle(mut s);NEARBY|((o+s.cpu.s)&65535)},
+  _ => {
+   let o=next65(mut s)
+   snIdle(mut s)
+   let z=o+s.cpu.s
+   let w=snRead(mut s,z&65535)
+   w|=snRead(mut s,(z+1)&65535)<<8
+   snIdle(mut s)
+   ((s.cpu.b|w)+s.cpu.y)&0xffffff
+  }
+ }
+}
+priv fn directX(mut s:Snes,by:u64)->u64 {let a=direct65(mut s,by);snIdle(mut s);a}
+priv fn directLong(mut s:Snes)->u64 {
+ let o=next65(mut s)
+ if (s.cpu.d&255)!=0 {snIdle(mut s)}
+ (s.cpu.d+o)&65535
+}
+// Adding, digit by digit in decimal. Subtracting adds the complement.
+priv fn add65(mut s:Snes,v:u64,short:bool,less:bool) {
+ let full:u64=if short {255} else {65535}
+ let high:u64=if short {128} else {32768}
+ let a=s.cpu.a&full
+ let w=if less {v^full} else {v}
+ let r:u64=0
+ let over=false
+ if (s.cpu.p&8)==0 {
+  let t=a+w+(s.cpu.p&1)
+  r=t&full
+  over=((a^t)&(w^t)&high)!=0
+  mark65(mut s,1,t>full)
+ } else {
+  let carry=s.cpu.p&1
+  let n:u64=if short {2} else {4}
+  for i in 0..n {
+   let t=((a>>(i*4))&15)+((w>>(i*4))&15)+carry
+   if i==n-1 {let u=t<<(i*4);over=((a^u)&(w^u)&high)!=0}
+   if less {carry=t>>4;if carry==0 {t+=10}} else {if t>9 {t+=6;carry=1} else {carry=0}}
+   r|=(t&15)<<(i*4)
+  }
+  mark65(mut s,1,carry==1)
+ }
+ mark65(mut s,64,over)
+ nz65(mut s,r,short)
+ s.cpu.a=if short {(s.cpu.a&0xff00)|r} else {r}
+}
+priv fn compare65(mut s:Snes,r:u64,v:u64,short:bool) {
+ let full:u64=if short {255} else {65535}
+ let a=r&full
+ mark65(mut s,1,a>=v)
+ nz65(mut s,(a+full+1-v)&full,short)
+}
+priv fn math65(mut s:Snes,op:u64) {
+ let m=op&31
+ let k=op>>5
+ let short=(s.cpu.p&32)!=0
+ if k==4 {
+  let to=place65(mut s,m,true)
+  write65(mut s,to,s.cpu.a,short)
+  return
+ }
+ let v:u64=0
+ if m==9 {v=next65(mut s);if !short {v|=next65(mut s)<<8}} else {let from=place65(mut s,m,false);v=read65(mut s,from,short)}
+ match k {
+  0 => {let r=s.cpu.a|v;keepA(mut s,r,short)},
+  1 => {let r=s.cpu.a&(if short {v|0xff00} else {v});keepA(mut s,r,short)},
+  2 => {let r=s.cpu.a^v;keepA(mut s,r,short)},
+  3 => {add65(mut s,v,short,false)},
+  5 => {let r=if short {(s.cpu.a&0xff00)|v} else {v};keepA(mut s,r,short)},
+  6 => {compare65(mut s,s.cpu.a,v,short)},
+  _ => {add65(mut s,v,short,true)}
+ }
+}
+priv fn keepA(mut s:Snes,r:u64,short:bool) {s.cpu.a=r;nz65(mut s,if short {r&255} else {r},short)}
+// 0 ASL, 1 ROL, 2 LSR, 3 ROR, 6 DEC, 7 INC.
+priv fn shift65(mut s:Snes,k:u64,v:u64,short:bool)->u64 {
+ let full:u64=if short {255} else {65535}
+ let high:u64=if short {128} else {32768}
+ let c=s.cpu.p&1
+ let r=if k==0 {v<<1} else if k==1 {(v<<1)|c} else if k==2 {v>>1} else if k==3 {(v>>1)|(c*high)} else if k==6 {v+full} else {v+1}
+ r&=full
+ if k<2 {mark65(mut s,1,(v&high)!=0)} else if k<4 {mark65(mut s,1,(v&1)!=0)}
+ nz65(mut s,r,short)
+ r
+}
+priv fn modify65(mut s:Snes,k:u64,a:u64) {
+ let short=(s.cpu.p&32)!=0
+ let v=read65(mut s,a,short)
+ snIdle(mut s)
+ let r:u64=0
+ if k<8 {r=shift65(mut s,k,v,short)} else {
+  let mine=if short {s.cpu.a&255} else {s.cpu.a}
+  mark65(mut s,2,(v&mine)==0)
+  r=if k==8 {v|mine} else {v&(mine^65535)}
+ }
+ // The upper half goes first.
+ if !short {snWrite(mut s,after65(a)&0xffffff,r>>8)}
+ snWrite(mut s,a&0xffffff,r&255)
+}
+priv fn wholeA(mut s:Snes,k:u64) {
+ snIdle(mut s)
+ let short=(s.cpu.p&32)!=0
+ let r=shift65(mut s,k,if short {s.cpu.a&255} else {s.cpu.a},short)
+ s.cpu.a=if short {(s.cpu.a&0xff00)|r} else {r}
+}
+priv fn branch65(mut s:Snes,go:bool) {
+ let by=next65(mut s)
+ if !go {return}
+ snIdle(mut s)
+ let to=(s.cpu.pc+by+(if by>127 {0xff00} else {0}))&65535
+ if s.cpu.old && ((to^s.cpu.pc)&0xff00)!=0 {snIdle(mut s)}
+ s.cpu.pc=to
+}
+priv fn bits65(mut s:Snes,v:u64) {
+ let short=(s.cpu.p&32)!=0
+ let top=if short {v} else {v>>8}
+ let mine=if short {s.cpu.a&255} else {s.cpu.a}
+ s.cpu.p=(s.cpu.p&61)|(top&192)|(if (v&mine)==0 {2} else {0})
+}
+// Places outside the main group: 0 direct, 1 direct with X, 2 absolute,
+// 3 absolute with X, 4 direct with Y, 5 absolute with Y.
+priv fn spot65(mut s:Snes,m:u64,write:bool)->u64 {
+ if m==4 {return directX(mut s,s.cpu.y)}
+ place65(mut s,if m==0 {5} else if m==1 {0x15} else if m==2 {13} else if m==3 {0x1d} else {0x19},write)
+}
+priv fn loadX(mut s:Snes,m:u64,into:u64) {
+ let short=(s.cpu.p&16)!=0
+ let v:u64=0
+ if m==9 {v=next65(mut s);if !short {v|=next65(mut s)<<8}} else {let a=spot65(mut s,m,false);v=read65(mut s,a,short)}
+ if into==0 {s.cpu.x=v;nz65(mut s,v,short)} else if into==1 {s.cpu.y=v;nz65(mut s,v,short)} else {compare65(mut s,if into==2 {s.cpu.x} else {s.cpu.y},v,short)}
+}
+priv fn storeX(mut s:Snes,m:u64,v:u64) {
+ let a=spot65(mut s,m,true)
+ write65(mut s,a,v,(s.cpu.p&16)!=0)
+}
+priv fn storeZero(mut s:Snes,m:u64) {let a=spot65(mut s,m,true);write65(mut s,a,0,(s.cpu.p&32)!=0)}
+priv fn change65(mut s:Snes,k:u64,m:u64) {let a=spot65(mut s,m,true);modify65(mut s,k,a)}
+priv fn pushX(mut s:Snes,v:u64,short:bool) {
+ snIdle(mut s)
+ if !short {push65(mut s,v>>8)}
+ push65(mut s,v&255)
+}
+priv fn popX(mut s:Snes,short:bool)->u64 {
+ snIdle(mut s)
+ snIdle(mut s)
+ let v=pop65(mut s)
+ if !short {v|=pop65(mut s)<<8}
+ nz65(mut s,v,short)
+ v
+}
+priv fn setX(mut s:Snes,v:u64,into:u64) {
+ snIdle(mut s)
+ let short=(s.cpu.p&16)!=0
+ let n=if short {v&255} else {v&65535}
+ if into==0 {s.cpu.x=n} else {s.cpu.y=n}
+ nz65(mut s,n,short)
+}
+priv fn setA65(mut s:Snes,v:u64) {
+ snIdle(mut s)
+ let short=(s.cpu.p&32)!=0
+ let r=if short {(s.cpu.a&0xff00)|(v&255)} else {v}
+ keepA(mut s,r,short)
+}
+// Moves one byte of a block and stays on the instruction until all are done.
+priv fn block65(mut s:Snes,by:u64) {
+ let to=next65(mut s)<<16
+ let from=next65(mut s)<<16
+ s.cpu.b=to
+ let v=snRead(mut s,from|s.cpu.x)
+ snWrite(mut s,to|s.cpu.y,v)
+ snIdle(mut s)
+ snIdle(mut s)
+ let full:u64=if (s.cpu.p&16)!=0 {255} else {65535}
+ s.cpu.x=(s.cpu.x+by)&full
+ s.cpu.y=(s.cpu.y+by)&full
+ s.cpu.a=(s.cpu.a+65535)&65535
+ if s.cpu.a!=65535 {s.cpu.pc=(s.cpu.pc+65533)&65535}
+}
+priv fn enter65(mut s:Snes,old:u64,new:u64,soft:bool) {
+ let p=s.cpu.p
+ let to=new
+ if s.cpu.old {to=old;if !soft {p&=0xef}} else {push65(mut s,s.cpu.k>>16)}
+ let pc=s.cpu.pc
+ push65(mut s,pc>>8)
+ push65(mut s,pc&255)
+ push65(mut s,p)
+ s.cpu.p=(s.cpu.p|4)&0xf7
+ s.cpu.k=0
+ let lo=snRead(mut s,to)
+ s.cpu.pc=lo|(snRead(mut s,to+1)<<8)
+}
+pub fn step65(mut s:Snes) {
+ if s.cpu.nmi || s.cpu.irq {
+  if s.cpu.nmi || (s.cpu.p&4)==0 {
+   s.cpu.waits=false
+   let at=s.cpu.k|s.cpu.pc
+   let _=snRead(mut s,at)
+   snIdle(mut s)
+   if s.cpu.nmi {s.cpu.nmi=false;enter65(mut s,0xfffa,0xffea,false)} else {enter65(mut s,0xfffe,0xffee,false)}
+   return
+  }
+  s.cpu.waits=false
+ }
+ if s.cpu.waits || s.cpu.stopped {snSleep(mut s);return}
+ let op=next65(mut s)
+ let m=op&31
+ if ((m&1)==1 && m!=0xb && m!=0x1b && op!=0x89) || m==0x12 {math65(mut s,op);return}
+ match op {
+  0x00 => {let _=next65(mut s);enter65(mut s,0xfffe,0xffe6,true)},
+  0x02 => {let _=next65(mut s);enter65(mut s,0xfff4,0xffe4,true)},
+  0x04 => {change65(mut s,8,0)}, 0x0c => {change65(mut s,8,2)}, 0x14 => {change65(mut s,9,0)}, 0x1c => {change65(mut s,9,2)},
+  0x06 => {change65(mut s,0,0)}, 0x16 => {change65(mut s,0,1)}, 0x0e => {change65(mut s,0,2)}, 0x1e => {change65(mut s,0,3)}, 0x0a => {wholeA(mut s,0)},
+  0x26 => {change65(mut s,1,0)}, 0x36 => {change65(mut s,1,1)}, 0x2e => {change65(mut s,1,2)}, 0x3e => {change65(mut s,1,3)}, 0x2a => {wholeA(mut s,1)},
+  0x46 => {change65(mut s,2,0)}, 0x56 => {change65(mut s,2,1)}, 0x4e => {change65(mut s,2,2)}, 0x5e => {change65(mut s,2,3)}, 0x4a => {wholeA(mut s,2)},
+  0x66 => {change65(mut s,3,0)}, 0x76 => {change65(mut s,3,1)}, 0x6e => {change65(mut s,3,2)}, 0x7e => {change65(mut s,3,3)}, 0x6a => {wholeA(mut s,3)},
+  0xc6 => {change65(mut s,6,0)}, 0xd6 => {change65(mut s,6,1)}, 0xce => {change65(mut s,6,2)}, 0xde => {change65(mut s,6,3)}, 0x3a => {wholeA(mut s,6)},
+  0xe6 => {change65(mut s,7,0)}, 0xf6 => {change65(mut s,7,1)}, 0xee => {change65(mut s,7,2)}, 0xfe => {change65(mut s,7,3)}, 0x1a => {wholeA(mut s,7)},
+  0x10 => {branch65(mut s,(s.cpu.p&128)==0)}, 0x30 => {branch65(mut s,(s.cpu.p&128)!=0)},
+  0x50 => {branch65(mut s,(s.cpu.p&64)==0)}, 0x70 => {branch65(mut s,(s.cpu.p&64)!=0)},
+  0x90 => {branch65(mut s,(s.cpu.p&1)==0)}, 0xb0 => {branch65(mut s,(s.cpu.p&1)!=0)},
+  0xd0 => {branch65(mut s,(s.cpu.p&2)==0)}, 0xf0 => {branch65(mut s,(s.cpu.p&2)!=0)},
+  0x80 => {branch65(mut s,true)},
+  0x82 => {let w=word65(mut s);snIdle(mut s);s.cpu.pc=(s.cpu.pc+w)&65535},
+  0x18 => {snIdle(mut s);s.cpu.p&=254}, 0x38 => {snIdle(mut s);s.cpu.p|=1},
+  0x58 => {snIdle(mut s);s.cpu.p&=251}, 0x78 => {snIdle(mut s);s.cpu.p|=4},
+  0xb8 => {snIdle(mut s);s.cpu.p&=191}, 0xd8 => {snIdle(mut s);s.cpu.p&=247}, 0xf8 => {snIdle(mut s);s.cpu.p|=8},
+  0xc2 => {let v=next65(mut s);snIdle(mut s);flags65(mut s,s.cpu.p&(255-v))},
+  0xe2 => {let v=next65(mut s);snIdle(mut s);flags65(mut s,s.cpu.p|v)},
+  0x1b => {snIdle(mut s);s.cpu.s=s.cpu.a;stackBack(mut s)},
+  0x3b => {snIdle(mut s);keepA(mut s,s.cpu.s,false)},
+  0x5b => {snIdle(mut s);s.cpu.d=s.cpu.a;nz65(mut s,s.cpu.a,false)},
+  0x7b => {snIdle(mut s);keepA(mut s,s.cpu.d,false)},
+  0x20 => {
+   let w=word65(mut s)
+   snIdle(mut s)
+   let back=(s.cpu.pc+65535)&65535
+   push65(mut s,back>>8)
+   push65(mut s,back&255)
+   s.cpu.pc=w
+  },
+  0x22 => {
+   let w=word65(mut s)
+   pushNew(mut s,s.cpu.k>>16)
+   snIdle(mut s)
+   let bank=next65(mut s)
+   let back=(s.cpu.pc+65535)&65535
+   pushNew(mut s,back>>8)
+   pushNew(mut s,back&255)
+   s.cpu.k=bank<<16
+   s.cpu.pc=w
+   stackBack(mut s)
+  },
+  0xfc => {
+   let lo=next65(mut s)
+   let back=s.cpu.pc
+   pushNew(mut s,back>>8)
+   pushNew(mut s,back&255)
+   let w=lo|(next65(mut s)<<8)
+   snIdle(mut s)
+   let at=w+s.cpu.x
+   let v=snRead(mut s,s.cpu.k|(at&65535))
+   s.cpu.pc=v|(snRead(mut s,s.cpu.k|((at+1)&65535))<<8)
+   stackBack(mut s)
+  },
+  0x60 => {
+   snIdle(mut s)
+   snIdle(mut s)
+   let v=pop65(mut s)
+   v|=pop65(mut s)<<8
+   snIdle(mut s)
+   s.cpu.pc=(v+1)&65535
+  },
+  0x6b => {
+   snIdle(mut s)
+   snIdle(mut s)
+   let v=popNew(mut s)
+   v|=popNew(mut s)<<8
+   s.cpu.k=popNew(mut s)<<16
+   s.cpu.pc=(v+1)&65535
+   stackBack(mut s)
+  },
+  0x40 => {
+   snIdle(mut s)
+   snIdle(mut s)
+   let p=pop65(mut s)
+   flags65(mut s,p)
+   let v=pop65(mut s)
+   s.cpu.pc=v|(pop65(mut s)<<8)
+   if !s.cpu.old {s.cpu.k=pop65(mut s)<<16}
+  },
+  0x24 => {bitAt(mut s,0)}, 0x2c => {bitAt(mut s,2)}, 0x34 => {bitAt(mut s,1)}, 0x3c => {bitAt(mut s,3)},
+  0x89 => {
+   let v=next65(mut s)
+   let mine=s.cpu.a&255
+   if (s.cpu.p&32)==0 {v|=next65(mut s)<<8;mine=s.cpu.a}
+   mark65(mut s,2,(v&mine)==0)
+  },
+  0x08 => {pushX(mut s,s.cpu.p,true)},
+  0x28 => {snIdle(mut s);snIdle(mut s);let v=pop65(mut s);flags65(mut s,v)},
+  0x0b => {snIdle(mut s);pushNew(mut s,s.cpu.d>>8);pushNew(mut s,s.cpu.d&255);stackBack(mut s)},
+  0x2b => {
+   snIdle(mut s)
+   snIdle(mut s)
+   let v=popNew(mut s)
+   v|=popNew(mut s)<<8
+   s.cpu.d=v
+   nz65(mut s,v,false)
+   stackBack(mut s)
+  },
+  0x42 => {s.cpu.pc=(s.cpu.pc+1)&65535;snIdle(mut s)},
+  0x44 => {block65(mut s,65535)}, 0x54 => {block65(mut s,1)},
+  0x48 => {pushX(mut s,s.cpu.a,(s.cpu.p&32)!=0)},
+  0x68 => {let short=(s.cpu.p&32)!=0;let v=popX(mut s,short);s.cpu.a=if short {(s.cpu.a&0xff00)|v} else {v}},
+  0xda => {pushX(mut s,s.cpu.x,(s.cpu.p&16)!=0)}, 0x5a => {pushX(mut s,s.cpu.y,(s.cpu.p&16)!=0)},
+  0xfa => {s.cpu.x=popX(mut s,(s.cpu.p&16)!=0)}, 0x7a => {s.cpu.y=popX(mut s,(s.cpu.p&16)!=0)},
+  0x4b => {pushX(mut s,s.cpu.k>>16,true)}, 0x8b => {pushX(mut s,s.cpu.b>>16,true)},
+  0xab => {snIdle(mut s);snIdle(mut s);let v=popNew(mut s);s.cpu.b=v<<16;nz65(mut s,v,true);stackBack(mut s)},
+  0x4c => {s.cpu.pc=word65(mut s)},
+  0x5c => {let w=word65(mut s);s.cpu.k=next65(mut s)<<16;s.cpu.pc=w},
+  0x6c => {let w=word65(mut s);let v=snRead(mut s,w);s.cpu.pc=v|(snRead(mut s,(w+1)&65535)<<8)},
+  0x7c => {
+   let w=word65(mut s)
+   snIdle(mut s)
+   let at=w+s.cpu.x
+   let v=snRead(mut s,s.cpu.k|(at&65535))
+   s.cpu.pc=v|(snRead(mut s,s.cpu.k|((at+1)&65535))<<8)
+  },
+  0xdc => {let w=word65(mut s);let v=long65(mut s,w);s.cpu.pc=v&65535;s.cpu.k=v&0xff0000},
+  0x62 => {
+   let w=word65(mut s)
+   snIdle(mut s)
+   let v=(s.cpu.pc+w)&65535
+   pushNew(mut s,v>>8)
+   pushNew(mut s,v&255)
+   stackBack(mut s)
+  },
+  0xf4 => {let w=word65(mut s);pushNew(mut s,w>>8);pushNew(mut s,w&255);stackBack(mut s)},
+  0xd4 => {
+   let z=directLong(mut s)
+   let v=snRead(mut s,z)
+   v|=snRead(mut s,(z+1)&65535)<<8
+   pushNew(mut s,v>>8)
+   pushNew(mut s,v&255)
+   stackBack(mut s)
+  },
+  0x64 => {storeZero(mut s,0)}, 0x74 => {storeZero(mut s,1)}, 0x9c => {storeZero(mut s,2)}, 0x9e => {storeZero(mut s,3)},
+  0x84 => {storeX(mut s,0,s.cpu.y)}, 0x94 => {storeX(mut s,1,s.cpu.y)}, 0x8c => {storeX(mut s,2,s.cpu.y)},
+  0x86 => {storeX(mut s,0,s.cpu.x)}, 0x96 => {storeX(mut s,4,s.cpu.x)}, 0x8e => {storeX(mut s,2,s.cpu.x)},
+  0xa0 => {loadX(mut s,9,1)}, 0xa4 => {loadX(mut s,0,1)}, 0xb4 => {loadX(mut s,1,1)}, 0xac => {loadX(mut s,2,1)}, 0xbc => {loadX(mut s,3,1)},
+  0xa2 => {loadX(mut s,9,0)}, 0xa6 => {loadX(mut s,0,0)}, 0xb6 => {loadX(mut s,4,0)}, 0xae => {loadX(mut s,2,0)}, 0xbe => {loadX(mut s,5,0)},
+  0xc0 => {loadX(mut s,9,3)}, 0xc4 => {loadX(mut s,0,3)}, 0xcc => {loadX(mut s,2,3)},
+  0xe0 => {loadX(mut s,9,2)}, 0xe4 => {loadX(mut s,0,2)}, 0xec => {loadX(mut s,2,2)},
+  0x88 => {setX(mut s,s.cpu.y+65535,1)}, 0xc8 => {setX(mut s,s.cpu.y+1,1)}, 0xca => {setX(mut s,s.cpu.x+65535,0)}, 0xe8 => {setX(mut s,s.cpu.x+1,0)},
+  0xa8 => {setX(mut s,s.cpu.a,1)}, 0xaa => {setX(mut s,s.cpu.a,0)}, 0xba => {setX(mut s,s.cpu.s,0)}, 0x9b => {setX(mut s,s.cpu.x,1)}, 0xbb => {setX(mut s,s.cpu.y,0)},
+  0x8a => {setA65(mut s,s.cpu.x)}, 0x98 => {setA65(mut s,s.cpu.y)},
+  0x9a => {snIdle(mut s);s.cpu.s=s.cpu.x;stackBack(mut s)},
+  0xcb => {snIdle(mut s);snIdle(mut s);s.cpu.waits=true},
+  0xdb => {snIdle(mut s);snIdle(mut s);s.cpu.stopped=true},
+  0xeb => {snIdle(mut s);snIdle(mut s);let v=s.cpu.a;s.cpu.a=((v&255)<<8)|(v>>8);nz65(mut s,v>>8,true)},
+  0xfb => {
+   snIdle(mut s)
+   let c=(s.cpu.p&1)!=0
+   mark65(mut s,1,s.cpu.old)
+   s.cpu.old=c
+   if c {flags65(mut s,s.cpu.p);stackBack(mut s)}
+  },
+  _ => {snIdle(mut s)}
+ }
+}
+priv fn bitAt(mut s:Snes,m:u64) {let a=spot65(mut s,m,false);let v=read65(mut s,a,(s.cpu.p&32)!=0);bits65(mut s,v)}

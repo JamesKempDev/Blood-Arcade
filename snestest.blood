@@ -1,0 +1,179 @@
+namespace orbit
+
+// Super Nintendo checks that need no outside files.
+priv fn superImage(size:u64,at:u64,mode:u8,kind:u8)->Vec<u8> {
+ let rom=Vec.filled<u8>(size,0)
+ for i in 0..21 {rom[at+i]=65}
+ rom[at+0x15]=mode
+ rom[at+0x16]=kind
+ rom[at+0x17]=9
+ rom[at+0x18]=if (kind&15)>0 {3} else {0}
+ rom[at+0x19]=2
+ rom[at+0x1c]=255
+ rom[at+0x1d]=255
+ rom[at+0x3c]=0
+ rom[at+0x3d]=0x80
+ let first:u64=if at==0x7fc0 {0} else if at==0xffc0 {0x8000} else {0x408000}
+ rom[first]=0x78
+ rom
+}
+test "Super Nintendo cartridges are told apart by their description" {
+ let low=superImage(0x80000,0x7fc0,0x20,2)
+ let high=superImage(0x100000,0xffc0,0x31,2)
+ let large=superImage(0x600000,0x40ffc0,0x35,2)
+ assert snBoardName(low)=="LoROM" && snBoardName(high)=="HiROM" && snBoardName(large)=="ExHiROM"
+ assert isSnes(low) && isSnes(high) && isSnes(large) && snAbroad(low)
+ // A copier's 512 bytes in front change nothing.
+ let copied=Vec.filled<u8>(512,0)
+ for b in low {copied.push(b)}
+ assert systemOf(copied,"a.bin")=="Super Nintendo" && snBoardName(copied)=="LoROM"
+ assert systemOf(low,"game.sfc")=="Super Nintendo" && systemOf(low,"")=="Super Nintendo" && systemOf(high,"b.smc")=="Super Nintendo"
+ for (rom,name) in [(demo(0),"Game Boy"),(colorDemo(),"Game Boy Color"),(nesDemo(),"NES"),(megaDemo(),"Mega Drive"),(segaDemo(false),"Master System")] {assert systemOf(rom,"")==name && !isSnes(rom)}
+ let s=Snes{}
+ assert loadSnes(mut s,low) && s.save.len()==8192 && loadSnes(mut s,copied) && s.size==0x80000
+ // Saves sit in other places on the two layouts, and images repeat.
+ snWrite(mut s,0x700010,77)
+ assert snRead(mut s,0x700010)==77 && s.save[16]==77 && s.changed && snPeek(s,0x908000)==0x78
+ assert loadSnes(mut s,high) && s.cpu.pc==0x8000
+ snWrite(mut s,0x306010,78)
+ assert snRead(mut s,0xb06010)==78 && s.save[16]==78 && snPeek(s,0xc08000)==0x78
+ assert loadSnes(mut s,large) && snPeek(s,0x408000)==0x78 && snPeek(s,0x008000)==0x78
+ // A cartridge with an extra chip says which one instead of failing later.
+ let chip=superImage(0x100000,0x7fc0,0x20,0x13)
+ assert !loadSnes(mut s,chip) && snBoardName(chip).starts_with("Super FX")
+ assert !loadSnes(mut s,[])
+}
+test "Super Nintendo sums, products and the clock of a line" {
+ let s=Snes{}
+ assert loadSnes(mut s,snesDemo())
+ snWrite(mut s,0x4202,200)
+ snWrite(mut s,0x4203,150)
+ for _ in 0..8 {snIdle(mut s)}
+ assert snRead(mut s,0x4216)|(snRead(mut s,0x4217)<<8)==30000
+ snWrite(mut s,0x4204,0x10)
+ snWrite(mut s,0x4205,0x27)
+ snWrite(mut s,0x4206,7)
+ for _ in 0..16 {snIdle(mut s)}
+ assert snRead(mut s,0x4214)|(snRead(mut s,0x4215)<<8)==1428 && snRead(mut s,0x4216)==4
+ for _ in 0..20 {snFrame(mut s)}
+ let at=s.ticks
+ for _ in 0..60 {snFrame(mut s)}
+ let each=(s.ticks-at)/60
+ assert each>357200 && each<357550
+ // One second makes one second of sound.
+ let made:u64=0
+ for _ in 0..60 {snFrame(mut s);made+=s.fixed.pcm.len()/2}
+ assert made>31800 && made<32100
+}
+test "Super Nintendo backgrounds, colour sums and the fine mode" {
+ let p=freshSppu()
+ let w=freshLine()
+ // One solid tile in colour 1 on the first background, colour 2 on the second.
+ for i in 0..8 {p.vram[0x1000+16+i]=0x00ff;p.vram[0x1000+32+i]=0xff00}
+ for i in 0..1024 {p.vram[i]=1;p.vram[0x400+i]=2}
+ for (r,v) in [(0u64,15u64),(5,1),(7,0),(8,4),(0xb,0x11),(0x2c,1),(0x2d,2),(0x30,2),(0x31,0)] {sppuWrite(mut p,r,v)}
+ p.pal[1]=0x0010
+ p.pal[2]=0x4000
+ sppuLine(mut p,mut w,0)
+ assert p.screen[0]==0x0010 && p.screen[255]==0x0010
+ sppuWrite(mut p,0x31,1)
+ sppuLine(mut p,mut w,1)
+ assert p.screen[256]==0x4010
+ sppuWrite(mut p,0x31,0x41)
+ sppuLine(mut p,mut w,2)
+ assert p.screen[512]==0x2008
+ // A window keeps the sum to one part of the line.
+ for (r,v) in [(0x25u64,0x20u64),(0x26,10),(0x27,20),(0x30,0x12)] {sppuWrite(mut p,r,v)}
+ sppuLine(mut p,mut w,3)
+ assert p.screen[768+9]==0x0010 && p.screen[768+10]==0x2008 && p.screen[768+20]==0x2008 && p.screen[768+21]==0x0010
+ // The fine mode shows both screens side by side.
+ for (r,v) in [(0x31u64,0u64),(0x33,8)] {sppuWrite(mut p,r,v)}
+ sppuStart(mut p)
+ assert snWide(p)==512 && snTall(p)==448
+ sppuLine(mut p,mut w,0)
+ assert p.screen[100]==0x4000 && p.screen[101]==0x0010
+ assert snPicture(p,w.rgb).len()==512*448
+}
+test "the Lantern Run demo flies, scores and plays its tune" {
+ let s=Session{}
+ let rom=snesDemo()
+ assert rom.len()==0x20000 && isSnes(rom)
+ assert bootAs(mut s,rom,systemOf(rom,"")) && s.system=="Super Nintendo" && soundRate(s)==32000
+ let loud:i64=0
+ for _ in 0..150 {
+  advance(mut s,0,0,1)
+  for v in s.sound() {if v.to_i64()>loud {loud=v.to_i64()}}
+ }
+ assert loud>3000 && s.width==256 && s.height==224 && s.picture().len()==57344
+ let seen=Vec.new<u32>()
+ for v in s.picture() {if !seen.contains(v) {seen.push(v)}}
+ assert seen.len()>60
+ // Steering turns the floor and moves the glider over it.
+ let px=s.snes.ram[4].to_u64()|(s.snes.ram[5].to_u64()<<8)
+ for _ in 0..40 {advance(mut s,1,0,1)}
+ assert s.snes.ram[8].to_u64()|(s.snes.ram[9].to_u64()<<8)>128
+ assert s.snes.ram[4].to_u64()|(s.snes.ram[5].to_u64()<<8)>px
+ // Someone who steers at every lantern catches some.
+ let best:u8=0
+ for _ in 0..1500 {
+  let near:u64=0
+  for i in 1..4 {if superWord(s.snes,72+i*2)<superWord(s.snes,72+near*2) {near=i}}
+  let away=(superWord(s.snes,64+near*2)+65536-superWord(s.snes,4))&65535
+  let turn=superWord(s.snes,8)
+  let press:u64=if away>300 && away<32768 {if turn<240 {1} else {0}} else if away>=32768 && away<65236 {if turn>16 {2} else {0}} else {0}
+  advance(mut s,press,0,1)
+  if s.snes.ram[14]>best {best=s.snes.ram[14]}
+ }
+ assert best>=3
+}
+priv fn superWord(s:Snes,a:u64)->u64 {s.ram[a].to_u64()|(s.ram[a+1].to_u64()<<8)}
+test "Super Nintendo games rewind, save and keep their battery" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Saves")?
+  let rom=superImage(0x20000,0x7fc0,0x20,2)
+  // Counts in the save memory for ever.
+  let code:Vec<u8> = [0x18,0xfb,0xee,0,0,0xaf,0,0,0x70,0x1a,0x8f,0,0,0x70,0x80,0xf2]
+  for i in 0..code.len() {rom[i]=code[i]}
+  let s=Session{}
+  assert bootAs(mut s,rom,"Super Nintendo") && openBattery(mut s,"card",0)? && hasBattery(s)
+  for _ in 0..13 {advance(mut s,0,0,1)}
+  let at=s.snes.ticks
+  let held=s.snes.save[0]
+  storeQuick(mut s)?
+  assert stageSlot(mut s,slotPath(saveKey(s),0),5)
+  let shot=previewSlot(s,0)
+  assert shot.occupied && shot.saved==5 && shot.width==256 && shot.height==224 && shot.pixels.len()==57344
+  advance(mut s,0,0,7)
+  let after=s.snes.ticks
+  let later=s.snes.save[0]
+  assert rewindFrame(mut s) && s.snes.ticks<after
+  assert loadSlot(mut s,0) && s.snes.ticks==at && s.snes.save[0]==held
+  advance(mut s,0,0,7)
+  assert s.snes.ticks==after && s.snes.save[0]==later
+  assert recallQuick(mut s,0) && s.snes.ticks==at
+  keepBattery(mut s)?
+  assert std.sys.Fs.read("card.sav")?.len()==8192
+  suspend(mut s)?
+  let other=Session{}
+  assert bootAs(mut other,rom,"Super Nintendo") && openBattery(mut other,"card",0)? && other.snes.save[0]==held
+  resumeSuspended(mut other,0)
+  assert other.snes.ticks==at
+  // A damaged file or one from another game is refused.
+  let text=std.sys.Fs.read("card.orbit")?
+  text[text.len()/2]=if text[text.len()/2]==49 {50} else {49}
+  std.sys.Fs.write("card.orbit",text)?
+  assert !recallQuick(mut other,0)
+  let point=snPoint(mut s.snes)
+  assert validSnes(s.snes,point)
+  point.name="else"
+  assert !validSnes(s.snes,point)
+ }
+}
+test "Super Nintendo buttons reach the console in its own order" {
+ // Right, left, up, down, A, B, Select, Start, Y, X, L, R.
+ let want:Vec<u64> = [0x100,0x200,0x800,0x400,0x80,0x8000,0x2000,0x1000,0x4000,0x40,0x20,0x10]
+ for i in 0..12 {assert snButtons(1<<i)==want[i]}
+ assert snButtons(3)==0 && snButtons(12)==0
+ assert shotArea("Super Nintendo",57344).h==224 && shotArea("Super Nintendo",256*239).h==239 && shotArea("Super Nintendo",512*448).w==512 && shotArea("Super Nintendo",256*448).w==256
+ assert reservedPad(PAD_LB,"Super Nintendo").is_empty()
+}

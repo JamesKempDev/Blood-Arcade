@@ -100,7 +100,7 @@ priv fn gameName(z:Vec<u8>,from:u64,to:u64)->str {
  if gameEnding(name) {name} else {""}
 }
 priv fn gameEnding(name:str)->bool {
- for ext in [".gb",".gbc",".nes",".sms",".gg",".md",".gen",".smd",".68k",".32x",".bin",".pce"] {if name.ends_with(ext) {return true}}
+ for ext in [".gb",".gbc",".nes",".sms",".gg",".md",".gen",".smd",".68k",".32x",".bin",".pce",".sfc",".smc"] {if name.ends_with(ext) {return true}}
  false
 }
 priv fn unpack(z:Vec<u8>)->Vec<u8> {
