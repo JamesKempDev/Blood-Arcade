@@ -71,7 +71,6 @@ pub fn waveCatch(mut w:Pcm,now:u64) {
 }
 // Every machine starts on a whole step, which the mixer relies on.
 pub fn waveAlign(mut w:Pcm,now:u64) {w.ticks=now-now%WAVE_STEP;w.made.clear()}
-priv fn clip16(v:i64)->i64 {if v>32767 {32767} else if v<0-32768 {0-32768} else {v}}
 pub fn validPcm(w:Pcm,now:u64)->bool {
  if w.ram.len()!=65536 || w.voices.len()!=8 || w.made.len()>4096 || w.made.len()%2!=0 || w.bank>15 || w.voice>7 || w.quiet>255 || w.ticks>now || w.ticks+10000000<now || w.left>32768 || w.left<0-32768 || w.right>32768 || w.right<0-32768 {return false}
  for v in w.voices {if v.level>255 || v.pan>255 || v.step>65535 || v.again>65535 || v.start>255 || v.at>0x7ffffff {return false}}

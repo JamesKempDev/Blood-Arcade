@@ -1,0 +1,108 @@
+namespace orbit
+
+// Our own start-up show for the PlayStation, drawn straight into the picture
+// while the disc is read. The logo is the one from show.blood.
+const SHOW_LENGTH:u64=150
+const LOGO_INK:Vec<u32> = [0,0x3a0008,0x6a0010,0x9a0a1c,0xc81a2c,0xe83844,0xff6a6c,0xffb0a8,0x18060c,0x585a6c,0xa0a4b8,0xf4f6ff,0xffd8dc,0xff98a4,0xf04458]
+pub fn showDone(p:Psx)->bool {p.brief || p.show>=SHOW_LENGTH}
+pub fn psStarting(p:Psx)->bool {p.kern.phase>0}
+// The size of the picture that goes to the player.
+pub fn psSize(p:Psx)->Viewport {
+ if psStarting(p) {Viewport{x:0,y:0,w:320,h:240}} else {Viewport{x:0,y:0,w:psWide(p.gpu).to_i32(),h:psShown(p.gpu).to_i32()}}
+}
+priv fn mixInk(a:u32,b:u32,t:u32)->u32 {
+ let out:u32=0xff000000
+ for s in [0u32,8,16] {
+  let x=(a>>s)&255
+  let y=(b>>s)&255
+  out|=((x*(256-t)+y*t)/256)<<s
+ }
+ out
+}
+pub fn drawPsShow(mut p:Psx) {
+ if p.fixed.pixels.len()!=76800 {p.fixed.pixels=Vec.filled<u32>(76800,0xff000000)}
+ if p.fixed.art.len()!=65536 {p.fixed.art=logoArt()}
+ let f=p.show
+ let last=if p.brief {60} else {SHOW_LENGTH}
+ let t=f.to_f64()
+ // A red glow on black that breathes slowly.
+ let beat=0.75+0.25*std.f64.sin(t*0.09)
+ for y in 0..240 {
+  let dy=(y.to_f64()-104.0)/150.0
+  for x in 0..320 {
+   let dx=(x.to_f64()-160.0)/190.0
+   let v=1.0-dx*dx-dy*dy
+   let g=if v>0.0 {(v*v*70.0*beat).to_u32()} else {0}
+   p.fixed.pixels[y*320+x]=0xff000000|((g+8)<<16)|((g/8+6)<<8)|(g/4+12)
+  }
+ }
+ // Sparks that fly out of the middle.
+ for i in 0..90 {
+  let a=i.to_f64()*2.39996
+  let r=((i*37+f*3)%240).to_f64()
+  let x=160.0+std.f64.cos(a)*r*1.2
+  let y=104.0+std.f64.sin(a)*r
+  if x<1.0 || y<1.0 || x>318.0 || y>238.0 || r<30.0 {continue}
+  let at=y.to_u64()*320+x.to_u64()
+  p.fixed.pixels[at]=mixInk(p.fixed.pixels[at],if i%3==0 {0xffc0b0} else {0xff4058},(r*0.8).to_u32()+40)
+ }
+ // The logo turns around its upright axis and comes to rest.
+ let left=if f<90 && !p.brief {(90.0-t)/90.0} else {0.0}
+ let turn=std.f64.cos(left*left*12.0)
+ let size=1.0-left*left*0.8
+ let wide=turn*size
+ let shine=(f*6).to_i64()-560
+ if wide>0.02 || wide<0.0-0.02 {
+  for y in 0..240 {
+   let sy=(y.to_f64()-108.0)/size+112.0
+   if sy<40.0 || sy>=180.0 {continue}
+   for x in 0..320 {
+    let sx=(x.to_f64()-160.0)/wide+128.0
+    if sx<0.0 || sx>=256.0 {continue}
+    let c=p.fixed.art[sy.to_u64()*256+sx.to_u64()].to_u64()
+    if c==0 || c>=LOGO_INK.len() {continue}
+    let ink=LOGO_INK[c]
+    let far=(x+y/2).to_i64()-shine
+    let near=if far<0 {0-far} else {far}
+    if near<14 {ink=mixInk(ink,0xffffff,((14-near)*14).to_u32())}
+    // The back of the logo is darker while it turns.
+    if turn<0.0 {ink=mixInk(ink,0,120)}
+    p.fixed.pixels[y*320+x]=0xff000000|ink
+   }
+  }
+ }
+ // Three lights run along the bottom while the disc is being read.
+ for i in 0..3 {
+  let on=p.kern.trouble.is_empty() && (f/12)%3==i
+  let tone:u32=if on {0xff5372} else {0x3a2430}
+  for y in 0..5 {for x in 0..18 {p.fixed.pixels[(214+y)*320+130+i*22+x]=0xff000000|tone}}
+ }
+ let dark:u32=if f<12 {(12-f).to_u32()*21} else if f+12>last && p.kern.phase==6 && f<last {(f+12-last).to_u32()*20} else {0}
+ if dark>0 {for i in 0..76800 {let v=p.fixed.pixels[i];p.fixed.pixels[i]=mixInk(v,0,dark)}}
+ if !p.brief {showChime(mut p)}
+ p.show+=1
+}
+// A few bell notes, added to the silence of the sound unit.
+priv fn showChime(mut p:Psx) {
+ let starts:Vec<f64> = [0.1,0.3,0.5,0.7,1.0,1.02]
+ let notes:Vec<f64> = [220.0,277.18,329.63,440.0,554.37,110.0]
+ let n=p.fixed.pcm.len()/2
+ let from=p.show.to_f64()*735.0
+ for i in 0..n {
+  let t=(from+i.to_f64())/44100.0
+  let l=0.0
+  let r=0.0
+  for k in 0..6 {
+   let s=t-starts[k]
+   if s<0.0 {continue}
+   let v=std.f64.exp(0.0-s*2.6)*(if s<0.004 {s*250.0} else {1.0})*(std.f64.sin(s*notes[k]*6.283185)+0.3*std.f64.sin(s*notes[k]*12.56637)*std.f64.exp(0.0-s*5.0))
+   let pan=if k%2==0 {0.65} else {0.35}
+   l+=v*pan
+   r+=v*(1.0-pan)
+  }
+  // Fade out before the game starts.
+  let end=if t>2.2 {if t<2.48 {(2.48-t)/0.28} else {0.0}} else {1.0}
+  p.fixed.pcm[i*2]=clip16((l*4200.0*end).to_i64()+p.fixed.pcm[i*2].to_i64()).to_i16()
+  p.fixed.pcm[i*2+1]=clip16((r*4200.0*end).to_i64()+p.fixed.pcm[i*2+1].to_i64()).to_i16()
+ }
+}

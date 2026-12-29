@@ -1,0 +1,945 @@
+namespace orbit
+
+// Our own PlayStation start-up program. Games call its services through three
+// fixed addresses. Each service is one marked instruction in low memory that
+// the processor hands over to the code here, so nothing in it comes from the
+// original. Tables that games look into or change sit where they expect them.
+@derive(std.Json)
+pub struct Kernel {
+ ours:bool=false, back:bool=false, left:bool=false, depth:u64=0, seed:u64=0, heap:u64=0, heapEnd:u64=0,
+ // Whether timer, picture and other interrupts are answered automatically.
+ clear:Vec<bool> = [], ack:Vec<bool> = [], clearPad:bool=true, padOn:bool=false, padA:u64=0, padB:u64=0, padTo:u64=0,
+ hook:u64=0, token:u64=0, events:u64=16, threads:u64=4, stack:u64=0x801fff00, header:u64=0,
+ // Files on the disc and files that are open.
+ list:Vec<IsoFile> = [], open:Vec<OpenFile> = [], dir:str="", err:u64=0, look:str="", lookAt:u64=0, cardErr:Vec<u64> = [],
+ // The sector that is needed next, and what has been read so far.
+ want:i64=0, stage:u64=0, done:u64=0, waits:u64=0,
+ // Starting a disc: the step, folders still to read, and the program's name.
+ phase:u64=0, folders:Vec<IsoFile> = [], program:str="", trouble:str="", slack:u64=0, shown:u64=0
+}
+@derive(std.Json)
+pub struct IsoFile {path:str="", at:u64=0, size:u64=0, folder:bool=false}
+// kind is 1 for a file on the disc and 2 for one on a memory card.
+@derive(Copy,std.Json)
+pub struct OpenFile {kind:u64=0, at:u64=0, size:u64=0, place:u64=0, card:u64=0, first:u64=0, later:bool=false}
+const TRAP:u64=0xfc000000
+const EXCEPTION_STACK:u64=0x80006ef0
+const CALL_BACK:u64=0x80000050
+const LEAVE:u64=0x80000054
+const DEFAULT_HOOK:u64=0x80000500
+
+priv fn kGet(p:Psx,a:u64)->u64 {peekPs(p,a)}
+priv fn kPut(mut p:Psx,a:u64,v:u64) {psWrite(mut p,a&0xfffffffc,2,v&ALL)}
+priv fn kByte(p:Psx,a:u64)->u64 {(peekPs(p,a)>>((a&3)*8))&255}
+priv fn kPutByte(mut p:Psx,a:u64,v:u64) {psWrite(mut p,a,0,v&255)}
+priv fn kText(p:Psx,a:u64)->str {
+ let out=Vec.new<u8>()
+ let i=a
+ while out.len()<2048 {
+  let c=kByte(p,i)
+  if c==0 {break}
+  out.push(if c<128 {c.to_u8()} else {63})
+  i+=1
+ }
+ std.text.from_utf8_slice(out[0..out.len()]) ?? ""
+}
+priv fn kLength(p:Psx,a:u64)->u64 {
+ let n:u64=0
+ while n<0x200000 && kByte(p,a+n)!=0 {n+=1}
+ n
+}
+// Puts the tables and the marked instructions in place.
+pub fn installKernel(mut p:Psx) {
+ let events=p.kern.events
+ let threads=p.kern.threads
+ let stack=p.kern.stack
+ let list=std.mem.replace(mut p.kern.list,[])
+ p.kern=Kernel{ours:true,clear:Vec.filled<bool>(4,true),ack:Vec.filled<bool>(11,false),events:events,threads:threads,stack:stack,seed:0,cardErr:[0,0]}
+ p.kern.list=move list
+ for _ in 0..16 {p.kern.open.push(OpenFile{})}
+ kPut(mut p,0x80,TRAP|0x7000)
+ kPut(mut p,0x00,TRAP|0x7000)
+ kPut(mut p,0xa0,TRAP|0x1000)
+ kPut(mut p,0xb0,TRAP|0x2000)
+ kPut(mut p,0xc0,TRAP|0x3000)
+ kPut(mut p,0x50,TRAP|0x8000)
+ kPut(mut p,0x54,TRAP|0x9000)
+ kPut(mut p,0x58,TRAP|0xa000)
+ for i in 0..0xc0 {kPut(mut p,0x1200+i*8,TRAP|0x4000|i);kPut(mut p,0x200+i*4,0x1200+i*8)}
+ for i in 0..0x5e {kPut(mut p,0x1800+i*8,TRAP|0x5000|i);kPut(mut p,0x874+i*4,0x1800+i*8)}
+ for i in 0..0x1e {
+  // The handler of exceptions gets room, as some games write next to it.
+  let a:u64=if i==6 {0xc80} else {0x1b00+i*8}
+  kPut(mut p,a,TRAP|0x6000|i)
+  kPut(mut p,0x674+i*4,a)
+ }
+ kPut(mut p,0x60,2)
+ // Handler chains, events, threads and the current thread.
+ let chains:u64=0xa000e004
+ let table=chains+0x20
+ let thread=table+events*0x1c
+ let process=thread+threads*0xc0
+ kPut(mut p,0x100,chains)
+ kPut(mut p,0x104,0x20)
+ kPut(mut p,0x108,process)
+ kPut(mut p,0x10c,4)
+ kPut(mut p,0x110,thread)
+ kPut(mut p,0x114,threads*0xc0)
+ kPut(mut p,0x120,table)
+ kPut(mut p,0x124,events*0x1c)
+ kPut(mut p,0x140,0x8648)
+ kPut(mut p,0x144,0x2c0)
+ kPut(mut p,0x150,0x6ee0)
+ kPut(mut p,0x154,0x320)
+ for i in 0..8 {kPut(mut p,chains+i*4,0)}
+ for i in 0..events*7 {kPut(mut p,table+i*4,0)}
+ for i in 0..threads*48 {kPut(mut p,thread+i*4,0)}
+ for i in 0..threads {kPut(mut p,thread+i*0xc0,if i==0 {0x4000} else {0x1000})}
+ kPut(mut p,process,thread)
+ kPut(mut p,0x500,LEAVE)
+ kPut(mut p,0x504,EXCEPTION_STACK)
+ for i in 2..12 {kPut(mut p,0x500+i*4,0)}
+ p.kern.hook=DEFAULT_HOOK
+}
+priv fn thread(p:Psx)->u64 {kGet(p,kGet(p,0x108))}
+priv fn goMips(mut p:Psx,to:u64) {p.cpu.pc=to;p.cpu.next=(to+4)&ALL;p.cpu.jumped=false}
+priv fn giveBack(mut p:Psx,v:u64) {p.cpu.r[2]=v&ALL;let to=p.cpu.r[31];goMips(mut p,to)}
+// Tries the same service again a little later.
+priv fn again(mut p:Psx) {let to=p.cpu.at;p.ticks+=2000;goMips(mut p,to)}
+
+pub fn kernel(mut p:Psx,n:u64) {
+ let kind=n>>12
+ let k=n&0xfff
+ p.ticks+=8
+ if kind==1 {let to=kGet(p,0x200+(p.cpu.r[9]&255)*4);goMips(mut p,if (p.cpu.r[9]&255)<0xc0 {to} else {0x80000058})}
+ else if kind==2 {let f=p.cpu.r[9]&255;let to=if f<0x5e {kGet(p,0x874+f*4)} else {0x80000058};goMips(mut p,to)}
+ else if kind==3 {let f=p.cpu.r[9]&255;let to=if f<0x1e {kGet(p,0x674+f*4)} else {0x80000058};goMips(mut p,to)}
+ else if kind==4 {serviceA(mut p,k)}
+ else if kind==5 {serviceB(mut p,k)}
+ else if kind==6 {serviceC(mut p,k)}
+ else if kind==7 {exception(mut p)}
+ else if kind==8 {p.kern.back=true}
+ else if kind==9 {leaveException(mut p)}
+ else if kind==11 {
+  // A program started by Exec has ended.
+  let h=p.kern.header
+  p.cpu.r[31]=kGet(p,h+0x34)
+  p.cpu.r[29]=kGet(p,h+0x28)
+  p.cpu.r[30]=kGet(p,h+0x2c)
+  p.cpu.r[28]=kGet(p,h+0x30)
+  p.cpu.r[16]=kGet(p,h+0x38)
+  giveBack(mut p,1)
+ } else {giveBack(mut p,0)}
+}
+// Runs a function of the game and comes back. Returns false if the function
+// jumped away for good.
+priv fn callGame(mut p:Psx,to:u64,a:u64,b:u64)->bool {
+ if p.kern.depth>8 {return true}
+ let ra=p.cpu.r[31]
+ p.cpu.r[4]=a
+ p.cpu.r[5]=b
+ p.cpu.r[31]=CALL_BACK
+ let back=p.kern.back
+ p.kern.back=false
+ p.kern.left=false
+ p.kern.depth+=1
+ goMips(mut p,to)
+ let limit=p.ticks+PS_CLOCK/4
+ while !p.kern.back && !p.kern.left && p.ticks<limit {
+  while p.ticks<p.due && !p.kern.back && !p.kern.left {stepMips(mut p)}
+  if p.ticks>=p.due {psCatch(mut p)}
+ }
+ p.kern.depth-=1
+ let home=p.kern.back
+ p.kern.back=back
+ if home {p.cpu.r[31]=ra} else {p.kern.left=true}
+ home
+}
+
+// Exceptions and interrupts.
+priv fn exception(mut p:Psx) {
+ let t=thread(p)
+ for i in 1..32 {let v=p.cpu.r[i];kPut(mut p,t+8+i*4,v)}
+ let epc=p.cpu.epc
+ let hi=p.cpu.hi
+ let lo=p.cpu.lo
+ let sr=p.cpu.sr
+ let cause=p.cpu.cause
+ kPut(mut p,t+0x88,epc)
+ kPut(mut p,t+0x8c,hi)
+ kPut(mut p,t+0x90,lo)
+ kPut(mut p,t+0x94,sr)
+ kPut(mut p,t+0x98,cause)
+ p.ticks+=150
+ let code=(cause>>2)&31
+ if code==8 {
+  kPut(mut p,t+0x88,epc+4)
+  let f=p.cpu.r[4]
+  if f==1 {
+   kPut(mut p,t+16,if (sr&0x404)==0x404 {1} else {0})
+   kPut(mut p,t+0x94,sr&0xfffffbfb)
+  } else if f==2 {kPut(mut p,t+0x94,sr|0x404)}
+  else if f==3 {let to=p.cpu.r[5];kPut(mut p,t+16,1);let at=kGet(p,0x108);kPut(mut p,at,to)}
+  else if f!=0 {if !deliver(mut p,0xf0000010,0x4000) {return}}
+  leaveException(mut p)
+  return
+ }
+ p.cpu.r[29]=EXCEPTION_STACK
+ let own=kGet(p,0x300)
+ if code!=0 && own!=0x1400 {
+  if !callGame(mut p,own,0,0) {return}
+  leaveException(mut p)
+  return
+ }
+ if code!=0 {
+  let what=if code==9 {0x1000} else {0x1000}
+  if !deliver(mut p,0xf0000010,what) {return}
+  // Nothing sensible can follow, so skip the instruction and go on.
+  kPut(mut p,t+0x88,if cause>=0x80000000 {epc+8} else {epc+4})
+  leaveException(mut p)
+  return
+ }
+ for level in 0..4 {
+  let at=kGet(p,kGet(p,0x100)+level*8)
+  let guard:u64=0
+  while at!=0 && guard<32 {
+   guard+=1
+   let next=kGet(p,at)
+   let second=kGet(p,at+4)
+   let first=kGet(p,at+8)
+   if first!=0 {
+    if !callGame(mut p,first,0,0) {return}
+    let v=p.cpu.r[2]
+    if v!=0 && second!=0 {if !callGame(mut p,second,v,0) {return}}
+   }
+   at=next
+  }
+  if level==1 {if !clocks(mut p) {return}}
+  if level==2 && p.kern.padOn && (p.stat&p.mask&1)!=0 {
+   pollPads(mut p)
+   if p.kern.clearPad {p.stat&=0x7fe;alarm(mut p)}
+  }
+  if level==3 {
+   for i in 0..11 {
+    if ((p.stat&p.mask)>>i)&1==0 {continue}
+    let which:u64=if i<6 {i+1} else if i==6 {6} else if i==7 {8} else if i==8 {11} else if i==9 {9} else {10}
+    if !deliver(mut p,0xf0000000+which,0x1000) {return}
+    if p.kern.ack[i] {p.stat&=(1<<i)^0x7ff;alarm(mut p)}
+   }
+  }
+ }
+ // The game may have its own way out.
+ let h=p.kern.hook
+ if h==DEFAULT_HOOK {leaveException(mut p);return}
+ restoreJump(mut p,h,1)
+}
+priv fn clocks(mut p:Psx)->bool {
+ for i in 0..4 {
+  let bit:u64=if i==3 {0} else {i+4}
+  if ((p.stat&p.mask)>>bit)&1==0 {continue}
+  if !deliver(mut p,0xf2000000+i,2) {return false}
+  if p.kern.clear[i] {
+   p.stat&=(1<<bit)^0x7ff
+   alarm(mut p)
+   leaveException(mut p)
+   return false
+  }
+ }
+ true
+}
+// Goes back to what was running before the exception.
+priv fn leaveException(mut p:Psx) {
+ let t=thread(p)
+ for i in 1..32 {if i!=26 {p.cpu.r[i]=kGet(p,t+8+i*4)}}
+ p.cpu.hi=kGet(p,t+0x8c)
+ p.cpu.lo=kGet(p,t+0x90)
+ let sr=kGet(p,t+0x94)
+ p.cpu.sr=(sr&0xfffffff0)|((sr>>2)&15)
+ let to=kGet(p,t+0x88)
+ p.ticks+=60
+ goMips(mut p,to)
+ p.kern.left=true
+ wake(mut p.cpu)
+}
+priv fn restoreJump(mut p:Psx,b:u64,v:u64) {
+ p.cpu.r[29]=kGet(p,b+4)
+ p.cpu.r[30]=kGet(p,b+8)
+ for i in 0..8 {p.cpu.r[16+i]=kGet(p,b+12+i*4)}
+ p.cpu.r[28]=kGet(p,b+0x2c)
+ p.cpu.r[2]=v
+ let to=kGet(p,b)
+ p.cpu.r[31]=to
+ goMips(mut p,to)
+}
+priv fn pollPads(mut p:Psx) {
+ for i in 0..2 {
+  let to=if i==0 {p.kern.padA} else {p.kern.padB}
+  if to==0 {continue}
+  let pad=p.port.pads[i]
+  if !pad.there {kPutByte(mut p,to,255);continue}
+  let list=padAnswer(pad)
+  kPutByte(mut p,to,0)
+  kPutByte(mut p,to+1,list[0])
+  for k in 2..list.len() {kPutByte(mut p,to+k,list[k])}
+ }
+ if p.kern.padTo!=0 {let to=p.kern.padTo;let v=padWord(p);kPut(mut p,to,v)}
+}
+priv fn padWord(p:Psx)->u64 {
+ let v:u64=0
+ for i in 0..2 {
+  let b=if p.port.pads[i].there {p.port.pads[i].buttons^65535} else {65535}
+  v|=(((b&255)<<8)|(b>>8))<<(i*16)
+ }
+ v
+}
+// Marks events that match as having happened, or calls their function.
+pub fn deliver(mut p:Psx,class:u64,spec:u64)->bool {
+ let at=kGet(p,0x120)
+ for i in 0..p.kern.events {
+  let e=at+i*0x1c
+  if kGet(p,e)!=class || kGet(p,e+4)!=0x2000 || kGet(p,e+8)!=spec {continue}
+  if kGet(p,e+12)==0x1000 {
+   let f=kGet(p,e+16)
+   if f!=0 {if !callGame(mut p,f,0,0) {return false}}
+  } else {kPut(mut p,e+4,0x4000)}
+ }
+ true
+}
+priv fn eventAt(p:Psx,h:u64)->u64 {
+ let i=h&0xffff
+ if (h>>16)!=0xf100 || i>=p.kern.events {0} else {kGet(p,0x120)+i*0x1c}
+}
+
+// Services at A0: files, text, memory, numbers, starting programs, drawing.
+priv fn serviceA(mut p:Psx,f:u64) {
+ let a=p.cpu.r[4]
+ let b=p.cpu.r[5]
+ let c=p.cpu.r[6]
+ if f<10 {fileService(mut p,f);return}
+ if f==0x3b {giveBack(mut p,ALL);return}
+ if f==0x3c || f==0x3e {serviceB(mut p,if f==0x3c {0x3d} else {0x3f});return}
+ match f {
+  0x0a => {giveBack(mut p,if a>=48 && a<58 {a-48} else if a>=65 && a<91 {a-55} else if a>=97 && a<123 {a-87} else {0x98967f})},
+  0x0c => {let v=numberAt(mut p,a,b,c);giveBack(mut p,v)},
+  0x0d => {let v=numberAt(mut p,a,b,c);giveBack(mut p,v)},
+  0x0e => {giveBack(mut p,if a>=0x80000000 {0x100000000-a} else {a})},
+  0x0f => {giveBack(mut p,if a>=0x80000000 {0x100000000-a} else {a})},
+  0x10 => {let v=numberAt(mut p,a,0,10);giveBack(mut p,v)},
+  0x11 => {let v=numberAt(mut p,a,0,10);giveBack(mut p,v)},
+  0x12 => {let v=numberAt(mut p,a,0,10);kPut(mut p,b,v);giveBack(mut p,a)},
+  0x13 => {
+   for i in 0..8 {let v=p.cpu.r[16+i];kPut(mut p,a+12+i*4,v)}
+   let ra=p.cpu.r[31]
+   let sp=p.cpu.r[29]
+   let fp=p.cpu.r[30]
+   let gp=p.cpu.r[28]
+   kPut(mut p,a,ra)
+   kPut(mut p,a+4,sp)
+   kPut(mut p,a+8,fp)
+   kPut(mut p,a+0x2c,gp)
+   giveBack(mut p,0)
+  },
+  0x14 => {restoreJump(mut p,a,b)},
+  0x15 => {if a==0 || b==0 {giveBack(mut p,0)} else {let n=kLength(p,a);copyText(mut p,a+n,b,ALL,false);giveBack(mut p,a)}},
+  0x16 => {if a==0 || b==0 {giveBack(mut p,0)} else {let n=kLength(p,a);copyText(mut p,a+n,b,c,true);giveBack(mut p,a)}},
+  0x17 => {let v=compareText(p,a,b,ALL);giveBack(mut p,v)},
+  0x18 => {let v=compareText(p,a,b,c);giveBack(mut p,v)},
+  0x19 => {if a==0 || b==0 {giveBack(mut p,0)} else {copyText(mut p,a,b,ALL,false);giveBack(mut p,a)}},
+  0x1a => {
+   if a==0 || b==0 {giveBack(mut p,0)} else {
+    let over=false
+    for i in 0..(if c>0x200000 {0} else {c}) {
+     let v=if over {0} else {kByte(p,b+i)}
+     if v==0 {over=true}
+     kPutByte(mut p,a+i,v)
+    }
+    giveBack(mut p,a)
+   }
+  },
+  0x1b => {let n=if a==0 {0} else {kLength(p,a)};p.ticks+=n*4;giveBack(mut p,n)},
+  0x1c => {let v=findChar(p,a,b,false);giveBack(mut p,v)},
+  0x1d => {let v=findChar(p,a,b,true);giveBack(mut p,v)},
+  0x1e => {let v=findChar(p,a,b,false);giveBack(mut p,v)},
+  0x1f => {let v=findChar(p,a,b,true);giveBack(mut p,v)},
+  0x20 => {let n=spanText(p,a,b,false);let v=if kByte(p,a+n)==0 {0} else {a+n};giveBack(mut p,v)},
+  0x21 => {let v=spanText(p,a,b,true);giveBack(mut p,v)},
+  0x22 => {let v=spanText(p,a,b,false);giveBack(mut p,v)},
+  0x23 => {
+   let s=if a==0 {p.kern.token} else {a}
+   if s!=0 {s+=spanText(p,s,b,true)}
+   if s==0 || kByte(p,s)==0 {p.kern.token=0;giveBack(mut p,0)} else {
+    let e=s+spanText(p,s,b,false)
+    if kByte(p,e)==0 {p.kern.token=0} else {kPutByte(mut p,e,0);p.kern.token=e+1}
+    giveBack(mut p,s)
+   }
+  },
+  0x24 => {
+   let n=kLength(p,b)
+   let v:u64=0
+   let i=a
+   while kByte(p,i)!=0 {
+    if compareText(p,i,b,n)==0 {v=i;break}
+    i+=1
+   }
+   giveBack(mut p,v)
+  },
+  0x25 => {giveBack(mut p,if a>=97 && a<123 {a-32} else {a})},
+  0x26 => {giveBack(mut p,if a>=65 && a<91 {a+32} else {a})},
+  0x27 => {moveBytes(mut p,b,a,c);giveBack(mut p,a)},
+  0x28 => {fillBytes(mut p,a,0,b);giveBack(mut p,a)},
+  0x29 => {let v=compareBytes(p,a,b,c);giveBack(mut p,v)},
+  0x2a => {if a==0 {giveBack(mut p,0)} else {moveBytes(mut p,a,b,c);giveBack(mut p,a)}},
+  0x2b => {if a==0 {giveBack(mut p,0)} else {fillBytes(mut p,a,b,c);giveBack(mut p,a)}},
+  0x2c => {if a==0 {giveBack(mut p,0)} else {moveBytes(mut p,a,b,c);giveBack(mut p,a)}},
+  0x2d => {let v=compareBytes(p,a,b,c);giveBack(mut p,v)},
+  0x2e => {
+   let v:u64=0
+   for i in 0..(if c>0x200000 {0} else {c}) {if kByte(p,a+i)==(b&255) {v=a+i;break}}
+   giveBack(mut p,v)
+  },
+  0x2f => {p.kern.seed=(p.kern.seed*0x41c64e6d+0x3039)&ALL;let v=(p.kern.seed>>16)&0x7fff;giveBack(mut p,v)},
+  0x30 => {p.kern.seed=a;giveBack(mut p,0)},
+  0x31 => {sortGame(mut p,a,b,c)},
+  0x33 => {let v=heapTake(mut p,a);giveBack(mut p,v)},
+  0x34 => {if a>4 {let v=kGet(p,a-4);kPut(mut p,a-4,v|1)};giveBack(mut p,0)},
+  0x35 => {searchGame(mut p,false)},
+  0x36 => {searchGame(mut p,true)},
+  0x37 => {let n=(a*b)&ALL;let v=heapTake(mut p,n);if v!=0 {fillBytes(mut p,v,0,n)};giveBack(mut p,v)},
+  0x38 => {
+   if a==0 {let v=heapTake(mut p,b);giveBack(mut p,v)}
+   else if b==0 {let v=kGet(p,a-4);kPut(mut p,a-4,v|1);giveBack(mut p,0)}
+   else {
+    let v=heapTake(mut p,b)
+    if v!=0 {let old=kGet(p,a-4);let n=old&0xfffffffc;moveBytes(mut p,v,a,if n<b {n} else {b});kPut(mut p,a-4,old|1)}
+    giveBack(mut p,v)
+   }
+  },
+  0x39 => {
+   p.kern.heap=(a+3)&0xfffffffc
+   p.kern.heapEnd=(a+b)&0xfffffffc
+   if p.kern.heapEnd>p.kern.heap+4 {let at=p.kern.heap;let n=p.kern.heapEnd-at-4;kPut(mut p,at,n|1)}
+   giveBack(mut p,0)
+  },
+  0x3f => {let s=printed(p,a,1);tellLog(mut p,s);giveBack(mut p,0)},
+  0x41 => {loadProgram(mut p,a,b,false)},
+  0x42 => {loadProgram(mut p,a,b,true)},
+  0x43 => {
+   let ra=p.cpu.r[31]
+   let sp=p.cpu.r[29]
+   let fp=p.cpu.r[30]
+   let gp=p.cpu.r[28]
+   let s0=p.cpu.r[16]
+   kPut(mut p,a+0x34,ra)
+   kPut(mut p,a+0x28,sp)
+   kPut(mut p,a+0x2c,fp)
+   kPut(mut p,a+0x30,gp)
+   kPut(mut p,a+0x38,s0)
+   runProgram(mut p,a,b,c)
+  },
+  0x44 => {for i in 0..256 {p.cpu.tags[i]=1};p.cpu.line=0;p.ticks+=2000;giveBack(mut p,0)},
+  0x46 => {
+   let n=c*p.cpu.r[7]/2
+   let from=kGet(p,p.cpu.r[29]+16)
+   gpuWord(mut p.gpu,0xa0000000)
+   gpuWord(mut p.gpu,(b<<16)|(a&65535))
+   gpuWord(mut p.gpu,((p.cpu.r[7]&65535)<<16)|(c&65535))
+   for i in 0..n {let v=kGet(p,from+i*4);gpuWord(mut p.gpu,v)}
+   giveBack(mut p,from+n*4)
+  },
+  0x47 => {
+   let n=c*p.cpu.r[7]/2
+   let from=kGet(p,p.cpu.r[29]+16)
+   gpuWord(mut p.gpu,0xa0000000)
+   gpuWord(mut p.gpu,(b<<16)|(a&65535))
+   gpuWord(mut p.gpu,((p.cpu.r[7]&65535)<<16)|(c&65535))
+   for i in 0..n {let v=kGet(p,from+i*4);gpuWord(mut p.gpu,v)}
+   giveBack(mut p,0x1f801810)
+  },
+  0x48 => {gpuControl(mut p.gpu,a);giveBack(mut p,0)},
+  0x49 => {gpuWord(mut p.gpu,a);giveBack(mut p,0)},
+  0x4a => {for i in 0..(if b>65536 {0} else {b}) {let v=kGet(p,a+i*4);gpuWord(mut p.gpu,v)};giveBack(mut p,0)},
+  0x4b => {
+   gpuControl(mut p.gpu,0x4000002)
+   p.dpcr|=0x800
+   p.dma[6]=a&0xffffff
+   p.dma[7]=0
+   p.dma[8]=0x1000401
+   dmaStart(mut p,2)
+   giveBack(mut p,0)
+  },
+  0x4c => {p.dma[8]=0x401;gpuControl(mut p.gpu,0x4000000);gpuControl(mut p.gpu,0x2000000);gpuControl(mut p.gpu,0x1000000);giveBack(mut p,0x1f801814)},
+  0x4d => {let v=gpuStatus(p);giveBack(mut p,v)},
+  0x4e => {if (p.dma[8]&0x1000000)!=0 {again(mut p)} else {gpuControl(mut p.gpu,0x4000000);giveBack(mut p,0)}},
+  0x51 => {
+   if p.kern.stage<2 {
+    let header:u64=0x8000b000
+    if !fetchProgram(mut p,a,header,true) {return}
+    if p.kern.stage!=2 {giveBack(mut p,0);return}
+    p.kern.stage=0
+    kPut(mut p,header+0x20,b)
+    kPut(mut p,header+0x24,c)
+    runProgram(mut p,header,1,0)
+   }
+  },
+  0x55 => {giveBack(mut p,1)},
+  0x70 => {giveBack(mut p,1)},
+  0x72 => {giveBack(mut p,1)},
+  0x78 => {
+   // Seeks and reads of the disc finish at once but take their time.
+   p.kern.lookAt=(tenned(kByte(p,a))*60+tenned(kByte(p,a+1)))*75+tenned(kByte(p,a+2))-150
+   if !deliver(mut p,0xf0000003,0x20) {return}
+   giveBack(mut p,1)
+  },
+  0x7c => {kPutByte(mut p,a,2);if !deliver(mut p,0xf0000003,0x20) {return};giveBack(mut p,1)},
+  0x7e => {
+   let n=a
+   if !fetchBytes(mut p,p.kern.lookAt,b,n*2048) {return}
+   if !deliver(mut p,0xf0000003,0x20) {return}
+   if !deliver(mut p,0xf0000003,0x80) {return}
+   giveBack(mut p,1)
+  },
+  0x81 => {giveBack(mut p,1)},
+  0x9c => {
+   p.kern.events=if a==0 || a>128 {16} else {a}
+   p.kern.threads=if b==0 || b>16 {4} else {b}
+   if c!=0 {p.kern.stack=c}
+   let r=p.cpu.r.clone()
+   installKernel(mut p)
+   p.cpu.r=move r
+   giveBack(mut p,0)
+  },
+  0x9d => {
+   let e=p.kern.events
+   let t=p.kern.threads
+   let s=p.kern.stack
+   kPut(mut p,a,e)
+   kPut(mut p,b,t)
+   kPut(mut p,c,s)
+   giveBack(mut p,0)
+  },
+  0xa4 => {let v=fileOnDisc(p,kText(p,a));let at=if v<p.kern.list.len() {p.kern.list[v].at} else {ALL};giveBack(mut p,at)},
+  0xa5 => {if !fetchBytes(mut p,b,c,a*2048) {return};giveBack(mut p,a)},
+  0xa6 => {giveBack(mut p,2)},
+  0xab => {if !cardSays(mut p,a) {return};giveBack(mut p,1)},
+  0xac => {if !cardSays(mut p,a) {return};giveBack(mut p,1)},
+  0xad => {giveBack(mut p,0)},
+  0xaf => {giveBack(mut p,1)},
+  0xb4 => {giveBack(mut p,if a==0 {0x19951204} else if a==1 {3} else if a==5 {2048} else {0})},
+  _ => {giveBack(mut p,0)}
+ }
+}
+priv fn tenned(v:u64)->u64 {(v>>4)*10+(v&15)}
+priv fn tellLog(mut p:Psx,s:str) {
+ for c in std.bytes.of_str(s) {if p.fixed.log.len()<65536 {p.fixed.log.push(c)}}
+}
+priv fn moveBytes(mut p:Psx,to:u64,from:u64,n:u64) {
+ if n>0x200000 {return}
+ p.ticks+=n*4
+ if to>from && to<from+n {
+  let i=n
+  while i>0 {i-=1;let v=kByte(p,from+i);kPutByte(mut p,to+i,v)}
+ } else {for i in 0..n {let v=kByte(p,from+i);kPutByte(mut p,to+i,v)}}
+}
+priv fn fillBytes(mut p:Psx,to:u64,v:u64,n:u64) {
+ if n>0x200000 {return}
+ p.ticks+=n*4
+ for i in 0..n {kPutByte(mut p,to+i,v)}
+}
+priv fn compareBytes(p:Psx,a:u64,b:u64,n:u64)->u64 {
+ if a==0 || b==0 || n>0x200000 {return 0}
+ for i in 0..n {
+  let x=kByte(p,a+i)
+  let y=kByte(p,b+i)
+  if x!=y {return (x+0x100000000-y)&ALL}
+ }
+ 0
+}
+priv fn compareText(p:Psx,a:u64,b:u64,n:u64)->u64 {
+ if a==0 || b==0 {return if a==b {0} else if a==0 {ALL} else {1}}
+ let i:u64=0
+ while i<n && i<0x200000 {
+  let x=kByte(p,a+i)
+  let y=kByte(p,b+i)
+  if x!=y {return (x+0x100000000-y)&ALL}
+  if x==0 {return 0}
+  i+=1
+ }
+ 0
+}
+priv fn copyText(mut p:Psx,to:u64,from:u64,n:u64,end:bool) {
+ let i:u64=0
+ while i<n && i<0x200000 {
+  let v=kByte(p,from+i)
+  kPutByte(mut p,to+i,v)
+  if v==0 {return}
+  i+=1
+ }
+ if end {kPutByte(mut p,to+i,0)}
+}
+priv fn findChar(p:Psx,a:u64,c:u64,last:bool)->u64 {
+ if a==0 {return 0}
+ let found:u64=0
+ let i=a
+ while i<a+0x200000 {
+  let v=kByte(p,i)
+  if v==(c&255) {found=i;if !last {return found}}
+  if v==0 {return found}
+  i+=1
+ }
+ found
+}
+// How many characters from a on are in the list, or are not.
+priv fn spanText(p:Psx,a:u64,list:u64,inside:bool)->u64 {
+ let n:u64=0
+ while true {
+  let v=kByte(p,a+n)
+  if v==0 {return n}
+  if (findChar(p,list,v,false)!=0)!=inside {return n}
+  n+=1
+ }
+ n
+}
+priv fn numberAt(mut p:Psx,a:u64,end:u64,base:u64)->u64 {
+ let i=a
+ while kByte(p,i)==32 || (kByte(p,i)>8 && kByte(p,i)<14) {i+=1}
+ let minus=kByte(p,i)==45
+ if minus || kByte(p,i)==43 {i+=1}
+ let k=base
+ if kByte(p,i)==48 && (kByte(p,i+1)|32)==120 && (k==0 || k==16) {k=16;i+=2}
+ else if kByte(p,i)==48 && k==0 {k=8}
+ if k==0 {k=10}
+ let v:u64=0
+ while true {
+  let c=kByte(p,i)
+  let d=if c>=48 && c<58 {c-48} else if (c|32)>=97 && (c|32)<123 {(c|32)-87} else {99}
+  if d>=k {break}
+  v=(v*k+d)&ALL
+  i+=1
+ }
+ if end!=0 {kPut(mut p,end,i)}
+ if minus {(0x100000000-v)&ALL} else {v}
+}
+// A simple heap. Every piece begins with its size, and bit 0 says it is free.
+priv fn heapTake(mut p:Psx,want:u64)->u64 {
+ let n=(want+3)&0xfffffffc
+ if p.kern.heap==0 || n>0x200000 {return 0}
+ let at=p.kern.heap
+ while at+4<=p.kern.heapEnd {
+  let v=kGet(p,at)
+  let size=v&0xfffffffc
+  if (v&1)!=0 {
+   // Join the free pieces that follow.
+   while at+4+size+4<=p.kern.heapEnd {
+    let q=kGet(p,at+4+size)
+    if (q&1)==0 {break}
+    size+=4+(q&0xfffffffc)
+   }
+   if size>=n {
+    if size>=n+8 {kPut(mut p,at+4+n,(size-n-4)|1);size=n}
+    kPut(mut p,at,size)
+    return at+4
+   }
+   kPut(mut p,at,size|1)
+  }
+  at+=4+size
+ }
+ 0
+}
+priv fn sortGame(mut p:Psx,base:u64,n:u64,width:u64) {
+ let f=p.cpu.r[7]
+ if n>65536 || width>65536 {giveBack(mut p,0);return}
+ // Heap sort in place, with the game deciding what comes first.
+ let end=n
+ let start=n/2
+ while end>1 {
+  if start>0 {start-=1} else {end-=1;swapBytes(mut p,base,base+end*width,width)}
+  let root=start
+  while root*2+1<end {
+   let child=root*2+1
+   if child+1<end {
+    if !callGame(mut p,f,base+child*width,base+(child+1)*width) {return}
+    if p.cpu.r[2]>=0x80000000 {child+=1}
+   }
+   if !callGame(mut p,f,base+root*width,base+child*width) {return}
+   if p.cpu.r[2]<0x80000000 {break}
+   swapBytes(mut p,base+root*width,base+child*width,width)
+   root=child
+  }
+ }
+ giveBack(mut p,0)
+}
+priv fn swapBytes(mut p:Psx,a:u64,b:u64,n:u64) {
+ if a==b {return}
+ for i in 0..n {
+  let x=kByte(p,a+i)
+  let y=kByte(p,b+i)
+  kPutByte(mut p,a+i,y)
+  kPutByte(mut p,b+i,x)
+ }
+}
+priv fn searchGame(mut p:Psx,sorted:bool) {
+ let key=p.cpu.r[4]
+ let base=p.cpu.r[5]
+ let n=p.cpu.r[6]
+ let width=p.cpu.r[7]
+ let f=kGet(p,p.cpu.r[29]+16)
+ if n>0x200000 {giveBack(mut p,0);return}
+ let low:u64=0
+ let high=n
+ while low<high {
+  let i=if sorted {(low+high)/2} else {low}
+  if !callGame(mut p,f,key,base+i*width) {return}
+  let v=p.cpu.r[2]
+  if v==0 {giveBack(mut p,base+i*width);return}
+  if sorted && v>=0x80000000 {high=i} else {low=i+1}
+ }
+ giveBack(mut p,0)
+}
+// Text with values put in, as printf does it. The values start at argument n.
+priv fn printed(p:Psx,a:u64,n:u64)->str {
+ let out=Vec.new<u8>()
+ let at=a
+ let k=n
+ while out.len()<4096 {
+  let c=kByte(p,at)
+  at+=1
+  if c==0 {break}
+  if c!=37 {out.push(if c<128 {c.to_u8()} else {63});continue}
+  let left=false
+  let zero=false
+  let plus=false
+  let wide:u64=0
+  let least:u64=0
+  let dot=false
+  while true {
+   c=kByte(p,at)
+   at+=1
+   if c==45 {left=true} else if c==43 {plus=true} else if c==32 || c==35 || c==108 || c==104 {}
+   else if c==46 {dot=true}
+   else if c==42 {let v=argument(p,k);k+=1;if dot {least=v} else {wide=v}}
+   else if c==48 && wide==0 && !dot {zero=true}
+   else if c>=48 && c<58 {if dot {least=least*10+c-48} else {wide=wide*10+c-48}}
+   else {break}
+  }
+  if c==0 {break}
+  if c==37 {out.push(37);continue}
+  let v=argument(p,k)
+  k+=1
+  let body=""
+  let minus=false
+  if c==115 {body=if v==0 {"<NULL>"} else {kText(p,v)};if dot && body.len()>least {body=body[0..least].clone()}}
+  else if c==99 {let one:Vec<u8> = [(v&127).to_u8()];body=std.text.from_utf8_slice(one[0..1]) ?? ""}
+  else {
+   let base:u64=if c==120 || c==88 || c==112 {16} else if c==111 {8} else {10}
+   if (c==100 || c==105 || c==68) && v>=0x80000000 {minus=true;v=0x100000000-v}
+   body=digits(v,base,c==88)
+   while body.len()<least {body="0$body"}
+  }
+  let sign=if minus {"-"} else if plus {"+"} else {""}
+  if zero && !left {while body.len()+sign.len()<wide && wide<256 {body="0$body"}}
+  body="$sign$body"
+  if left {while body.len()<wide && wide<256 {body="$body "}} else {while body.len()<wide && wide<256 {body=" $body"}}
+  for q in std.bytes.of_str(body) {out.push(q)}
+ }
+ std.text.from_utf8_slice(out[0..out.len()]) ?? ""
+}
+priv fn argument(p:Psx,k:u64)->u64 {if k<4 {p.cpu.r[4+k]} else {kGet(p,p.cpu.r[29]+k*4)}}
+priv fn digits(v:u64,base:u64,big:bool)->str {
+ let out=Vec.new<u8>()
+ let n=v
+ while true {
+  let d=n%base
+  out.push((if d<10 {48+d} else if big {55+d} else {87+d}).to_u8())
+  n/=base
+  if n==0 {break}
+ }
+ let back=Vec.new<u8>()
+ for i in 0..out.len() {back.push(out[out.len()-1-i])}
+ std.text.from_utf8_slice(back[0..back.len()]) ?? ""
+}
+
+// Services at B0: events, threads, controllers, cards and files again.
+priv fn serviceB(mut p:Psx,f:u64) {
+ let a=p.cpu.r[4]
+ let b=p.cpu.r[5]
+ let c=p.cpu.r[6]
+ if f>=0x32 && f<0x3c {fileService(mut p,f-0x32);return}
+ if f>=0x40 && f<0x47 {folderService(mut p,f);return}
+ match f {
+  0x00 => {
+   // Small pieces of kernel memory, never given back.
+   if p.kern.slack==0 {p.kern.slack=0xa000f000}
+   let v=p.kern.slack
+   if v+a>0xa000fff0 {giveBack(mut p,0)} else {p.kern.slack=(v+a+3)&0xfffffffc;giveBack(mut p,v)}
+  },
+  0x02 => {
+   if a<3 {
+    psWrite(mut p,0x1f801104+a*16,1,0)
+    psWrite(mut p,0x1f801108+a*16,1,b&65535)
+    psWrite(mut p,0x1f801104+a*16,1,(if (c&16)==0 {0x48} else {0x49})|(if (c&1)==0 {0x100} else {0})|(if (c&0x1000)!=0 {0x10} else {0}))
+   }
+   giveBack(mut p,if a<3 {1} else {0})
+  },
+  0x03 => {let v=if a<3 {timerNow(p,a)} else {0};giveBack(mut p,v)},
+  0x04 => {p.mask|=if a<3 {16<<a} else {1};alarm(mut p);giveBack(mut p,if a<3 {1} else {0})},
+  0x05 => {p.mask&=(if a<3 {16<<a} else {1})^0x7ff;alarm(mut p);giveBack(mut p,1)},
+  0x06 => {if a<3 {psWrite(mut p,0x1f801100+a*16,1,0)};giveBack(mut p,if a<3 {1} else {0})},
+  0x07 => {if !deliver(mut p,a,b) {return};giveBack(mut p,1)},
+  0x08 => {
+   let at=kGet(p,0x120)
+   let d=p.cpu.r[7]
+   for i in 0..p.kern.events {
+    let e=at+i*0x1c
+    if kGet(p,e+4)!=0 {continue}
+    kPut(mut p,e,a)
+    kPut(mut p,e+4,0x1000)
+    kPut(mut p,e+8,b)
+    kPut(mut p,e+12,c)
+    kPut(mut p,e+16,d)
+    giveBack(mut p,0xf1000000|i)
+    return
+   }
+   giveBack(mut p,ALL)
+  },
+  0x09 => {let e=eventAt(p,a);if e!=0 {kPut(mut p,e+4,0)};giveBack(mut p,1)},
+  0x0a => {
+   let e=eventAt(p,a)
+   let s=if e==0 {0} else {kGet(p,e+4)}
+   if s==0x4000 {kPut(mut p,e+4,0x2000);giveBack(mut p,1)}
+   else if s==0x2000 {let to=p.cpu.at;p.ticks+=200;goMips(mut p,to)}
+   else {giveBack(mut p,0)}
+  },
+  0x0b => {
+   let e=eventAt(p,a)
+   if e!=0 && kGet(p,e+4)==0x4000 {kPut(mut p,e+4,0x2000);giveBack(mut p,1)} else {giveBack(mut p,0)}
+  },
+  0x0c => {let e=eventAt(p,a);if e!=0 && kGet(p,e+4)!=0 {kPut(mut p,e+4,0x2000)};giveBack(mut p,1)},
+  0x0d => {let e=eventAt(p,a);if e!=0 && kGet(p,e+4)!=0 {kPut(mut p,e+4,0x1000)};giveBack(mut p,1)},
+  0x0e => {
+   let at=kGet(p,0x110)
+   for i in 1..p.kern.threads {
+    let t=at+i*0xc0
+    if kGet(p,t)!=0x1000 {continue}
+    kPut(mut p,t,0x4000)
+    kPut(mut p,t+4,0x1000)
+    kPut(mut p,t+0x88,a)
+    kPut(mut p,t+8+29*4,b)
+    kPut(mut p,t+8+30*4,b)
+    kPut(mut p,t+8+28*4,c)
+    let sr=p.cpu.sr
+    kPut(mut p,t+0x94,(sr&0xf0000000)|0x404)
+    giveBack(mut p,0xff000000|i)
+    return
+   }
+   giveBack(mut p,ALL)
+  },
+  0x0f => {if (a&0xffff)<p.kern.threads {let t=kGet(p,0x110)+(a&0xffff)*0xc0;kPut(mut p,t,0x1000)};giveBack(mut p,1)},
+  0x10 => {
+   if (a&0xffff)>=p.kern.threads {giveBack(mut p,0);return}
+   let t=thread(p)
+   p.cpu.r[2]=1
+   for i in 1..32 {let v=p.cpu.r[i];kPut(mut p,t+8+i*4,v)}
+   let to=p.cpu.r[31]
+   let hi=p.cpu.hi
+   let lo=p.cpu.lo
+   let sr=p.cpu.sr
+   kPut(mut p,t+0x88,to)
+   kPut(mut p,t+0x8c,hi)
+   kPut(mut p,t+0x90,lo)
+   // As if an exception had just been taken.
+   kPut(mut p,t+0x94,(sr&0xffffffc0)|((sr<<2)&0x3f))
+   let at=kGet(p,0x108)
+   let next=kGet(p,0x110)+(a&0xffff)*0xc0
+   kPut(mut p,at,next)
+   leaveException(mut p)
+  },
+  0x12 => {
+   p.kern.padA=a
+   p.kern.padB=c
+   let d=p.cpu.r[7]
+   fillBytes(mut p,a,0,if b>0x22 {0x22} else {b})
+   if c!=0 {fillBytes(mut p,c,0,if d>0x22 {0x22} else {d})}
+   giveBack(mut p,1)
+  },
+  0x13 => {p.kern.padOn=true;p.mask|=1;p.kern.clear[3]=false;alarm(mut p);giveBack(mut p,1)},
+  0x14 => {p.kern.padOn=false;giveBack(mut p,1)},
+  0x15 => {
+   if (a&0xfffffffe)!=0x20000000 {giveBack(mut p,0);return}
+   p.kern.padA=0x7570
+   p.kern.padB=0x7598
+   p.kern.padTo=b
+   p.kern.padOn=true
+   p.mask|=1
+   p.kern.clear[3]=false
+   if b!=0 {kPut(mut p,b,ALL)}
+   alarm(mut p)
+   giveBack(mut p,2)
+  },
+  0x16 => {let v=padWord(p);if p.kern.padTo!=0 {let to=p.kern.padTo;kPut(mut p,to,v)};giveBack(mut p,v)},
+  0x17 => {leaveException(mut p)},
+  0x18 => {p.kern.hook=DEFAULT_HOOK;giveBack(mut p,DEFAULT_HOOK)},
+  0x19 => {p.kern.hook=a;giveBack(mut p,0)},
+  0x20 => {
+   let at=kGet(p,0x120)
+   for i in 0..p.kern.events {
+    let e=at+i*0x1c
+    if kGet(p,e)==a && kGet(p,e+8)==b && kGet(p,e+4)==0x4000 && kGet(p,e+12)==0x2000 {kPut(mut p,e+4,0x2000)}
+   }
+   giveBack(mut p,1)
+  },
+  0x3c => {giveBack(mut p,ALL)},
+  0x3d => {let _s=printed(p,0,0);if a!=0 {let one:Vec<u8> = [(a&127).to_u8()];tellLog(mut p,std.text.from_utf8_slice(one[0..1]) ?? "")};giveBack(mut p,a)},
+  0x3e => {giveBack(mut p,0)},
+  0x3f => {let s=if a==0 {"<NULL>"} else {kText(p,a)};tellLog(mut p,s);giveBack(mut p,1)},
+  0x4a => {p.kern.clearPad=p.kern.clearPad;giveBack(mut p,1)},
+  0x4b => {p.kern.clear[3]=false;p.mask|=1;alarm(mut p);giveBack(mut p,1)},
+  0x4d => {if !cardSays(mut p,a) {return};giveBack(mut p,1)},
+  0x4e => {cardSector(mut p,a,b,c,true)},
+  0x4f => {cardSector(mut p,a,b,c,false)},
+  0x51 => {giveBack(mut p,ALL)},
+  0x54 => {let v=p.kern.err;giveBack(mut p,v)},
+  0x55 => {let v=p.kern.err;giveBack(mut p,v)},
+  0x56 => {giveBack(mut p,0x674)},
+  0x57 => {giveBack(mut p,0x874)},
+  0x58 => {let v=p.kern.done;giveBack(mut p,v)},
+  0x5b => {let old=p.kern.clearPad;p.kern.clearPad=a!=0;giveBack(mut p,if old {1} else {0})},
+  0x5c => {giveBack(mut p,1)},
+  0x5d => {giveBack(mut p,1)},
+  _ => {giveBack(mut p,0)}
+ }
+}
+// Services at C0: handler chains and what happens to interrupts.
+priv fn serviceC(mut p:Psx,f:u64) {
+ let a=p.cpu.r[4]
+ let b=p.cpu.r[5]
+ match f {
+  0x02 => {
+   let head=kGet(p,0x100)+(a&3)*8
+   let old=kGet(p,head)
+   kPut(mut p,b,old)
+   kPut(mut p,head,b)
+   giveBack(mut p,0)
+  },
+  0x03 => {
+   let at=kGet(p,0x100)+(a&3)*8
+   let guard:u64=0
+   let v:u64=0
+   while at!=0 && guard<64 {
+    guard+=1
+    let next=kGet(p,at)
+    if next==b {let after=kGet(p,b);kPut(mut p,at,after);v=b;break}
+    at=next
+   }
+   giveBack(mut p,v)
+  },
+  0x06 => {exception(mut p)},
+  0x0a => {
+   let i=a&3
+   let old=p.kern.clear[i]
+   p.kern.clear[i]=b!=0
+   giveBack(mut p,if old {1} else {0})
+  },
+  0x0d => {if a<11 {p.kern.ack[a]=b!=0};giveBack(mut p,0)},
+  _ => {giveBack(mut p,0)}
+ }
+}

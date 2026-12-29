@@ -1,0 +1,168 @@
+namespace orbit
+
+// PlayStation film unit: turns squeezed picture blocks into pixels.
+@derive(std.Json)
+pub struct Film {
+ // The command being fed, the words still to come, and what has come in.
+ cmd:u64=0, left:u64=0, into:Vec<u16> = [], at:u64=0, control:u64=0, waiting:bool=false, owed:u64=0,
+ made:Vec<u32> = [], taken:u64=0, light:Vec<u64> = [], tint:Vec<u64> = [], scale:Vec<i64> = [], blocks:Vec<i64> = []
+}
+const ZAG:Vec<u64> = [0,1,8,16,9,2,3,10,17,24,32,25,18,11,4,5,12,19,26,33,40,48,41,34,27,20,13,6,7,14,21,28,35,42,49,56,57,50,43,36,29,22,15,23,30,37,44,51,58,59,52,45,38,31,39,46,53,60,61,54,47,55,62,63]
+pub fn freshFilm()->Film {Film{light:Vec.filled<u64>(64,1),tint:Vec.filled<u64>(64,1),scale:Vec.filled<i64>(64,0),blocks:Vec.filled<i64>(384,0)}}
+pub fn filmStatus(mut f:Film)->u64 {
+ if f.made.len()==f.taken && moreFilm(f) {let _=filmReady(mut f,1)}
+ let out=f.made.len()-f.taken
+ let busy=f.left>0 || moreFilm(f)
+ let v=((f.cmd>>25)&15)<<23
+ if out==0 {v|=0x80000000}
+ if busy {v|=0x20000000}
+ if (f.control&0x40000000)!=0 && f.left>0 {v|=0x10000000}
+ if (f.control&0x20000000)!=0 && out>0 {v|=0x8000000}
+ v|if out>0 {0} else {0x40000}|((f.left+0xffff)&0xffff)
+}
+// Whether there are blocks waiting that have not been unpacked.
+priv fn moreFilm(f:Film)->bool {(f.cmd>>29)==1 && f.at<f.into.len()}
+pub fn filmControl(mut f:Film,v:u64) {
+ if (v&0x80000000)!=0 {f.cmd=0;f.left=0;f.into.clear();f.at=0;f.made.clear();f.taken=0}
+ f.control=v
+}
+pub fn filmWord(mut f:Film,v:u64) {
+ if f.left==0 {
+  if f.at>=f.into.len() {f.into.clear();f.at=0}
+  let k=v>>29
+  f.cmd=v
+  if k==1 {f.left=v&65535} else if k==2 {f.left=if (v&1)!=0 {32} else {16};f.into.clear();f.at=0} else if k==3 {f.left=32;f.into.clear();f.at=0}
+  return
+ }
+ f.into.push((v&65535).to_u16())
+ f.into.push((v>>16).to_u16())
+ f.left-=1
+ if f.left>0 {return}
+ let k=f.cmd>>29
+ if k==2 {
+  for i in 0..64 {f.light[i]=(f.into[i/2].to_u64()>>((i&1)*8))&255}
+  if (f.cmd&1)!=0 {for i in 0..64 {f.tint[i]=(f.into[32+i/2].to_u64()>>((i&1)*8))&255}}
+  f.into.clear()
+ } else if k==3 {
+  for i in 0..64 {let w=f.into[i].to_u64();f.scale[i]=if w>32767 {w.to_i64()-65536} else {w.to_i64()}}
+  f.into.clear()
+ }
+}
+pub fn filmTake(mut f:Film)->u64 {
+ if !filmReady(mut f,1) {return ALL}
+ let v=f.made[f.taken].to_u64()
+ f.taken+=1
+ if f.taken==f.made.len() {f.made.clear();f.taken=0}
+ v
+}
+// Unpacks until there are n words, if what came in allows it.
+pub fn filmReady(mut f:Film,n:u64)->bool {
+ while f.made.len()-f.taken<n {if !blockSet(mut f) {return false}}
+ true
+}
+// One square of the picture. Returns false if more has to come in first.
+priv fn blockSet(mut f:Film)->bool {
+ if (f.cmd>>29)!=1 {return false}
+ let back=f.at
+ let depth=(f.cmd>>27)&3
+ let count:u64=if depth<2 {1} else {6}
+ for b in 0..count {
+  if !unpackBlock(mut f,b,count==6 && b<2) {f.at=back;if f.left==0 {f.at=f.into.len()};return false}
+ }
+ if f.taken>0 {f.made=f.made.slice(f.taken,f.made.len());f.taken=0}
+ // What has been used does not have to be kept.
+ if f.at>16384 {f.into=f.into.slice(f.at,f.into.len());f.at=0}
+ let flip:i64=if (f.cmd&0x4000000)!=0 {0} else {128}
+ if depth<2 {
+  let bits:u64=if depth==0 {4} else {8}
+  let word:u64=0
+  let have:u64=0
+  for i in 0..64 {
+   let v=((f.blocks[i]+flip)&255).to_u64()
+   if depth==0 {v=if v>247 {15} else {(v+8)>>4}}
+   word|=v<<have
+   have+=bits
+   if have==32 {f.made.push(word.to_u32());word=0;have=0}
+  }
+  return true
+ }
+ let high:u64=if (f.cmd&0x2000000)!=0 {0x8000} else {0}
+ let word:u64=0
+ let have:u64=0
+ for y in 0..16 {
+  for x in 0..16 {
+   let c=(y/2)*8+x/2
+   let red=f.blocks[c]
+   let blue=f.blocks[64+c]
+   let l=f.blocks[128+((y/8)*2+x/8)*64+(y&7)*8+(x&7)]
+   let r=((filmClip(l+((red*359+128)>>8))+flip)&255).to_u64()
+   let g=((filmClip(l+((((blue*(0-88))>>5<<5)+((red*(0-183))>>3<<3)+128)>>8))+flip)&255).to_u64()
+   let b=((filmClip(l+((blue*454+128)>>8))+flip)&255).to_u64()
+   if depth==3 {
+    word|=(fiveBits(r)|(fiveBits(g)<<5)|(fiveBits(b)<<10)|high)<<have
+    have+=16
+    if have==32 {f.made.push(word.to_u32());word=0;have=0}
+   } else {
+    word|=(r|(g<<8)|(b<<16))<<have
+    have+=24
+    if have>=32 {f.made.push((word&ALL).to_u32());word=word>>32;have-=32}
+   }
+  }
+ }
+ true
+}
+priv fn fiveBits(v:u64)->u64 {if v>251 {31} else {(v+4)>>3}}
+priv fn filmClip(v:i64)->i64 {if v>127 {127} else if v<0-128 {0-128} else {v}}
+priv fn ten(v:u64)->i64 {if (v&512)!=0 {(v&1023).to_i64()-1024} else {(v&1023).to_i64()}}
+priv fn unpackBlock(mut f:Film,b:u64,tint:bool)->bool {
+ let to=b*64
+ for i in 0..64 {f.blocks[to+i]=0}
+ let at=f.at
+ let end=f.into.len()
+ while at<end && f.into[at]==0xfe00 {at+=1}
+ if at>=end {return false}
+ let n=f.into[at].to_u64()
+ at+=1
+ let q=(n>>10).to_i64()
+ let k:u64=0
+ let v=ten(n)*(if tint {f.tint[0]} else {f.light[0]}).to_i64()
+ let some=false
+ loop {
+  if k>63 {break}
+  if q==0 {v=ten(n)*2}
+  v=if v>1023 {1023} else if v<0-1024 {0-1024} else {v}
+  if q==0 {f.blocks[to+k]=v} else {f.blocks[to+ZAG[k]]=v}
+  if k>0 && v!=0 {some=true}
+  // A block is full at its last place, with or without an end mark.
+  if k==63 {break}
+  if at>=end {return false}
+  n=f.into[at].to_u64()
+  at+=1
+  k+=(n>>10)+1
+  if k>63 {break}
+  v=(ten(n)*(if tint {f.tint[k]} else {f.light[k]}).to_i64()*q+4)>>3
+ }
+ f.at=at
+ blend8(mut f,to,some)
+ true
+}
+// Turns the waves of a block back into brightness.
+priv fn blend8(mut f:Film,to:u64,some:bool) {
+ let part=Vec.filled<i64>(64,0)
+ for x in 0..8 {
+  for y in 0..8 {
+   let sum:i64=0
+   if some || x==0 {for z in 0..8 {let c=f.blocks[to+z*8+x];if c!=0 {sum+=c*f.scale[z*8+y]}}}
+   part[y*8+x]=sum
+  }
+ }
+ for y in 0..8 {
+  for x in 0..8 {
+   let sum:i64=0
+   for z in 0..8 {sum+=part[y*8+z]*f.scale[z*8+x]}
+   let v=(sum>>32)+((sum>>31)&1)
+   v=((v+256)&511)-256
+   f.blocks[to+y*8+x]=filmClip(v)
+  }
+ }
+}

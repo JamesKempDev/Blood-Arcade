@@ -1,0 +1,227 @@
+namespace orbit
+
+// PlayStation tests that need a whole machine, with discs made on the spot.
+priv fn isoPut(mut b:Vec<u8>,at:u64,v:u64) {for i in 0..4 {b[at+i]=((v>>(i*8))&255).to_u8()}}
+priv fn isoEntry(mut b:Vec<u8>,at:u64,name:Vec<u8>,lba:u64,size:u64)->u64 {
+ let long=33+name.len()+((name.len()+1)&1)
+ b[at]=long.to_u8()
+ isoPut(mut b,at+2,lba)
+ isoPut(mut b,at+10,size)
+ b[at+32]=name.len().to_u8()
+ putAt(mut b,at+33,name)
+ at+long
+}
+// A plain image with one program, or without it.
+priv fn stationImage(program:str)->Vec<u8> {
+ let exe=psDemo()
+ let b=Vec.filled<u8>(2048*22+exe.len(),0)
+ putAt(mut b,4*2048,std.bytes.of_str("          Licensed  by          Sony Computer Entertainment Euro pe   "))
+ putAt(mut b,16*2048,std.bytes.of_str("\u{1}CD001\u{1}\0PLAYSTATION                     "))
+ let dot:Vec<u8> = [0]
+ let _=isoEntry(mut b,16*2048+156,dot,20,2048)
+ let config=std.bytes.of_str("BOOT = cdrom:\\GAME.EXE;1\r\n")
+ let next=isoEntry(mut b,20*2048,dot,20,2048)
+ next=isoEntry(mut b,next,std.bytes.of_str("SYSTEM.CNF;1"),21,config.len())
+ let _=isoEntry(mut b,next,std.bytes.of_str(program),22,exe.len())
+ putAt(mut b,21*2048,config)
+ putAt(mut b,22*2048,exe)
+ b
+}
+test "Crystal Run plays through the session, rewinds and saves" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Saves")?
+  let s=Session{}
+  assert bootStation(mut s,[],Disc{}) && s.system=="PlayStation" && television(s) && hasBattery(s) && soundRate(s)==44100
+  assert openBattery(mut s,"Saves/run",0)?
+  setDuration(mut s,20)
+  advance(mut s,0,0,60)
+  assert s.width==320 && s.height==240 && psStarting(s.psx) && s.sound().len()>1400
+  let lit:u64=0
+  for v in s.picture() {if (v&0xff0000)>0x800000 {lit+=1}}
+  assert lit>300
+  advance(mut s,0,0,100)
+  assert !psStarting(s.psx)
+  advance(mut s,2,0,40)
+  let x=s.psx.cpu.r[16]
+  assert signed32(x)<0-400
+  let rough:i64=0
+  for v in s.sound() {if v.to_i64()>rough {rough=v.to_i64()}}
+  assert rough>300
+  let at=s.psx.ticks
+  storeQuick(mut s)?
+  suspend(mut s)?
+  assert stageSlot(mut s,slotPath(saveKey(s),2),77)
+  advance(mut s,1,0,30)
+  let end=s.psx.cpu.r[16]
+  let shown=s.picture()[30000]
+  assert end!=x && recallQuick(mut s,0) && s.psx.ticks==at && s.psx.cpu.r[16]==x
+  advance(mut s,1,0,30)
+  assert s.psx.cpu.r[16]==end && s.picture()[30000]==shown
+  let card=previewSlot(s,2)
+  assert card.saved==77 && card.width==320 && card.height==240 && card.pixels.len()==76800
+  assert loadSlot(mut s,2) && s.psx.ticks==at && s.history.count==0
+  advance(mut s,0,0,30)
+  assert s.history.count==2 && rewindFrame(mut s) && s.psx.ticks>at && s.psx.ticks<at+30*600000
+  let other=Session{}
+  assert bootStation(mut other,[],Disc{}) && openBattery(mut other,"Saves/run",0)?
+  resumeSuspended(mut other,0)
+  assert other.psx.ticks==at && !psStarting(other.psx)
+  tune(mut other,Wanted{pal:true,six:true})
+  assert other.period==3406*7*314 && wantsSticks(other,0)
+  setSticks(mut other,0,[0,0,0x7fff,0x80000000])
+  assert other.psx.port.pads[0].lx==255 && other.psx.port.pads[0].ly==128 && other.psx.port.pads[0].rx==128 && other.psx.port.pads[0].ry==255
+ }
+}
+test "PlayStation discs are found, start for their market and share cards" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Games")?
+  std.sys.Fs.make_dir_all("Saves")?
+  std.sys.Fs.write("Games/Tale (Disc 1).iso",stationImage("GAME.EXE;1"))?
+  let second=stationImage("GAME.EXE;1")
+  second[16*2048+60]=9
+  std.sys.Fs.write("Games/Tale (Disc 2).iso",second)?
+  let broken=stationImage("OTHER.EXE;1")
+  broken[16*2048+60]=8
+  std.sys.Fs.write("Games/Broken.iso",broken)?
+  let a=App{names:[],quickStart:true}
+  scan(mut a,5)?
+  assert a.names.len()==DEMOS+3
+  let at:Vec<u64> = [0,0,0]
+  for i in 0..a.names.len() {
+   if a.titles[i]=="Tale (Disc 1)" {at[0]=i}
+   if a.titles[i]=="Tale (Disc 2)" {at[1]=i}
+   if a.titles[i]=="Broken" {at[2]=i}
+  }
+  for i in at {assert i>=DEMOS && a.systems[i]=="PlayStation"}
+  assert a.keys[at[0]]!=a.keys[at[1]]
+  let s=Session{}
+  assert startDisc(mut a,mut s,at[1]) && a.wanted.pal && s.psx.cardAt==a.keys[at[0]] && playKey(a,at[1])==a.keys[at[1]]
+  assert openBattery(mut s,playKey(a,at[1]),0)?
+  for _ in 0..40 {feedSession(mut s);advance(mut s,0,0,1)}
+  assert !psStarting(s.psx) && s.psx.kern.trouble.is_empty() && s.psx.cpu.r[17]>5
+  s.psx.port.cards[0].data[8192]=55
+  s.psx.port.cards[0].changed=true
+  keepBattery(mut s)?
+  assert startDisc(mut a,mut s,at[0]) && openBattery(mut s,playKey(a,at[0]),0)? && s.psx.port.cards[0].data[8192]==55
+  // A state that was made with the other disc in brings that disc back.
+  s.psx.mark=a.keys[at[1]].clone()
+  matchDisc(a,mut s)
+  assert s.psx.disc.key==a.keys[at[1]]
+  assert startDisc(mut a,mut s,at[2])
+  for _ in 0..40 {feedSession(mut s);advance(mut s,0,0,1)}
+  assert psStarting(s.psx) && refusedDisc(s)
+  assert setName("tale (disc 2) (europe)")=="tale |) (europe)" && setName("tale").is_empty() && setName("discworld").is_empty()
+ }
+}
+// A machine that does nothing but wait, with the disc sound turned up.
+priv fn idleStation(move d:Disc)->Psx {
+ let p=freshPsx()
+ installKernel(mut p)
+ p.disc=move d
+ p.ram[0x4000]=0x08004000
+ p.cpu.pc=0x80010000
+ p.cpu.next=0x80010004
+ spuWrite(mut p,0xd5,0xc001)
+ spuWrite(mut p,0xd8,0x7fff)
+ spuWrite(mut p,0xd9,0x7fff)
+ spuWrite(mut p,0xc0,0x3fff)
+ spuWrite(mut p,0xc1,0x3fff)
+ p
+}
+priv fn tellDrive(mut p:Psx,c:u64,list:Vec<u64>) {
+ cdWrite(mut p,0,1)
+ cdWrite(mut p,3,0x5f)
+ cdWrite(mut p,0,0)
+ for v in list {cdWrite(mut p,2,v)}
+ cdWrite(mut p,1,c)
+ for _ in 0..3 {
+  psxFrame(mut p)
+  cdWrite(mut p,0,1)
+  cdWrite(mut p,3,0x1f)
+  cdWrite(mut p,0,0)
+ }
+}
+test "PlayStation music tracks and compressed sound come out at the right level" {
+ // One data sector, then a tone of 20 samples a turn at half volume.
+ let raw=Vec.filled<u8>(2352*24,0)
+ for i in 0..588*20 {
+  let v=if (i/10)%2==0 {8000i64} else {0-8000}
+  for side in 0..2 {
+   let w=low32(v)
+   raw[2352*4+i*4+side*2]=(w&255).to_u8()
+   raw[2352*4+i*4+side*2+1]=((w>>8)&255).to_u8()
+  }
+ }
+ let d=Disc{tracks:[Track{data:true},Track{start:4,first:4}],last:24,files:[DiscFile{path:"test",size:raw.len()}]}
+ feedDisc(mut d,Reach{bytes:raw.len(),count:24},raw)
+ let p=idleStation(d.clone())
+ tellDrive(mut p,0x0e,[1])
+ tellDrive(mut p,3,[2])
+ let turns:u64=0
+ let top:i64=0
+ let old:i64=0
+ for _ in 0..12 {
+  for i in 0..p.fixed.pcm.len()/2 {
+   let v=p.fixed.pcm[i*2].to_i64()
+   if v>0 && old<=0 {turns+=1}
+   old=v
+   if v>top {top=v}
+  }
+  psxFrame(mut p)
+ }
+ // Twenty sectors hold 588 turns. Some were heard before the count began.
+ assert top>7800 && top<8100 && turns>350 && turns<=588
+ // The same places as sectors of steady compressed sound, for two speakers.
+ for n in 0..24 {
+  let at=n*2352
+  for i in 0..2352 {raw[at+i]=0}
+  raw[at+15]=2
+  raw[at+16]=1
+  raw[at+17]=3
+  raw[at+18]=0x64
+  raw[at+19]=1
+  for g in 0..18 {
+   let k=at+24+g*128
+   for i in 0..112 {raw[k+16+i]=0x31}
+  }
+ }
+ let e=Disc{tracks:[Track{data:true}],last:24,files:[DiscFile{path:"test",size:raw.len()}]}
+ feedDisc(mut e,Reach{bytes:raw.len(),count:24},raw)
+ let q=idleStation(e.clone())
+ tellDrive(mut q,0x0d,[1,3])
+ tellDrive(mut q,0x0e,[0xc8])
+ tellDrive(mut q,2,[0,2,0])
+ tellDrive(mut q,0x1b,[])
+ let heard:u64=0
+ for _ in 0..30 {
+  for i in 0..q.fixed.pcm.len()/2 {
+   let l=q.fixed.pcm[i*2].to_i64()
+   let r=q.fixed.pcm[i*2+1].to_i64()
+   if l>4000 {heard+=1;assert l<4110 && r>12100 && r<12300}
+  }
+  psxFrame(mut q)
+ }
+ // Thirty pictures of 735 pairs without a gap.
+ assert heard>20000
+}
+test "PlayStation memory cards keep what a program writes" {
+ let p=idleStation(Disc{})
+ let sum:u64=0x02^0x34
+ let list:Vec<u64> = [0x81,0x57,0,0,2,0x34]
+ for i in 0..128 {list.push(i);sum^=i}
+ list.push(sum)
+ list.push(0)
+ list.push(0)
+ list.push(0)
+ portSet(mut p,14,0x88)
+ portSet(mut p,10,0x1003)
+ let last:u64=0
+ for v in list {
+  portSet(mut p,0,v)
+  for _ in 0..4000 {if (portStatus(p)&2)!=0 {break};p.ticks+=10;psCatch(mut p)}
+  last=portGet(mut p,0)&255
+  p.ticks+=500
+  psCatch(mut p)
+ }
+ assert last==0x47 && p.port.cards[0].changed && p.port.cards[0].data[0x234*128+77]==77 && !p.port.cards[1].changed
+}

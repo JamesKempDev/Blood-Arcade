@@ -227,7 +227,9 @@ pub fn waveStart(head:Vec<u8>)->u64 {
 }
 // The first sectors and the track list decide which game this is.
 pub fn discMark(d:Disc)->str {
- let b=if d.tracks.len()>0 && d.tracks[0].data {d.near.slice(0,if d.near.len()<16*2352 {d.near.len()} else {16*2352})} else {Vec.new<u8>()}
+ // PlayStation discs all start alike and differ from the sixteenth on.
+ let most:u64=if psDisc(d.near) {17*2352} else {16*2352}
+ let b=if d.tracks.len()>0 && d.tracks[0].data {d.near.slice(0,if d.near.len()<most {d.near.len()} else {most})} else {Vec.new<u8>()}
  for t in d.tracks {for i in 0..4 {b.push(((t.start.to_u64()>>(i*8))&255).to_u8())}}
  for i in 0..4 {b.push(((d.last.to_u64()>>(i*8))&255).to_u8())}
  slot(b)

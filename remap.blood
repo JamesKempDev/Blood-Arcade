@@ -122,7 +122,7 @@ priv fn bindKey(mut a:App,key:i32,now:u64) {
  a.remap.capture=false
 }
 priv fn bindPad(mut a:App,pad:u32,now:u64) {
- let taken=reservedPad(pad)
+ let taken=reservedPad(pad,a.profiles[a.remap.system].system)
  if !taken.is_empty() {a.remap.message="$taken already uses that button. Try another one.";a.remap.since=now;return}
  let controls=controlsFor(a.profiles[a.remap.system].system)
  let row=a.remap.row
@@ -238,11 +238,12 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
  label(d,x,29,32,0xffffff,"Controls")
  if btn(q,x+820,29,148,"Back     Esc / B",false) {a.remap.open=false;return}
  for j in 0..a.profiles.len() {
-  let left=x+j.to_i32()*108
+  let each=968/a.profiles.len().to_i32()
+  let left=x+j.to_i32()*each
   let on=a.remap.system==j
-  let hover=hit(q,left,84,103,38)
-  box(d,left,84,103,38,14,if on {0xeb3654} else if hover {0x393945} else {0x252631})
-  label(d,left+8,95,12,0xffffff,a.profiles[j].system)
+  let hover=hit(q,left,84,each-5,38)
+  box(d,left,84,each-5,38,14,if on {0xeb3654} else if hover {0x393945} else {0x252631})
+  label(d,left+5,96,11,0xffffff,a.profiles[j].system)
   if hover && q.click {showSystem(mut a,j)}
  }
  label(d,x+16,133,14,0xaaaac1,"Tab or LB / RB switches system")

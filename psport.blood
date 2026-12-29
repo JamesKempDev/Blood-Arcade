@@ -1,0 +1,190 @@
+namespace orbit
+
+// PlayStation controllers and memory cards. Both hang on one serial line and
+// answer every byte they are sent with one of their own.
+@derive(std.Json)
+pub struct PsPort {
+ mode:u64=0, control:u64=0, baud:u64=0x88, got:u64=255, full:bool=false, rang:bool=false,
+ // The byte on its way back and when it arrives. next is when the device
+ // confirms it.
+ back:u64=255, arrives:u64=NEVER, next:u64=NEVER, busy:bool=false,
+ // Who is being talked to: 0 nobody, 1 a controller, 2 a card, 3 unknown.
+ who:u64=0, step:u64=0, command:u64=0, reply:Vec<u64> = [], sector:u64=0, sum:u64=0, last:u64=0,
+ // plain makes both controllers the first model, which has no sticks.
+ plain:bool=false, pads:Vec<PsPad> = [], cards:Vec<PsCard> = []
+}
+// buttons has a 1 for every button held, in the order of the console.
+@derive(Copy,std.Json)
+pub struct PsPad {buttons:u64=0, lx:u64=128, ly:u64=128, rx:u64=128, ry:u64=128, there:bool=false, analog:bool=false, locked:bool=false, setup:bool=false, small:u64=0, large:u64=0}
+@derive(std.Json)
+pub struct PsCard {data:Vec<u8> = [], fresh:bool=true, changed:bool=false}
+pub fn freshPort()->PsPort {PsPort{pads:[PsPad{there:true},PsPad{there:true}],cards:[PsCard{data:blankCard()},PsCard{data:blankCard()}]}}
+// A formatted card with nothing on it.
+pub fn blankCard()->Vec<u8> {
+ let d=Vec.filled<u8>(131072,0)
+ d[0]=77
+ d[1]=67
+ d[127]=14
+ for i in 1..16 {
+  let a=i*128
+  d[a]=0xa0
+  d[a+8]=255
+  d[a+9]=255
+  d[a+127]=0xa0
+ }
+ for i in 16..36 {
+  let a=i*128
+  for k in 0..4 {d[a+k]=255}
+  d[a+8]=255
+  d[a+9]=255
+ }
+ for i in 0..128 {d[63*128+i]=d[i]}
+ d
+}
+// What a controller says when it is asked for its state.
+pub fn padAnswer(p:PsPad)->Vec<u64> {
+ let b=p.buttons^65535
+ if p.setup {return [0xf3,0x5a,b&255,b>>8,p.rx,p.ry,p.lx,p.ly]}
+ if p.analog {[0x73,0x5a,b&255,b>>8,p.rx,p.ry,p.lx,p.ly]} else {[0x41,0x5a,b&255,b>>8]}
+}
+pub fn portStatus(p:Psx)->u64 {
+ let v:u64=5
+ if p.port.full {v|=2}
+ if p.port.rang {v|=0x200}
+ v
+}
+pub fn portGet(mut p:Psx,k:u64)->u64 {
+ if k<4 {p.port.full=false;let v=p.port.got;p.port.got=255;return v|0xffffff00}
+ if k<8 {return portStatus(p)}
+ if k==8 {return p.port.mode|(p.port.control<<16)}
+ if k==10 {return p.port.control}
+ if k==14 {return p.port.baud}
+ if k==12 {return p.port.baud<<16}
+ 0
+}
+pub fn portSet(mut p:Psx,k:u64,v:u64) {
+ if k<4 {portSend(mut p,v&255);return}
+ if k==8 {p.port.mode=v&65535;return}
+ if k==10 {
+  if (v&16)!=0 {p.port.rang=false}
+  if (v&64)!=0 {p.port.mode=0;p.port.control=0;p.port.full=false;p.port.arrives=NEVER;p.port.next=NEVER;p.port.who=0;p.port.step=0;return}
+  let was=p.port.control
+  p.port.control=v&0xffaf
+  // Letting go of the select line, or changing slots, ends a conversation.
+  if (v&2)==0 || ((was^v)&0x2000)!=0 {p.port.who=0;p.port.step=0}
+  return
+ }
+ if k==14 {p.port.baud=v&65535}
+}
+priv fn portSend(mut p:Psx,v:u64) {
+ let slot=(p.port.control>>13)&1
+ let heard=false
+ let back:u64=255
+ if (p.port.control&2)!=0 {
+  if p.port.who==0 {
+   p.port.step=0
+   if v==1 && p.port.pads[slot].there {p.port.who=1;heard=true}
+   else if v==0x81 && p.port.cards[slot].data.len()>0 {p.port.who=2;heard=true}
+   else {p.port.who=3}
+  } else if p.port.who==1 {heard=padByte(mut p.port,slot,v,mut back)}
+  else if p.port.who==2 {heard=cardByte(mut p.port,slot,v,mut back)}
+ }
+ let time=(if p.port.baud==0 {0x88} else {p.port.baud})*8
+ p.port.back=back
+ p.port.arrives=p.ticks+time
+ p.port.next=if heard {p.ticks+time+(if p.port.who==1 {450} else {170})} else {NEVER}
+ plan(mut p)
+}
+pub fn portRing(mut p:Psx,now:u64) {
+ if p.port.arrives<=now {
+  p.port.arrives=NEVER
+  p.port.got=p.port.back
+  p.port.full=true
+  if (p.port.control&0x800)!=0 {p.port.rang=true;raisePs(mut p,7)}
+ }
+ if p.port.next<=now {
+  p.port.next=NEVER
+  if (p.port.control&0x1000)!=0 {p.port.rang=true;raisePs(mut p,7)}
+ }
+}
+// One byte of the talk with a controller. Returns whether more may follow.
+priv fn padByte(mut o:PsPort,slot:u64,v:u64,mut back:u64)->bool {
+ let s=o.step
+ o.step+=1
+ if s==0 {
+  o.command=v
+  let pad=o.pads[slot]
+  if o.plain {pad.analog=false;pad.setup=false;if v!=0x42 {o.who=3;return false}}
+  let list=padAnswer(pad)
+  if pad.setup {
+   if v==0x45 {list=[0xf3,0x5a,1,2,if pad.analog {1} else {0},2,1,0]}
+   else if v==0x46 {list=[0xf3,0x5a,0,0,1,2,0,10]}
+   else if v==0x47 {list=[0xf3,0x5a,0,0,2,0,1,0]}
+   else if v==0x4c {list=[0xf3,0x5a,0,0,0,4,0,0]}
+   else if v==0x4d {list=[0xf3,0x5a,0,1,255,255,255,255]}
+   else if v!=0x42 && v!=0x43 {list=[0xf3,0x5a,0,0,0,0,0,0]}
+  } else if v!=0x42 && v!=0x43 {o.who=3;return false}
+  o.reply=move list
+  back=o.reply[0]
+  return true
+ }
+ if s<o.reply.len() {back=o.reply[s]}
+ if o.command==0x43 && s==2 {o.pads[slot].setup=v==1}
+ if o.pads[slot].setup {
+  if o.command==0x44 && s==2 {o.pads[slot].analog=v==1}
+  if o.command==0x44 && s==3 {o.pads[slot].locked=v==3}
+  if o.command==0x46 && s==2 && v==1 {o.reply[4]=1;o.reply[5]=1;o.reply[6]=1;o.reply[7]=20}
+  if o.command==0x4c && s==2 && v==1 {o.reply[5]=7}
+ }
+ if o.command==0x42 && s==2 {o.pads[slot].small=v&1}
+ if o.command==0x42 && s==3 {o.pads[slot].large=v}
+ s+1<o.reply.len()
+}
+priv fn cardByte(mut o:PsPort,slot:u64,v:u64,mut back:u64)->bool {
+ let s=o.step
+ o.step+=1
+ let past=o.last
+ o.last=v
+ if s==0 {
+  o.command=v
+  back=if o.cards[slot].fresh {8} else {0}
+  if v!=0x52 && v!=0x57 && v!=0x53 {o.who=3;return false}
+  return true
+ }
+ if s==1 {back=0x5a;return true}
+ if s==2 {back=0x5d;return true}
+ if o.command==0x53 {
+  if s<9 {back=[0x5cu64,0x5d,4,0,0,0x80][s-3]}
+  return s<8
+ }
+ if s==3 {back=0;o.sector=(v&3)<<8;o.sum=v;return true}
+ if s==4 {back=past;o.sector|=v;o.sum^=v;return true}
+ let at=o.sector*128
+ if o.command==0x52 {
+  if s==5 {back=0x5c;return true}
+  if s==6 {back=0x5d;return true}
+  if s==7 {back=o.sector>>8;return true}
+  if s==8 {back=o.sector&255;return true}
+  if s<137 {
+   back=o.cards[slot].data[at+s-9].to_u64()
+   o.sum^=back
+   return true
+  }
+  if s==137 {back=o.sum;return true}
+  back=0x47
+  return false
+ }
+ if s<133 {
+  back=past
+  o.cards[slot].data[at+s-5]=v.to_u8()
+  o.sum^=v
+  o.cards[slot].changed=true
+  o.cards[slot].fresh=false
+  return true
+ }
+ if s==133 {back=past;return true}
+ if s==134 {back=0x5c;return true}
+ if s==135 {back=0x5d;return true}
+ back=0x47
+ false
+}
