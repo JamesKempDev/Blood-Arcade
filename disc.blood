@@ -7,13 +7,14 @@ namespace orbit
 pub struct Disc {
  tracks:Vec<Track> = [], last:i64=0, files:Vec<DiscFile> = [],
  // A run of whole sectors around the place being read, 2352 bytes each.
- near:Vec<u8> = [], base:i64=0, have:i64=0, head:Vec<u8> = [], key:str=""
+ near:Vec<u8> = [], base:i64=0, have:i64=0, head:Vec<u8> = [], key:str="", chd:Chd=Chd{}, vault:Vault=Vault{}
 }
 @derive(std.Json)
 pub struct DiscFile {path:str="", size:u64=0, wave:u64=0}
 // start is where the track begins and first is where its file data begins.
+// count is how many sectors the file has for it, or zero for all that follow.
 @derive(Copy,std.Json)
-pub struct Track {start:i64=0, first:i64=0, data:bool=false, size:u64=2352, file:u64=0, from:u64=0}
+pub struct Track {start:i64=0, first:i64=0, data:bool=false, size:u64=2352, file:u64=0, from:u64=0, count:i64=0}
 @derive(Copy)
 pub struct Reach {file:u64=0, from:u64=0, bytes:u64=0, first:i64=0, count:i64=0, size:u64=2352}
 const SPAN:i64=24
@@ -45,10 +46,13 @@ pub fn wantDisc(d:Disc,place:i64)->Option<Reach> {
  let i=pieceAt(d,next)
  let t=d.tracks[i]
  let stop=if i+1<d.tracks.len() {d.tracks[i+1].first} else {d.last}
+ // A pause that was left out of the file is silent.
+ let silent=t.count>0 && next>=t.first+t.count
+ if t.count>0 && !silent && stop>t.first+t.count {stop=t.first+t.count}
  let room=keep+SPAN-next
  let n=if stop-next<room {stop-next} else {room}
  if n<=0 {return .None}
- .Some(Reach{file:t.file,from:t.from+(next-t.first).to_u64()*t.size,bytes:n.to_u64()*t.size,first:next,count:n,size:t.size})
+ .Some(Reach{file:t.file,from:t.from+(next-t.first).to_u64()*t.size,bytes:if silent {0} else {n.to_u64()*t.size},first:next,count:n,size:t.size})
 }
 fn tens(v:u64)->u8 {(((v/10)<<4)|(v%10)).to_u8()}
 // Takes what was read. Anything missing from the file becomes silence.
@@ -184,6 +188,7 @@ pub fn openCue(text:str,move files:Vec<DiscFile>)->Option<Disc> {
     // Tracks in one file may use different sector sizes.
     offset+=(first-mark).to_u64()*lastSize
     mark=first
+    if gap>0 && d.tracks.len()>0 {let i=d.tracks.len()-1;d.tracks[i].count=shift+first-d.tracks[i].first}
     shift+=gap
     d.tracks.push(Track{start:shift+t,first:shift+first,data,size,file:file.to_u64(),from:files[file.to_u64()].wave+offset})
     lastSize=size
@@ -202,7 +207,7 @@ pub fn openCue(text:str,move files:Vec<DiscFile>)->Option<Disc> {
 }
 // One file on its own. Its first bytes tell whether sectors are whole.
 pub fn openImage(path:str,size:u64,head:Vec<u8>)->Option<Disc> {
- let whole=head.len()>=16 && head[0]==0 && head[1]==255 && head[10]==255 && head[11]==0
+ let whole=waveless(head)
  let each:u64=if whole {2352} else {2048}
  if size<each*16 {return .None}
  .Some(Disc{tracks:[Track{data:true,size:each}],last:(size/each).to_i64(),files:[DiscFile{path:path.clone(),size,wave:0}]})

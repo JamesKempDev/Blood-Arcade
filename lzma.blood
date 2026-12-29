@@ -1,0 +1,148 @@
+namespace orbit
+
+// Unpacks one raw LZMA block of a known size, as disc archives hold them. The
+// settings are always lc 3, lp 0 and pb 2.
+struct Lzma {data:Vec<u8>, at:u64=0, end:u64=0, range:u64=0xffffffff, code:u64=0, odds:Vec<u16>, bad:bool=false}
+// Where each group of odds starts.
+const LZ_REP:u64=192
+const LZ_REP0:u64=204
+const LZ_REP1:u64=216
+const LZ_REP2:u64=228
+const LZ_SHORT:u64=240
+const LZ_SLOT:u64=432
+const LZ_NEAR:u64=688
+const LZ_ALIGN:u64=803
+const LZ_LENGTH:u64=819
+const LZ_AGAIN:u64=1333
+const LZ_LETTER:u64=1847
+priv fn lzByte(mut z:Lzma)->u64 {
+ if z.at>=z.end {z.bad=true;return 0}
+ z.at+=1
+ z.data[z.at-1].to_u64()
+}
+priv fn lzFill(mut z:Lzma) {
+ if z.range<0x1000000 {
+  z.range<<=8
+  z.code=((z.code<<8)|lzByte(mut z))&0xffffffff
+ }
+}
+priv fn lzBit(mut z:Lzma,i:u64)->u64 {
+ let p=z.odds[i].to_u64()
+ let bound=(z.range>>11)*p
+ let bit:u64=0
+ if z.code<bound {
+  z.range=bound
+  z.odds[i]=(p+((2048-p)>>5)).to_u16()
+ } else {
+  z.code-=bound
+  z.range-=bound
+  z.odds[i]=(p-(p>>5)).to_u16()
+  bit=1
+ }
+ lzFill(mut z)
+ bit
+}
+priv fn lzTree(mut z:Lzma,base:u64,n:u64)->u64 {
+ let m:u64=1
+ for _ in 0..n {m=(m<<1)+lzBit(mut z,base+m)}
+ m-(1<<n)
+}
+priv fn lzBack(mut z:Lzma,base:u64,n:u64)->u64 {
+ let m:u64=1
+ let v:u64=0
+ for i in 0..n {
+  let b=lzBit(mut z,base+m)
+  m=(m<<1)+b
+  v|=b<<i
+ }
+ v
+}
+priv fn lzLength(mut z:Lzma,base:u64,place:u64)->u64 {
+ if lzBit(mut z,base)==0 {return 2+lzTree(mut z,base+2+place*8,3)}
+ if lzBit(mut z,base+1)==0 {return 10+lzTree(mut z,base+130+place*8,3)}
+ 18+lzTree(mut z,base+258,8)
+}
+priv fn lzDistance(mut z:Lzma,length:u64)->u64 {
+ let group=if length>5 {3} else {length-2}
+ let slot=lzTree(mut z,LZ_SLOT+group*64,6)
+ if slot<4 {return slot}
+ let n=(slot>>1)-1
+ let far=(2|(slot&1))<<n
+ if slot<14 {return far+lzBack(mut z,LZ_NEAR+far-slot,n)}
+ let direct:u64=0
+ for _ in 0..n-4 {
+  z.range>>=1
+  let b:u64=if z.code>=z.range {1} else {0}
+  if b==1 {z.code-=z.range}
+  direct=(direct<<1)|b
+  lzFill(mut z)
+ }
+ far+(direct<<4)+lzBack(mut z,LZ_ALIGN,4)
+}
+// Returns nothing if the block is damaged.
+pub fn unLzma(data:Vec<u8>,from:u64,end:u64,size:u64)->Vec<u8> {
+ if end>data.len() || from+5>end {return []}
+ let z=Lzma{data:data.clone(),at:from+1,end:end,odds:Vec.filled<u16>(LZ_LETTER+6144,1024)}
+ for _ in 0..4 {z.code=(z.code<<8)|lzByte(mut z)}
+ let out=Vec.with_capacity<u8>(size)
+ let state:u64=0
+ let rep:Vec<u64> = [0,0,0,0]
+ while out.len()<size {
+  if z.bad {return []}
+  let n=out.len()
+  let place=n&3
+  if lzBit(mut z,state*16+place)==0 {
+   let last:u64=if n>0 {out[n-1].to_u64()} else {0}
+   let base=LZ_LETTER+0x300*(last>>5)
+   let v:u64=1
+   if state>=7 {
+    let other=out[n-rep[0]-1].to_u64()
+    while v<256 {
+     let hint=(other>>7)&1
+     other<<=1
+     let b=lzBit(mut z,base+((1+hint)<<8)+v)
+     v=(v<<1)|b
+     if b!=hint {break}
+    }
+   }
+   while v<256 {v=(v<<1)|lzBit(mut z,base+v)}
+   out.push((v&255).to_u8())
+   state=if state<4 {0} else if state<10 {state-3} else {state-6}
+   continue
+  }
+  let length:u64=0
+  if lzBit(mut z,LZ_REP+state)!=0 {
+   if n==0 {return []}
+   if lzBit(mut z,LZ_REP0+state)==0 {
+    if lzBit(mut z,LZ_SHORT+state*16+place)==0 {
+     state=if state<7 {9} else {11}
+     let v=out[n-rep[0]-1]
+     out.push(v)
+     continue
+    }
+   } else {
+    let far=rep[1]
+    if lzBit(mut z,LZ_REP1+state)!=0 {
+     far=rep[2]
+     if lzBit(mut z,LZ_REP2+state)!=0 {far=rep[3];rep[3]=rep[2]}
+     rep[2]=rep[1]
+    }
+    rep[1]=rep[0]
+    rep[0]=far
+   }
+   length=lzLength(mut z,LZ_AGAIN,place)
+   state=if state<7 {8} else {11}
+  } else {
+   length=lzLength(mut z,LZ_LENGTH,place)
+   state=if state<7 {7} else {10}
+   rep[3]=rep[2]
+   rep[2]=rep[1]
+   rep[1]=rep[0]
+   rep[0]=lzDistance(mut z,length)
+  }
+  if rep[0]>=n || n+length>size {return []}
+  let far=rep[0]+1
+  for i in 0..length {let v=out[n+i-far];out.push(v)}
+ }
+ out
+}

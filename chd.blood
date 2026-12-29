@@ -1,0 +1,228 @@
+namespace orbit
+
+// CHD disc archives, version 5. One file holds the whole disc in packed groups
+// of sectors, with a map of where each group is and notes about the tracks.
+// This part only works on bytes, and bay.blood brings them from the file.
+@derive(std.Json)
+pub struct Chd {
+ there:bool=false, group:u64=0, unit:u64=2448, coders:Vec<u64> = [],
+ // For each group: how it is packed, its place in the file and its length.
+ kind:Vec<u8> = [], place:Vec<u64> = [], size:Vec<u32> = [],
+ // The group unpacked last.
+ last:u64=0, data:Vec<u8> = []
+}
+// The first sizes and places from the start of the file.
+@derive(Copy)
+pub struct ChdHead {map:u64=0, notes:u64=0, groups:u64=0}
+priv fn big(b:Vec<u8>,at:u64,n:u64)->u64 {let v:u64=0;for i in 0..n {v=(v<<8)|(if at+i<b.len() {b[at+i].to_u64()} else {0})};v}
+const CD_LZMA:u64=0x63646c7a
+const CD_ZLIB:u64=0x63647a6c
+const CD_FLAC:u64=0x6364666c
+const CD_ZSTD:u64=0x63647a73
+pub fn chdHead(b:Vec<u8>,mut c:Chd)->Option<ChdHead> {
+ if b.len()<124 || big(b,0,8)!=0x4d436f6d70724844 || big(b,12,4)!=5 {return .None}
+ // An archive that only stores changes to another one is no use alone.
+ for i in 104..124 {if b[i]!=0 {return .None}}
+ c=Chd{there:true,group:big(b,56,4),unit:big(b,60,4)}
+ for i in 0..4 {c.coders.push(big(b,16+i*4,4))}
+ let bytes=big(b,32,8)
+ if c.unit!=2448 || c.group==0 || c.group>2448*64 || c.group%c.unit!=0 || bytes>0x50000000 {return .None}
+ .Some(ChdHead{map:big(b,40,8),notes:big(b,48,8),groups:(bytes+c.group-1)/c.group})
+}
+// The map itself is packed with a small code of its own.
+priv fn chdCode(mut f:Flac,counts:Vec<u64>,signs:Vec<u64>)->u64 {
+ // The longest codes hold the smallest numbers.
+ let code:u64=0
+ let skip:u64=0
+ let first=Vec.filled<u64>(9,0)
+ let below=Vec.filled<u64>(9,0)
+ let start:u64=0
+ for n in 0..8 {
+  let l=8-n
+  first[l]=start
+  start=(start+counts[l])>>1
+ }
+ for l in 1..9 {below[l]=skip;skip+=counts[l]}
+ for l in 1..9 {
+  code=(code<<1)|flBits(mut f,1)
+  if code>=first[l] && code-first[l]<counts[l] {return signs[below[l]+code-first[l]]}
+ }
+ f.bad=true
+ 0
+}
+// b starts at the map. Returns false if it cannot be used.
+pub fn chdMap(b:Vec<u8>,groups:u64,mut c:Chd)->bool {
+ if c.coders[0]==0 {
+  // Nothing is packed. Each entry counts whole groups from the file's start.
+  if b.len()<groups*4 {return false}
+  for i in 0..groups {
+   let at=big(b,i*4,4)
+   c.kind.push(if at==0 {8} else {4})
+   c.place.push(at*c.group)
+   c.size.push(c.group.to_u32())
+  }
+  return true
+ }
+ if b.len()<16 {return false}
+ let at=big(b,4,6)
+ let lengths=b[12].to_u64()
+ let selfs=b[13].to_u64()
+ let parents=b[14].to_u64()
+ if lengths>32 || selfs>32 || parents>32 {return false}
+ let f=Flac{data:b.clone(),at:128,end:b.len()*8}
+ let sizes=Vec.new<u64>()
+ while sizes.len()<16 && !f.bad {
+  let n=flBits(mut f,4)
+  if n!=1 {sizes.push(n);continue}
+  n=flBits(mut f,4)
+  if n==1 {sizes.push(1);continue}
+  for _ in 0..flBits(mut f,4)+3 {sizes.push(n)}
+ }
+ if f.bad || sizes.len()!=16 {return false}
+ let counts=Vec.filled<u64>(9,0)
+ let signs=Vec.new<u64>()
+ for n in sizes {if n>8 {return false}}
+ for l in 1..9 {for i in 0..16 {if sizes[i]==l {counts[l]+=1;signs.push(i)}}}
+ let last:u64=0
+ let again:u64=0
+ for _ in 0..groups {
+  if f.bad {return false}
+  if again>0 {again-=1} else {
+   let v=chdCode(mut f,counts,signs)
+   if v==7 {again=2+chdCode(mut f,counts,signs)}
+   else if v==8 {again=18+(chdCode(mut f,counts,signs)<<4);again+=chdCode(mut f,counts,signs)}
+   else {last=v}
+  }
+  c.kind.push(last.to_u8())
+ }
+ let same:u64=0
+ for i in 0..groups {
+  let k=c.kind[i].to_u64()
+  let n:u64=0
+  let from=at
+  if k<4 {n=flBits(mut f,lengths);at+=n;let _=flBits(mut f,16)}
+  else if k==4 {n=c.group;at+=n;let _=flBits(mut f,16)}
+  else if k==5 || k==9 || k==10 {
+   // A copy of an earlier group.
+   if k==5 {same=flBits(mut f,selfs)} else if k==10 {same+=1}
+   if same>=i {return false}
+   from=same
+   c.kind[i]=5
+  } else {return false}
+  if n>c.group*2 {return false}
+  c.place.push(from)
+  c.size.push(n.to_u32())
+ }
+ !f.bad
+}
+// The group that really holds the data.
+pub fn chdSource(c:Chd,i:u64)->u64 {
+ let at=i
+ for _ in 0..64 {if at<c.kind.len() && c.kind[at]==5 {at=c.place[at]} else {break}}
+ at
+}
+// got is the packed group. Only the 2352 bytes of each sector are kept.
+pub fn chdUnpack(c:Chd,i:u64,got:Vec<u8>)->Vec<u8> {
+ let frames=c.group/2448
+ let size=frames*2352
+ let k=c.kind[i].to_u64()
+ if k==8 {return Vec.filled<u8>(size,0)}
+ if k==4 {
+  if got.len()<c.group {return []}
+  let out=Vec.with_capacity<u8>(size)
+  for n in 0..frames {for j in 0..2352 {out.push(got[n*2448+j])}}
+  return out
+ }
+ if k>3 {return []}
+ let coder=c.coders[k]
+ if coder==CD_FLAC {return unFlac(got,0,got.len(),size)}
+ let marks=(frames+7)/8
+ let wide:u64=if c.group<65536 {2} else {3}
+ let from=marks+wide
+ let end=from+big(got,marks,wide)
+ if end>got.len() {return []}
+ let out=if coder==CD_LZMA {unLzma(got,from,end,size)} else if coder==CD_ZLIB {inflate(got.slice(from,end),size)} else if coder==CD_ZSTD {unZstd(got,from,end,size)} else {Vec.new<u8>()}
+ if out.len()!=size {return []}
+ // Marks that can be worked out again were left away.
+ for n in 0..frames {if (got[n/8]&(1<<(n%8)).to_u8())!=0 {restoreMarks(mut out,n*2352)}}
+ out
+}
+// Puts back the pattern before a data sector and the check bytes after it.
+priv fn restoreMarks(mut b:Vec<u8>,at:u64) {
+ for i in 0..12 {b[at+i]=if i==0 || i==11 {0} else {255}}
+ checkBytes(mut b,at,86,24,2,86,2076)
+ checkBytes(mut b,at,52,43,86,88,2248)
+}
+priv fn checkBytes(mut b:Vec<u8>,at:u64,major:u64,minor:u64,first:u64,step:u64,to:u64) {
+ let size=major*minor
+ for i in 0..major {
+  let from=(i>>1)*first+(i&1)
+  let x:u64=0
+  let y:u64=0
+  for _ in 0..minor {
+   let v=b[at+12+from].to_u64()
+   from+=step
+   if from>=size {from-=size}
+   x^=v
+   y^=v
+   x=twice(x)
+  }
+  x=halved(twice(x)^y)
+  b[at+to+i]=x.to_u8()
+  b[at+to+major+i]=(x^y).to_u8()
+ }
+}
+// Arithmetic on bytes as the disc standard defines it.
+priv fn twice(v:u64)->u64 {((v<<1)&255)^(if v>127 {0x1d} else {0})}
+priv fn halved(v:u64)->u64 {
+ // v holds z*3. The answer is z, found by repeated squaring of the inverse.
+ let out:u64=0
+ let by:u64=244
+ let a=v
+ while by>0 {if (by&1)!=0 {out^=a};a=twice(a);by>>=1}
+ out
+}
+// Looks up one word of a note such as FRAMES:123.
+priv fn noteWord(note:str,name:str)->str {
+ for w in note.split(" ") {if w.starts_with("$name:") {return w[name.len()+1..w.len()].clone()}}
+ ""
+}
+// The notes in order, one for each track.
+pub fn chdTracks(notes:Vec<str>,groups:u64,frames:u64)->Option<Disc> {
+ let d=Disc{}
+ let packed:u64=0
+ let at:i64=0
+ for note in notes {
+  let kind=noteWord(note,"TYPE")
+  let size:u64=if kind=="MODE1" || kind=="MODE2_FORM1" {2048} else if kind=="MODE2" || kind=="MODE2_FORM_MIX" {2336} else {2352}
+  let count=noteWord(note,"FRAMES").parse_i64() ?? 0
+  let before=noteWord(note,"PREGAP").parse_i64() ?? 0
+  let after=noteWord(note,"POSTGAP").parse_i64() ?? 0
+  if count<=0 || count>450000 || before<0 || before>450000 || after<0 || after>450000 || d.tracks.len()>=99 {return .None}
+  // The pause is either part of the frames or was left away.
+  let kept=noteWord(note,"PGTYPE").starts_with("V")
+  let first=if kept {at} else {at+before}
+  d.tracks.push(Track{start:at+before,first,data:kind!="AUDIO",size,from:packed*size,count})
+  at=first+count+after
+  // Tracks are filled up to a multiple of four.
+  packed+=((count+3)/4*4).to_u64()
+ }
+ if d.tracks.len()==0 || packed>groups*frames || at>450000 {return .None}
+ let end=d.tracks[d.tracks.len()-1]
+ if end.start>=at {return .None}
+ // The pause before the first track lies ahead of where discs start counting.
+ let shift=d.tracks[0].start
+ for i in 0..d.tracks.len() {
+  d.tracks[i].start-=shift
+  d.tracks[i].first-=shift
+ }
+ d.last=at-shift
+ if d.tracks[0].first<0 {
+  let skip=0-d.tracks[0].first
+  if skip>=d.tracks[0].count {return .None}
+  d.tracks[0].from+=skip.to_u64()*d.tracks[0].size
+  d.tracks[0].count-=skip
+  d.tracks[0].first=0
+ }
+ .Some(d)
+}

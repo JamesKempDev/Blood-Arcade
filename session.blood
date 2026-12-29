@@ -20,9 +20,6 @@ pub fn television(s:Session)->bool {s.kind==.Nes || s.kind==.Mega || (s.kind==.S
 // Input adapter. Name each button and the bits it sets. The first row is
 // the top of the remapping screen. Turbo rows repeat an ordinary button.
 pub const SYSTEMS:u64=8
-// Discs are too large to fetch on demand, so the last system has no Drive
-// folder.
-pub const DRIVES:u64=7
 pub fn systemNames()->Vec<str> {["Game Boy","Game Boy Color","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD",secondPlayer()]}
 pub fn secondPlayer()->str {"Player 2"}
 // The add-ons share the console they plug into.

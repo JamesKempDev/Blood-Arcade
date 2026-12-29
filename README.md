@@ -1,10 +1,10 @@
-# Blood Arcade 0.9.0 for Windows x64
+# Blood Arcade 0.9.1 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
 ## Play
 
-Blood Arcade plays Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive and 32X cartridges, and Mega-CD discs. Drop a .gb, .gbc, .nes, .sms, .gg, .md, .32x, .cue, .iso or .zip onto the library or click Add games, copy the file to Games and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. ZIP files must contain exactly one game, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32 and read in memory. File imports skip identical filenames. Use simple ASCII filenames.
+Blood Arcade plays Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive and 32X cartridges, and Mega-CD discs. Drop a .gb, .gbc, .nes, .sms, .gg, .md, .32x, .cue, .chd, .iso or .zip onto the library, or click **Add games** and pick files. They are copied into Games. You can also copy files there yourself and click Refresh. Select a card to see details. Use / to search, F to favorite, arrow keys to move, Page Up and Page Down to browse and Tab to change section. Use the clock view to see recent games. The library creates original pixel illustrations locally and detects cartridge type and size. Artwork is illustrative, and a card switches to your last frame once you have played the game. Enter starts the selected game. A ZIP must contain exactly one cartridge game, or one or more discs, stored or DEFLATE compressed, without encryption. ZIP contents are checked against CRC32. Files that hold no game are not listed. File imports skip identical filenames. Use simple ASCII filenames.
 
 Drag a window edge or corner to resize, or double-click the title bar to maximize. Use **F11** for borderless fullscreen on the current monitor or **F10** for a game-only view in the existing window. Press the same key, click the picture or press Esc to return. Jade Valley is a built-in Game Boy Color demo, Nova Drop is for the NES, Coral Dive for the Master System, Ember Run for the Game Gear, Aurora Reef for the Mega Drive and Solar Drift for the 32X. Disc Player starts the Mega-CD without a disc.
 
@@ -60,7 +60,14 @@ The gun and TV choices are kept for each game in nes.local.json beside the execu
 
 ## Mega-CD discs
 
-Put the .cue file and its .bin or .wav files in Games, or in a folder of their own inside Games, then click Refresh. A plain .iso works too, without its music. CHD files and discs inside a ZIP are not read. Discs play from this PC only, not from Google Drive.
+Click **Add games** and pick a disc, or drop it onto the library. Blood Arcade reads:
+
+- **.zip** with a disc inside. It stays zipped and plays from the archive. A new one is read through once first, about five seconds for a full disc, with progress in the sidebar. This also checks it for damage. A small index in Saves/Discs, up to 3% of the size of the disc, lets the game jump to any place. It is made again if you delete it.
+- **.chd** version 5 CD images, with any of the usual kinds of packing. Images that depend on a parent file are not read.
+- **.cue** with its .bin or .wav files. Picking the .cue brings the others along. In Games they can be in a folder of their own.
+- **.iso**, without music.
+
+Discs in Google Drive are downloaded to Games first. See Google Drive below.
 
 No original firmware is needed. Blood Arcade starts discs with its own program, written from scratch in Blood. It plays an opening show, which Start skips, and runs game discs from Japan, America and Europe without any setting. With a music CD, or with no disc, it opens a CD player with a picture that moves to the music. Start plays and pauses, left and right change track and B stops.
 
@@ -79,7 +86,7 @@ This is optional. Local play works offline. Use a Google Cloud project with the 
 
 Connect Google Drive opens the system browser. The app uses a loopback callback with PKCE and requests drive.readonly so you can browse existing files. That scope covers your entire Drive. Shortcuts are navigation preferences, not access restrictions. A refresh token is stored in Windows Credential Manager under BloodArcade/Drive. Disconnect removes the local sign-in and shortcuts. To revoke authorization at Google, use your Google Account connections page.
 
-Navigate into a folder, then use Link or Set for to assign it to a system. The cloud beside each system jumps to its saved folder. Unlink removes the shortcut without changing any Drive files. Use Up or My Drive to navigate out. The page filter searches only the current batch of results, not child folders. More results requests the next batch. Files are transferred on demand into memory with a 16 MiB response limit. A live connection is required to launch a cloud-only game after restarting. Folder requests may briefly block the interface. Saves are local.
+Navigate into a folder, then use Link or Set for to assign it to a system. The cloud beside each system jumps to its saved folder. Unlink removes the shortcut without changing any Drive files. Use Up or My Drive to navigate out. The page filter searches only the current batch of results, not child folders. More results requests the next batch. Cartridges are transferred on demand into memory with a 16 MiB limit. Discs show **Get** instead and are downloaded to Games on this PC, one at a time, with progress in the sidebar. Click the progress to cancel. Playing a game pauses the download, and choosing the same disc again after an interruption carries on where it stopped. A .cue brings the files it names from the same folder. A live connection is required to launch a cloud-only game after restarting. Folder requests may briefly block the interface. Saves are local.
 
 The library keeps titles, file identifiers, play history and folder preferences in history.local.json and drive.local.json beside the executable. These files are private. Disconnecting does not delete play history. Never distribute your entire installation directory.
 
@@ -188,6 +195,7 @@ Blood 0.0.25 with Clang and Windows SDK. From this directory run blood check, bl
 - sega.blood holds the Master System and Game Gear memory, ports, cartridge boards and frame loop. z80.blood, vdp.blood and psg.blood hold their processor, picture and sound. segastate.blood handles snapshots and battery files. segademo.blood is the Coral Dive and Ember Run cartridges, and segatest.blood holds tests.
 - mega.blood holds the Mega Drive memory map, controllers and frame loop. m68k.blood, mdp.blood and fm.blood hold its main processor, picture and FM sound. The Z80 and tone generator are shared with the Master System. megastate.blood handles snapshots and battery files. megademo.blood is the Aurora Reef cartridge, and megatest.blood holds tests.
 - svp.blood is the extra processor of Virtua Racing. mars.blood holds the 32X memory, picture and sound, and sh2.blood its processors. drift.blood is the Solar Drift cartridge.
+- vault.blood plays discs from inside ZIP archives. chd.blood reads CHD images with lzma.blood, flac.blood and zstd.blood. intake.blood holds the file picker and copies new games in. fetch.blood downloads discs from Google Drive.
 - cd.blood holds the Mega-CD memory, drive and interrupts, stamp.blood its scaling unit and wave.blood its sample chip. bios.blood and routine.blood are the built-in start-up program and its library, and show.blood the opening show and CD player. disc.blood understands disc images, bay.blood reads them from Windows and discmenu.blood holds the Mega-CD choices. cdtest.blood holds tests for both add-ons.
 - cartridge.blood and save.blood handle banking, RTC, battery files and states.
 - audio.blood generates samples and stream.blood submits them to Windows.

@@ -1,0 +1,242 @@
+namespace orbit
+
+// Bringing games in from elsewhere on the PC: the Windows file picker and the
+// copying behind it and behind drag and drop.
+priv fn utf16(s:str)->Vec<u16> needs {Win} {
+ let b=std.bytes.of_str(s)
+ let out=Vec.filled<u16>(b.len()+1,0)
+ if b.len()>0 {let _=Win.wide(65001,0,b,b.len().to_i32(),mut out,b.len().to_i32())}
+ out
+}
+priv fn fromUtf16(v:Vec<u16>,from:u64,end:u64)->str {
+ let b=Vec.new<u8>()
+ let i=from
+ while i<end {
+  let c=v[i].to_u64()
+  if c>=0xd800 && c<0xdc00 && i+1<end {i+=1;c=0x10000+((c-0xd800)<<10)+((v[i].to_u64()-0xdc00)&0x3ff)}
+  if c<0x80 {b.push(c.to_u8())} else {
+   if c<0x800 {b.push((0xc0|(c>>6)).to_u8())} else {
+    if c<0x10000 {b.push((0xe0|(c>>12)).to_u8())} else {
+     b.push((0xf0|(c>>18)).to_u8())
+     b.push((0x80|((c>>12)&63)).to_u8())
+    }
+    b.push((0x80|((c>>6)&63)).to_u8())
+   }
+   b.push((0x80|(c&63)).to_u8())
+  }
+  i+=1
+ }
+ std.text.from_utf8(b) ?? ""
+}
+// One full path, or a folder followed by names, each ended by a zero.
+priv fn pickedPaths(v:Vec<u16>)->Vec<str> {
+ let parts=Vec.new<str>()
+ let from:u64=0
+ for i in 0..v.len() {
+  if v[i]!=0 {continue}
+  if i==from {break}
+  parts.push(fromUtf16(v,from,i))
+  from=i+1
+ }
+ if parts.len()<2 {return parts}
+ let base=if parts[0].ends_with("\\") {parts[0].clone()} else {"${parts[0]}\\"}
+ let out=Vec.new<str>()
+ for i in 1..parts.len() {out.push("$base${parts[i]}")}
+ out
+}
+priv fn pickFiles(h:u64)->Vec<str> needs {Win} {
+ let none:Vec<u16> = [0]
+ let names=Vec.filled<u16>(32768,0)
+ let filter=utf16("Games|*.gb;*.gbc;*.nes;*.sms;*.gg;*.md;*.gen;*.smd;*.68k;*.32x;*.bin;*.cue;*.chd;*.iso;*.zip|All files|*.*||")
+ let title=utf16("Add games to Blood Arcade")
+ let first=filter[0]
+ let head=title[0]
+ let filterAt=Win.place16(mut filter,none)
+ let titleAt=Win.place16(mut title,none)
+ let namesAt=Win.place16(mut names,none)
+ filter[0]=first
+ title[0]=head
+ for i in 0..filter.len() {if filter[i]==124 {filter[i]=0}}
+ // OPENFILENAMEW: several existing files, new style, same working folder.
+ let o:Vec<u64> = [152,h,0,filterAt,0,1<<32,namesAt,32768,0,0,0,titleAt,0x81a0c,0,0,0,0,0,0]
+ let picked=Win.pick(mut o)
+ // Windows only holds addresses, so the texts must still be in use here.
+ if picked==0 || filter[0]!=first || title[0]!=head {return []}
+ pickedPaths(names)
+}
+priv fn fileOf(path:str)->str {path[folderOf(path).len()..path.len()].clone()}
+priv fn stemOf(file:str)->str {
+ let n=file.len()
+ for i in 0..file.len() {if file.byte(i)==46 && i>0 {n=i}}
+ file[0..n].clone()
+}
+// Finds the sheet that lists a track the user picked.
+priv fn sheetFor(path:str)->str needs {std.sys.Fs} {
+ let base=folderOf(path)
+ let mine=lower(fileOf(path))
+ for e in std.sys.Fs.list(if base.is_empty() {"."} else {base.clone()}) ?? [] {
+  if !lower(e.name).ends_with(".cue") {continue}
+  for n in cueFiles(std.text.from_utf8_lossy(piece("$base${e.name}",0,65536))) {if lower(n)==mine {return "$base${e.name}"}}
+ }
+ ""
+}
+// Copies a whole disc that came without a sheet and writes a plain one.
+priv fn plainSheet(path:str,stem:str,file:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+ std.sys.Fs.make_dir_all("Games/$stem")?
+ if sizeOf("Games/$stem/$file")!=sizeOf(path) {let _=std.sys.Fs.copy_file(path,"Games/$stem/$file")?}
+ std.sys.write_text("Games/$stem/$stem.cue","FILE \"$file\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n")?
+}
+// Copies one game into the Games folder and returns its name there. An empty
+// name means it did not work, and why says so.
+priv fn bringIn(path:str,home:str,mut why:str)->str needs {std.sys.Fs} {
+ let file=fileOf(path)
+ let short=lower(path)
+ let inside=lower("$home\\Games\\")
+ if !home.is_empty() && short.starts_with(inside) {let tail=path[inside.len()..path.len()].clone();return tail.replace("\\","/")}
+ if short.ends_with(".bin") {
+  let sheet=sheetFor(path)
+  if !sheet.is_empty() {return bringIn(sheet,home,mut why)}
+  if waveless(piece(path,0,16)) {
+   let stem=stemOf(file)
+   if !(try plainSheet(path,stem,file)).is_ok() {why="Could not copy $file. Check disk space.";return ""}
+   return "$stem/$stem.cue"
+  }
+ }
+ if discName(file) {
+  for n in if short.ends_with(".cue") {cueFiles(std.text.from_utf8_lossy(piece(path,0,65536)))} else {Vec.new<str>()} {
+   if sizeOf("${folderOf(path)}$n")==0 {why="$file needs $n, which is missing.";return ""}
+  }
+  if !(try importDisc(path)).is_ok() {why="Could not copy $file. Check disk space.";return ""}
+  return "${stemOf(file)}/$file"
+ }
+ if !valid(file) {why="$file is not a game Blood Arcade can read.";return ""}
+ if short.ends_with(".zip") && zipDiscs(zipList(path)).len()>0 {
+  if sizeOf("Games/$file")!=sizeOf(path) && !(try std.sys.Fs.copy_file(path,"Games/$file")).is_ok() {why="Could not copy $file. Check disk space.";return ""}
+  return file
+ }
+ if short.ends_with(".zip") && cartridgeAt(path).data.is_empty() {why="$file has no game Blood Arcade can read.";return ""}
+ if sizeOf(path)>0x4000000 {why="$file is too large for a cartridge.";return ""}
+ if !(try importFile(path)).is_ok() {why="Could not copy $file. Check disk space.";return ""}
+ file
+}
+priv fn waveless(head:Vec<u8>)->bool {head.len()>=16 && head[0]==0 && head[1]==255 && head[10]==255 && head[11]==0}
+// Shows a game that has just arrived.
+priv fn reveal(mut a:App,name:str)->bool {
+ for i in 0..a.names.len() {
+  if lower(a.names[i])==lower(name) {
+   setTab(mut a,0)
+   a.view=0
+   a.sel=i.to_i32()
+   return true
+  }
+ }
+ false
+}
+// One file for each picture, so the window keeps telling what happens.
+priv fn intakeStep(mut a:App,now:u64) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if a.intake.len()==0 {return}
+ if !a.told {
+  toast(mut a,"Copying ${clip(fileOf(a.intake[0]),44)}. A disc can take a moment.")
+  a.told=true
+  return
+ }
+ let path=a.intake[0].clone()
+ let rest=Vec.new<str>()
+ for i in 1..a.intake.len() {rest.push(a.intake[i].clone())}
+ a.intake=move rest
+ a.told=false
+ let why=""
+ let name=bringIn(path,a.home,mut why)
+ if name.is_empty() {a.refused=move why} else {a.arrived=move name;a.added+=1}
+ if a.intake.len()>0 {return}
+ scan(mut a,now)?
+ let count=a.added
+ let bad=a.refused.clone()
+ let last=a.arrived.clone()
+ a.added=0
+ a.refused=""
+ let shown=count>0 && reveal(mut a,last)
+ if bad.is_empty() && a.zips.contains(last) {return}
+ toast(mut a,if !bad.is_empty() {bad} else if count==1 && shown {"Added ${clip(a.titles[a.sel.to_u64()],40)} under ${a.systems[a.sel.to_u64()]}."} else if count==1 {"Copied, but it is not a game Blood Arcade can read."} else {"Added $count games."})
+}
+// Works on the next new archive. The library shows its discs when it is done.
+priv fn readingStep(mut a:App,now:u64) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if !a.reading.busy() {
+  if a.zips.len()==0 {return}
+  a.reading=startReading("Games/${a.zips[0]}")
+  toast(mut a,"Getting ${clip(a.reading.title,36)} ready. This happens once for each zip.")
+ }
+ let state=stepReading(mut a.reading,2*SMALL)
+ if state==0 {return}
+ let name=a.zips[0].clone()
+ let title=clip(a.reading.title,36)
+ let rest=Vec.new<str>()
+ for i in 1..a.zips.len() {rest.push(a.zips[i].clone())}
+ a.zips=move rest
+ a.reading=Reading{}
+ if state==2 {a.tried.push(move name);toast(mut a,"Could not read $title. The zip may be damaged, or the disk is full.");return}
+ let old=if a.sel>=0 && a.sel.to_u64()<a.names.len() {a.names[a.sel.to_u64()].clone()} else {""}
+ scan(mut a,now)?
+ let found=false
+ for i in 0..a.names.len() {
+  if a.names[i]==old && !found {a.sel=i.to_i32()}
+  if (a.names[i]==name || a.names[i].starts_with("$name>")) && !found {a.sel=i.to_i32();found=true}
+ }
+ toast(mut a,if found {"$title is ready to play under Mega-CD."} else {"$title is already in the library."})
+}
+test "picked files are found, copied and named" {
+ let v:Vec<u16> = [67,58,92,71,0,97,46,103,98,0,233,46,105,115,111,0,0,0]
+ let all=pickedPaths(v)
+ assert all.len()==2 && all[0]=="C:\\G\\a.gb" && all[1]=="C:\\G\\é.iso"
+ let one:Vec<u16> = [67,58,92,0xd83d,0xde00,0,0]
+ assert pickedPaths(one)[0]=="C:\\😀" && pickedPaths([0,0]).len()==0
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Games")?
+  std.sys.Fs.make_dir_all("far")?
+  let raw=Vec.filled<u8>(2352*20,0)
+  for i in 1..11 {raw[i]=255}
+  std.sys.Fs.write("far/Tale.bin",raw)?
+  std.sys.write_text("far/Tale.cue","FILE \"Tale.bin\" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n")?
+  std.sys.Fs.write("far/Lone.bin",raw)?
+  std.sys.write_text("far/Bad.cue","FILE \"Gone.bin\" BINARY\n TRACK 01 MODE1/2352\n  INDEX 01 00:00:00\n")?
+  std.sys.Fs.write("far/reef.md",megaDemo())?
+  let why=""
+  // A track brings its sheet along. A disc without a sheet gets one.
+  assert bringIn("far/Tale.bin","",mut why)=="Tale/Tale.cue" && std.sys.Fs.exists("Games/Tale/Tale.bin")?
+  assert bringIn("far/Lone.bin","",mut why)=="Lone/Lone.cue" && openDisc("Games/Lone/Lone.cue") is .Some(_)
+  assert bringIn("far/reef.md","",mut why)=="reef.md" && why.is_empty()
+  assert bringIn("far/Bad.cue","",mut why)=="" && why.contains("Gone.bin")
+  assert bringIn("D:\\App\\Games\\Set\\x.chd","d:\\app",mut why)=="Set/x.chd"
+  let a=App{names:[],intake:["far/Tale.cue","far/reef.md"]}
+  for _ in 0..4 {intakeStep(mut a,5)?}
+  assert a.intake.len()==0 && a.names[a.sel.to_u64()]=="reef.md" && a.note=="Added 2 games."
+ }
+}
+
+// Starts downloading item n of the Drive folder on show.
+priv fn getDisc(mut a:App,n:u64) needs {Net,std.sys.Fs} fails {std.sys.IoError} {
+ if a.fetch.busy() {toast(mut a,"One disc at a time. Wait for ${clip(a.fetch.title,30)} or cancel it.");return}
+ let sheet=if lower(a.cloud.items[n]).ends_with(".cue") {std.text.from_utf8_lossy(downloadGame(mut a.cloud,a.cloud.ids[n].clone()))} else {""}
+ let why=""
+ let f=planFetch(a.cloud,n,sheet,mut why)
+ if !why.is_empty() {toast(mut a,why);return}
+ if (std.sys.Fs.exists("Games/${f.name}") ?? false) && reveal(mut a,f.name) {toast(mut a,"Already on this PC.");return}
+ startFetch(mut f)?
+ a.fetch=move f
+ toast(mut a,"Downloading ${clip(a.fetch.title,40)}. You can browse meanwhile. Playing a game pauses it.")
+}
+// Progress of a new zip or a download in the sidebar. A click cancels.
+priv fn fetchBox(mut a:App,p:Pen) needs {Net,Win,std.sys.Fs} {
+ let d=p.dc
+ let reading=a.reading.busy()
+ let all=if reading {a.reading.whole} else {a.fetch.whole()}
+ let got=if reading {a.reading.done} else {a.fetch.have()}
+ let over= !reading && hit(p,13,565,179,37)
+ box(d,13,565,179,37,12,if over {0x39202d} else {0x20202c})
+ let part=if all>0 {got*100/all} else {0}
+ label(d,24,569,13,0xffffff,if over {"Cancel download"} else {clip(if reading {a.reading.title} else {a.fetch.title},18)})
+ label(d,155,569,13,0x86e9d1,"$part%")
+ box(d,24,591,157,5,4,0x393945)
+ if part>0 {box(d,24,591,(157*part/100).to_i32(),5,4,0xff5372)}
+ if over && p.click {dropFetch(mut a.fetch);toast(mut a,"Download cancelled.")}
+}

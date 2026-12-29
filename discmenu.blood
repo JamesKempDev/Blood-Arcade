@@ -105,7 +105,7 @@ priv fn swapPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
  let list=discChoices(a)
  if list.len()==0 {
   label(d,760,160,15,0xb5b6d0,"No discs in the library yet.")
-  label(d,760,184,15,0xb5b6d0,"Put .cue or .iso files in Games.")
+  label(d,760,184,15,0xb5b6d0,"Use Add games in the library.")
  }
  let pages=(list.len()+5)/6
  if a.swapPage>=pages {a.swapPage=0}

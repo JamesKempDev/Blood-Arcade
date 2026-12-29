@@ -24,25 +24,74 @@ pub fn folderOf(path:str)->str {
 pub fn fillDisc(mut d:Disc,place:i64) needs {std.sys.Fs} {
  for _ in 0..4 {
   let .Some(r)=wantDisc(d,place) else {return}
-  let got=if r.file<d.files.len() {piece(d.files[r.file].path,r.from,r.bytes)} else {Vec.new<u8>()}
+  let got=if r.bytes==0 {Vec.new<u8>()} else if d.chd.there {chdPiece(mut d,r)} else if r.file<d.files.len() {vaultPiece(mut d.vault,d.files[r.file].path,r.from,r.bytes)} else {Vec.new<u8>()}
   feedDisc(mut d,r,got)
  }
 }
-pub fn discName(name:str)->bool {let s=name.lower();s.ends_with(".cue") || s.ends_with(".iso")}
-pub fn openDisc(path:str)->Option<Disc> needs {std.sys.Fs} {
+pub fn discName(name:str)->bool {let s=name.lower();s.ends_with(".cue") || s.ends_with(".iso") || s.ends_with(".chd")}
+// Unpacks the groups that hold these sectors.
+priv fn chdPiece(mut d:Disc,r:Reach)->Vec<u8> needs {std.sys.Fs} {
+ let out=Vec.with_capacity<u8>(r.bytes)
+ let each=d.chd.group/2448
+ let audio= !d.tracks[pieceAt(d,r.first)].data
+ for k in 0..r.count.to_u64() {
+  let frame=r.from/r.size+k
+  let i=chdSource(d.chd,frame/each)
+  if i>=d.chd.kind.len() {break}
+  if d.chd.data.is_empty() || d.chd.last!=i {
+   let got=if d.chd.kind[i]==8 {Vec.new<u8>()} else {vaultPiece(mut d.vault,d.files[0].path,d.chd.place[i],d.chd.size[i].to_u64())}
+   d.chd.data=chdUnpack(d.chd,i,got)
+   d.chd.last=i
+  }
+  let at=(frame%each)*2352
+  if at+r.size>d.chd.data.len() {for _ in 0..r.size {out.push(0)};continue}
+  // Music is stored with the two bytes of each sample exchanged.
+  if audio {for j in 0..r.size {out.push(d.chd.data[at+(j^1)])}} else {for j in 0..r.size {out.push(d.chd.data[at+j])}}
+ }
+ out
+}
+priv fn openChd(path:str,mut v:Vault)->Option<Disc> needs {std.sys.Fs} {
+ let c=Chd{}
+ let .Some(h)=chdHead(vaultPiece(mut v,path,0,124),mut c) else {return .None}
+ if !chdMap(vaultPiece(mut v,path,h.map,if c.coders[0]==0 {h.groups*4} else {16+big(vaultPiece(mut v,path,h.map,4),0,4)}),h.groups,mut c) {return .None}
+ let notes=Vec.new<str>()
+ let at=h.notes
+ for _ in 0..200 {
+  if at==0 {break}
+  let b=vaultPiece(mut v,path,at,16)
+  if b.len()<16 {break}
+  let tag=big(b,0,4)
+  // CHT2 and the older CHTR.
+  if tag==0x43485432 || tag==0x43485452 {
+   let text=std.text.from_utf8_lossy(vaultPiece(mut v,path,at+16,big(b,5,3)&0xfff))
+   notes.push(text.replace("\0",""))
+  }
+  at=big(b,8,8)
+ }
+ let frames=c.group/2448
+ let .Some(d)=chdTracks(notes,h.groups,frames) else {return .None}
+ let out=move d
+ out.files=[DiscFile{path:path.clone(),size:vaultSize(mut v,path)}]
+ out.chd=move c
+ .Some(out)
+}
+pub fn openDisc(name:str)->Option<Disc> needs {std.sys.Fs} {
+ let path=insidePath(name)
+ let v=Vault{}
  let made:Option<Disc> =if path.lower().ends_with(".cue") {
-  let text=std.text.from_utf8_lossy(piece(path,0,65536))
+  let text=std.text.from_utf8_lossy(vaultPiece(mut v,path,0,65536))
   let files=Vec.new<DiscFile>()
   for n in cueFiles(text) {
-   let at="${folderOf(path)}$n"
-   let size=sizeOf(at)
+   let at="${besides(path)}$n"
+   let size=vaultSize(mut v,at)
    if size==0 {return .None}
-   files.push(DiscFile{path:at.clone(),size,wave:if at.lower().ends_with(".wav") {waveStart(piece(at,0,4096))} else {0}})
+   files.push(DiscFile{path:at.clone(),size,wave:if at.lower().ends_with(".wav") {waveStart(vaultPiece(mut v,at,0,4096))} else {0}})
   }
   openCue(text,move files)
- } else {openImage(path,sizeOf(path),piece(path,0,16))}
+ } else if path.lower().ends_with(".chd") {openChd(path,mut v)} else {openImage(path,vaultSize(mut v,path),vaultPiece(mut v,path,0,16))}
  let .Some(d)=move made else {return .None}
  let out=move d
+ out.vault=move v
  fillDisc(mut out,0)
  out.key=discMark(out)
  .Some(out)

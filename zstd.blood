@@ -1,0 +1,273 @@
+namespace orbit
+
+// Unpacks Zstandard frames, following RFC 8878. Dictionaries are not used.
+struct ZTable {bits:u64=0, sym:Vec<u64> = [], need:Vec<u64> = [], base:Vec<u64> = []}
+// Read from the end towards the start.
+struct ZBack {data:Vec<u8>, from:u64, at:i64, bad:bool=false}
+struct ZFrame {out:Vec<u8>, limit:u64, tree:ZTable=ZTable{}, letters:ZTable=ZTable{}, offsets:ZTable=ZTable{}, copies:ZTable=ZTable{}, rep:Vec<u64>, bad:bool=false}
+const RARE:u64=0xffff
+priv fn zTop(v:u64)->u64 {let n:u64=0;while (v>>n)>1 {n+=1};n}
+priv fn zLittle(d:Vec<u8>,at:u64,n:u64)->u64 {let v:u64=0;for i in 0..n {if at+i<d.len() {v|=d[at+i].to_u64()<<(i*8)}};v}
+priv fn zBack(d:Vec<u8>,from:u64,end:u64)->ZBack {
+ if end<=from || end>d.len() || d[end-1]==0 {return ZBack{data:[],from:0,at:0,bad:true}}
+ ZBack{data:d.slice(from,end),from:0,at:((end-from-1)*8+zTop(d[end-1].to_u64())).to_i64()}
+}
+// Bits before the start read as zero.
+priv fn zRead(mut b:ZBack,n:u64)->u64 {
+ b.at-=n.to_i64()
+ zPeek(b,b.at,n)
+}
+priv fn zPeek(b:ZBack,at:i64,n:u64)->u64 {
+ if n==0 || at+n.to_i64()<=0 {return 0}
+ let low:u64=if at<0 {(0-at).to_u64()} else {0}
+ let from=(at+low.to_i64()).to_u64()
+ let v=zLittle(b.data,from/8,if n>25 {7} else {4})>>(from%8)
+ (v&((1<<(n-low))-1))<<low
+}
+priv fn zBuild(odds:Vec<u64>,bits:u64)->ZTable {
+ let size:u64=1<<bits
+ let t=ZTable{bits:bits,sym:Vec.filled<u64>(size,0),need:Vec.filled<u64>(size,0),base:Vec.filled<u64>(size,0)}
+ let next=Vec.filled<u64>(odds.len(),1)
+ let high=size
+ for s in 0..odds.len() {if odds[s]==RARE && high>0 {high-=1;t.sym[high]=s}}
+ let at:u64=0
+ let step=(size>>1)+(size>>3)+3
+ for s in 0..odds.len() {
+  if odds[s]==RARE || odds[s]==0 {continue}
+  next[s]=odds[s]
+  for _ in 0..odds[s] {
+   t.sym[at]=s
+   for _ in 0..size {at=(at+step)&(size-1);if at<high {break}}
+  }
+ }
+ for i in 0..size {
+  let s=t.sym[i]
+  let n=next[s]
+  next[s]+=1
+  t.need[i]=bits-zTop(n)
+  t.base[i]=(n<<t.need[i])-size
+ }
+ t
+}
+// A packed table. Returns the place after it, or zero if it is damaged.
+priv fn zTable(d:Vec<u8>,from:u64,end:u64,most:u64,symbols:u64,mut t:ZTable)->u64 {
+ let at=from*8
+ let bits=(zLittle(d,from,1)&15)+5
+ at+=4
+ if bits>most {return 0}
+ let left:u64=1<<bits
+ let odds=Vec.new<u64>()
+ while left>0 {
+  if odds.len()>=symbols || at>=end*8 {return 0}
+  let n=zTop(left+1)+1
+  let v=(zLittle(d,at/8,4)>>(at%8))&((1<<n)-1)
+  let low=v&((1<<(n-1))-1)
+  let cut=(1<<n)-1-(left+1)
+  if low<cut {v=low;at+=n-1} else {if v>=(1<<(n-1)) {v-=cut};at+=n}
+  if v==0 {odds.push(RARE);left-=1;continue}
+  if v-1>left {return 0}
+  odds.push(v-1)
+  left-=v-1
+  if v==1 {
+   while at<end*8 {
+    let more=(zLittle(d,at/8,2)>>(at%8))&3
+    at+=2
+    for _ in 0..more {odds.push(0)}
+    if more<3 {break}
+   }
+  }
+ }
+ let after=(at+7)/8
+ if after>end || odds.len()>symbols {return 0}
+ t=zBuild(odds,bits)
+ after
+}
+// The letter tree. Returns the place after it, or zero.
+priv fn zTree(d:Vec<u8>,from:u64,end:u64,mut tree:ZTable)->u64 {
+ if from>=end {return 0}
+ let head=d[from].to_u64()
+ let after=from+1
+ let w=Vec.new<u64>()
+ if head>=128 {
+  let n=head-127
+  if after+(n+1)/2>end {return 0}
+  for i in 0..n {let v=d[after+i/2].to_u64();w.push(if i%2==0 {v>>4} else {v&15})}
+  after+=(n+1)/2
+ } else {
+  let stop=after+head
+  if head==0 || stop>end {return 0}
+  let t=ZTable{}
+  let at=zTable(d,after,stop,6,16,mut t)
+  if at==0 {return 0}
+  let b=zBack(d,at,stop)
+  if b.bad {return 0}
+  let one=zRead(mut b,t.bits)
+  let two=zRead(mut b,t.bits)
+  while w.len()<254 {
+   w.push(t.sym[one])
+   if b.at<t.need[one].to_i64() {w.push(t.sym[two]);break}
+   one=t.base[one]+zRead(mut b,t.need[one])
+   w.push(t.sym[two])
+   if b.at<t.need[two].to_i64() {w.push(t.sym[one]);break}
+   two=t.base[two]+zRead(mut b,t.need[two])
+  }
+  after=stop
+ }
+ let sum:u64=0
+ for v in w {if v>12 {return 0};if v>0 {sum+=1<<(v-1)}}
+ if sum==0 {return 0}
+ let bits=zTop(sum)+1
+ let rest=(1<<bits)-sum
+ if bits>11 || (rest&(rest-1))!=0 {return 0}
+ w.push(zTop(rest)+1)
+ tree=ZTable{bits:bits}
+ for v in 1..bits+1 {
+  for s in 0..w.len() {
+   if w[s]!=v {continue}
+   for _ in 0..(1<<(v-1)) {tree.sym.push(s);tree.need.push(bits+1-v)}
+  }
+ }
+ if tree.sym.len()!=(1<<bits) {return 0}
+ after
+}
+priv fn zLetters(d:Vec<u8>,from:u64,end:u64,count:u64,tree:ZTable,mut out:Vec<u8>)->bool {
+ let b=zBack(d,from,end)
+ if b.bad {return false}
+ for _ in 0..count {
+  let i=zPeek(b,b.at-tree.bits.to_i64(),tree.bits)
+  b.at-=tree.need[i].to_i64()
+  if b.at<0 {return false}
+  out.push(tree.sym[i].to_u8())
+ }
+ b.at==0
+}
+priv fn zMode(d:Vec<u8>,at:u64,end:u64,kind:u64,most:u64,symbols:u64,odds:Vec<u64>,bits:u64,mut t:ZTable)->u64 {
+ if kind==0 {t=zBuild(odds,bits);return at}
+ if kind==1 {
+  if at>=end || d[at].to_u64()>=symbols {return 0}
+  t=ZTable{sym:[d[at].to_u64()],need:[0],base:[0]}
+  return at+1
+ }
+ if kind==2 {return zTable(d,at,end,most,symbols,mut t)}
+ if t.sym.len()==0 {0} else {at}
+}
+priv fn zBlock(d:Vec<u8>,from:u64,end:u64,mut z:ZFrame)->bool {
+ if from>=end {return false}
+ let head=zLittle(d,from,5)
+ let kind=head&3
+ let form=(head>>2)&3
+ let letters=Vec.new<u8>()
+ let at=from
+ if kind<2 {
+  let n=if form==1 {(head>>4)&0xfff} else if form==3 {(head>>4)&0xfffff} else {(head>>3)&31}
+  at+=if form==1 {2} else if form==3 {3} else {1}
+  if n>0x20000 || at+(if kind==0 {n} else {1})>end {return false}
+  if kind==0 {letters=d.slice(at,at+n);at+=n} else {letters=Vec.filled<u8>(n,d[at]);at+=1}
+ } else {
+  let wide:u64=if form<2 {10} else if form==2 {14} else {18}
+  let n=(head>>4)&((1<<wide)-1)
+  let packed=(head>>(4+wide))&((1<<wide)-1)
+  at+=if form<2 {3} else if form==2 {4} else {5}
+  let stop=at+packed
+  if n>0x20000 || stop>end {return false}
+  if kind==2 {at=zTree(d,at,stop,mut z.tree);if at==0 {return false}} else if z.tree.sym.len()==0 {return false}
+  if form==0 {if !zLetters(d,at,stop,n,z.tree,mut letters) {return false}} else {
+   if at+6>stop {return false}
+   let next=at+6
+   for i in 0..4 {
+    let last=if i<3 {next+zLittle(d,at+i*2,2)} else {stop}
+    let each=(n+3)/4
+    if last>stop || n<each*3 || !zLetters(d,next,last,if i<3 {each} else {n-each*3},z.tree,mut letters) {return false}
+    next=last
+   }
+  }
+  at=stop
+ }
+ if at>=end {return false}
+ let count=d[at].to_u64()
+ at+=1
+ if count==255 {count=zLittle(d,at,2)+0x7f00;at+=2} else if count>=128 {count=((count-128)<<8)+zLittle(d,at,1);at+=1}
+ let used:u64=0
+ if count>0 {
+  if at>=end {return false}
+  let modes=d[at].to_u64()
+  at=zMode(d,at+1,end,modes>>6,9,36,[4,3,2,2,2,2,2,2,2,2,2,2,2,1,1,1,2,2,2,2,2,2,2,2,2,3,2,1,1,1,1,1,RARE,RARE,RARE,RARE],6,mut z.letters)
+  if at==0 {return false}
+  at=zMode(d,at,end,(modes>>4)&3,8,32,[1,1,1,1,1,1,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,RARE,RARE,RARE,RARE,RARE],5,mut z.offsets)
+  if at==0 {return false}
+  at=zMode(d,at,end,(modes>>2)&3,9,53,[1,4,3,2,2,2,2,2,2,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,RARE,RARE,RARE,RARE,RARE,RARE,RARE],6,mut z.copies)
+  if at==0 {return false}
+  let b=zBack(d,at,end)
+  if b.bad {return false}
+  let l=zRead(mut b,z.letters.bits)
+  let o=zRead(mut b,z.offsets.bits)
+  let m=zRead(mut b,z.copies.bits)
+  let letterBase:Vec<u64> = [16,18,20,22,24,28,32,40,48,64,128,256,512,1024,2048,4096,8192,16384,32768,65536]
+  let letterBits:Vec<u64> = [1,1,1,1,2,2,3,3,4,6,7,8,9,10,11,12,13,14,15,16]
+  let copyBase:Vec<u64> = [35,37,39,41,43,47,51,59,67,83,99,131,259,515,1027,2051,4099,8195,16387,32771,65539]
+  let copyBits:Vec<u64> = [1,1,1,1,2,2,3,3,4,4,5,7,8,9,10,11,12,13,14,15,16]
+  for i in 0..count {
+   let code=z.offsets.sym[o]
+   let far=(1<<code)+zRead(mut b,code)
+   let c=z.copies.sym[m]
+   let length=if c<32 {c+3} else {copyBase[c-32]+zRead(mut b,copyBits[c-32])}
+   let s=z.letters.sym[l]
+   let plain=if s<16 {s} else {letterBase[s-16]+zRead(mut b,letterBits[s-16])}
+   if i+1<count {
+    l=z.letters.base[l]+zRead(mut b,z.letters.need[l])
+    m=z.copies.base[m]+zRead(mut b,z.copies.need[m])
+    o=z.offsets.base[o]+zRead(mut b,z.offsets.need[o])
+   }
+   if b.at<0 {return false}
+   let offset=far
+   if far>3 {
+    offset=far-3
+    z.rep[2]=z.rep[1]
+    z.rep[1]=z.rep[0]
+   } else {
+    // Small numbers name a recent distance.
+    let which=if plain==0 {far} else {far-1}
+    offset=if which<3 {z.rep[which]} else {if z.rep[0]<2 {return false};z.rep[0]-1}
+    if which>1 {z.rep[2]=z.rep[1]}
+    if which>0 {z.rep[1]=z.rep[0]}
+   }
+   z.rep[0]=offset
+   if used+plain>letters.len() || z.out.len()+plain+length>z.limit {return false}
+   for j in 0..plain {z.out.push(letters[used+j])}
+   used+=plain
+   let n=z.out.len()
+   if offset==0 || offset>n {return false}
+   for j in 0..length {let v=z.out[n+j-offset];z.out.push(v)}
+  }
+ }
+ if z.out.len()+letters.len()-used>z.limit {return false}
+ for j in used..letters.len() {z.out.push(letters[j])}
+ true
+}
+pub fn unZstd(d:Vec<u8>,from:u64,end:u64,size:u64)->Vec<u8> {
+ if end>d.len() || from+6>end || zLittle(d,from,4)!=0xfd2fb528 {return []}
+ let flags=d[from+4].to_u64()
+ let single=(flags&32)!=0
+ let dict:Vec<u64> = [0,1,2,4]
+ let sizes:Vec<u64> = [if single {1} else {0},2,4,8]
+ let at=from+5+(if single {0} else {1})+dict[flags&3]+sizes[flags>>6]
+ let z=ZFrame{out:Vec.with_capacity<u8>(size),limit:size,rep:[1,4,8]}
+ while at+3<=end {
+  let head=zLittle(d,at,3)
+  let kind=(head>>1)&3
+  let n=head>>3
+  at+=3
+  if kind==3 || at+(if kind==1 {1} else {n})>end {return []}
+  if kind==2 {
+   if !zBlock(d,at,at+n,mut z) {return []}
+   at+=n
+  } else {
+   if z.out.len()+n>size {return []}
+   for i in 0..n {z.out.push(d[if kind==1 {at} else {at+i}])}
+   at+=if kind==1 {1} else {n}
+  }
+  if (head&1)!=0 {break}
+ }
+ if z.out.len()!=size {return []}
+ move z.out
+}

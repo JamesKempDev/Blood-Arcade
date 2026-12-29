@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and Mega-CD. The current release is **0.9.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and Mega-CD. The current release is **0.9.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive and 0.9.0 add-ons. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons and 0.9.1 disc loading. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -61,6 +61,9 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | cd.blood, stamp.blood, wave.blood | Mega-CD memory, drive, interrupts, scaling unit and sample chip |
 | bios.blood, routine.blood, show.blood | Our own Mega-CD BIOS: calls, library routines, opening show and CD player |
 | disc.blood, bay.blood, discmenu.blood | Disc images, reading them from files, Mega-CD choices in the player |
+| vault.blood, vaulttest.blood | Discs inside ZIP archives and their index files |
+| chd.blood, lzma.blood, flac.blood, zstd.blood, chdtest.blood | CHD images and their packing |
+| intake.blood, fetch.blood | File picker, copying games in, progress box, disc downloads from Drive |
 | cdtest.blood | A test disc and tests for the 32X and Mega-CD |
 | state.blood, nesdemo.blood, nestiming.blood | NES snapshots and battery files, the Nova Drop demo, optional hardware checks |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
@@ -175,8 +178,19 @@ Session owns a handheld Machine, an Nes, a Sega and a Mega. Its kind (Core) says
 - An original BIOS uses the save key with -bios at the end. Its preview and history stay under the plain key.
 - QuickStart, DiscBios and FastDiscs are lines in orbit.ini. nes.local.json is unchanged, because older versions reject fields they do not know.
 - Rewind keeps a checkpoint every twelve frames for the add-ons and shows each three times as long.
-- SYSTEMS counts all systems. DRIVES is one less, because discs cannot come from Drive.
-- The SH-2 matched public instruction vectors apart from cases that depend on the test board. The SVP ran public samples. The test disc covers reading by processor and by transfer, saves, the scaling unit, the timer and the library routines. No commercial game or original BIOS was tested. CHD, the save cartridge and CD+G are not written.
+- SYSTEMS counts all systems. 
+- The SH-2 matched public instruction vectors apart from cases that depend on the test board. The SVP ran public samples. The test disc covers reading by processor and by transfer, saves, the scaling unit, the timer and the library routines. No commercial game or original BIOS was tested. The save cartridge and CD+G are not written.
+
+### 0.9.1 disc loading
+
+- The user wants zipped discs to stay zipped. vault.blood reads them in place. stepReading unpacks a new archive once, checks its CRC32 and notes the unpacker's state about every megabyte at a block boundary. The index goes to Saves/Discs, named by the archive entry's checksum and sizes, so renaming the ZIP is fine.
+- A path inside an archive is written Games/Tale.zip>Tale.cue, because > cannot be in a Windows name. All disc reads go through vaultPiece and vaultSize, which pass plain paths on. Use besides instead of folderOf for such paths. An archive with several discs gives one library entry each.
+- App has queues that run one step per library frame: intake (files to copy), zips and reading (archives to index) and fetch (a Drive download). Nothing runs during a game. Starting a game closes the download connection and stepFetch resumes it with a Range header.
+- pickFiles gets raw addresses for OPENFILENAMEW from lstrcpyW. The compiler frees a Vec after its last use, so each text must still be used after the call.
+- CHD covers version 5 CD images without a parent. Sync and error correction bytes are rebuilt. 14 files made with the public chdman tool matched the original sectors, and damaged files were refused without a crash.
+- wantDisc returns bytes 0 for a gap the file does not hold, which means silence.
+- A 470 MB zipped disc was indexed in about 5 seconds on Linux, and 400 random reads matched the unpacked image. Under Wine the picker, copying, indexing and playing from a ZIP worked. The download was run against a local server that dropped the line once. It was not run against Google Drive itself.
+- Library files that hold no game are no longer listed. 0.9.0 showed them as Game Boy games.
 
 ## Local data and releases
 
