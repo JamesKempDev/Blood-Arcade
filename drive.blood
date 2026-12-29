@@ -266,6 +266,7 @@ pub fn driveSpots()->Vec<Spot> {
   Spot{left:533,top:208,wide:150,name:"Mega-CD"},
   Spot{left:575,top:160,wide:116,name:"PCE"},
   Spot{left:693,top:208,wide:116,name:"PS1"},
+  Spot{left:701,top:160,wide:108,name:"SNES"},
  ]
 }
 pub fn linked(c:Cloud,i:u64)->bool {

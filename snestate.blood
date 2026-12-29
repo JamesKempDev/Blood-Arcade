@@ -1,0 +1,72 @@
+namespace orbit
+
+// Super Nintendo snapshots and battery files. A snapshot file begins with a sum
+// of its text, like those of the PlayStation.
+pub fn snPoint(mut s:Snes)->Snes {
+ let fixed=std.mem.replace(mut s.fixed,SnParts{})
+ let point=s.clone()
+ s.fixed=move fixed
+ point
+}
+// The sum vouches for the contents. This makes sure that the snapshot belongs
+// to this game and has memory of the right size.
+pub fn validSnes(now:Snes,s:Snes)->bool {
+ let p=s.ppu
+ s.name==now.name && s.high==now.high && s.size==now.size && s.save.len()==now.save.len() && s.ram.len()==131072 && s.dma.len()==56 && s.fixed.rom.len()==0 &&
+ s.dsp.there==now.dsp.there && (!s.dsp.there || s.dsp.axes.len()==27) && s.sub==false && s.sa.there==now.sa.there && (!s.sa.there || validSa(s.sa)) && s.gsu.there==now.gsu.there && (!s.gsu.there || (s.gsu.r.len()==16 && s.gsu.cache.len()==512 && s.gsu.full.len()==32)) && s.apu.ram.len()==65536 && s.apu.dsp.regs.len()==128 && s.apu.dsp.voices.len()==8 && p.vram.len()==32768 && p.pal.len()==256 && p.oam.len()==544 &&
+ p.regs.len()==17 && p.m7.len()==8 && p.lights.len()==478 && p.screen.len()==(if p.wide {512u64} else {256})*p.rows*(if p.laced {2u64} else {1})
+}
+pub fn installSnes(mut now:Snes,move s:Snes) {
+ let fixed=std.mem.replace(mut now.fixed,SnParts{})
+ // The player owns this choice, not the snapshot, and older ones do not say
+ // whether the cartridge has a battery.
+ let european=now.european
+ let keeps=now.keeps
+ now=move s
+ now.european=european
+ now.keeps=keeps
+ now.fixed=move fixed
+ now.fixed.pcm.clear()
+ now.fixed.work.floor.there=false
+ now.changed=true
+ // The windows of a cartridge may have moved.
+ snMap(mut now)
+ paintSnes(mut now)
+}
+pub fn saveSnes(mut s:Snes,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+ let point=snPoint(mut s)
+ std.sys.Fs.write("${s.name}.$ext",std.bytes.of_str(sealed(std.json.encode(point))))?
+}
+pub fn recallSnes(mut s:Snes,ext:str)->bool needs {std.sys.Fs} {
+ let data=unsealed(std.sys.Fs.read_text("${s.name}.$ext") ?? "")
+ let .Ok(state)=(try std.json.decode<Snes>(data)) else {return false}
+ if !validSnes(s,state) {return false}
+ installSnes(mut s,move state)
+ true
+}
+pub fn restoreSnes(mut s:Snes,path:str)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ if hasSave(s) && std.sys.Fs.exists("$path.sav")? {
+  let data=std.sys.Fs.read("$path.sav")?
+  if data.len()!=s.save.len() {return false}
+  s.save=move data
+ }
+ s.name=path.clone()
+ true
+}
+pub fn persistSnes(mut s:Snes) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if !hasSave(s) || !s.changed || s.name.is_empty() {return}
+ std.sys.Fs.write_atomic("${s.name}.sav",s.save)?
+ s.changed=false
+}
+// The finished picture of a stored snapshot.
+pub fn snShot(s:Snes)->Vec<u32> {snPicture(s.ppu,freshLine().rgb)}
+// The player's buttons in the order the console reads them.
+pub fn snButtons(b:u64)->u64 {
+ let to:Vec<u64> = [8,9,11,10,7,15,13,12,14,6,5,4]
+ let v:u64=0
+ for i in 0..12 {if (b&(1<<i))!=0 {v|=1<<to[i]}}
+ // No pad can press two opposite sides at once.
+ if (v&0x300)==0x300 {v&=0xfcff}
+ if (v&0xc00)==0xc00 {v&=0xf3ff}
+ v
+}

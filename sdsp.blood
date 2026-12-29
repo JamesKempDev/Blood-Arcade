@@ -1,0 +1,224 @@
+namespace orbit
+
+// The Super Nintendo's sound chip: eight voices of packed samples with
+// envelopes, hiss, pitch bending between voices and an echo with a filter. It
+// makes 32,000 pairs of samples a second.
+@derive(std.Json)
+pub struct Sdsp {
+ regs:Vec<u64> = [], voices:Vec<SdVoice> = [], steps:Vec<i64> = [],
+ every:bool=false, on:u64=0, freshOn:u64=0, off:u64=0, clock:u64=0, hiss:i64=-16384,
+ // Echo: the last eight samples of both sides and the place in memory.
+ pastL:Vec<i64> = [], pastR:Vec<i64> = [], turn:u64=0, echo:u64=0, echoLen:u64=0
+}
+// stage: 0 release, 1 attack, 2 decay, 3 sustain.
+@derive(Copy,std.Json)
+pub struct SdVoice {at:u64=0, part:u64=1, put:u64=0, place:u64=0, wait:u8=0, stage:u8=0, env:i64=0, hidden:i64=0, out:i64=0}
+const SD_BELL:Vec<u16> = [
+0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1,1,1,1,1,1,1,1,1,1,1,2,2,2,2,2,
+2,2,3,3,3,3,3,4,4,4,4,4,5,5,5,5,6,6,6,6,7,7,7,8,8,8,9,9,9,10,10,10,
+11,11,11,12,12,13,13,14,14,15,15,15,16,16,17,17,18,19,19,20,20,21,21,22,23,23,24,24,25,26,27,27,
+28,29,29,30,31,32,32,33,34,35,36,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,
+58,59,60,61,62,64,65,66,67,69,70,71,73,74,76,77,78,80,81,83,84,86,87,89,90,92,94,95,97,99,100,102,
+104,106,107,109,111,113,115,117,118,120,122,124,126,128,130,132,134,137,139,141,143,145,147,150,152,154,156,159,161,163,166,168,
+171,173,175,178,180,183,186,188,191,193,196,199,201,204,207,210,212,215,218,221,224,227,230,233,236,239,242,245,248,251,254,257,
+260,263,267,270,273,276,280,283,286,290,293,297,300,304,307,311,314,318,321,325,328,332,336,339,343,347,351,354,358,362,366,370,
+374,378,381,385,389,393,397,401,405,410,414,418,422,426,430,434,439,443,447,451,456,460,464,469,473,477,482,486,491,495,499,504,
+508,513,517,522,527,531,536,540,545,550,554,559,563,568,573,577,582,587,592,596,601,606,611,615,620,625,630,635,640,644,649,654,
+659,664,669,674,678,683,688,693,698,703,708,713,718,723,728,732,737,742,747,752,757,762,767,772,777,782,787,792,797,802,806,811,
+816,821,826,831,836,841,846,851,855,860,865,870,875,880,884,889,894,899,904,908,913,918,923,927,932,937,941,946,951,955,960,965,
+969,974,978,983,988,992,997,1001,1005,1010,1014,1019,1023,1027,1032,1036,1040,1045,1049,1053,1057,1061,1066,1070,1074,1078,1082,1086,1090,1094,1098,1102,
+1106,1109,1113,1117,1121,1125,1128,1132,1136,1139,1143,1146,1150,1153,1157,1160,1164,1167,1170,1174,1177,1180,1183,1186,1190,1193,1196,1199,1202,1205,1207,1210,
+1213,1216,1219,1221,1224,1227,1229,1232,1234,1237,1239,1241,1244,1246,1248,1251,1253,1255,1257,1259,1261,1263,1265,1267,1269,1270,1272,1274,1275,1277,1279,1280,
+1282,1283,1284,1286,1287,1288,1290,1291,1292,1293,1294,1295,1296,1297,1297,1298,1299,1300,1300,1301,1302,1302,1303,1303,1303,1304,1304,1304,1304,1304,1305,1305]
+// How many samples pass between two steps of an envelope or the hiss.
+const SD_RATE:Vec<u64> = [30721,2048,1536,1280,1024,768,640,512,384,320,256,192,160,128,96,80,64,48,40,32,24,20,16,12,10,8,6,5,4,3,2,1]
+const SD_SHIFT:Vec<u64> = [1,0,1040,536,0,1040,536,0,1040,536,0,1040,536,0,1040,536,0,1040,536,0,1040,536,0,1040,536,0,1040,536,0,1040,0,0]
+pub fn freshSdsp()->Sdsp {
+ let v=Vec.with_capacity<SdVoice>(8)
+ for _ in 0..8 {v.push(SdVoice{})}
+ let r=Vec.filled<u64>(128,0)
+ r[0x6c]=0xe0
+ Sdsp{regs:move r,voices:move v,steps:Vec.filled<i64>(96,0),pastL:Vec.filled<i64>(8,0),pastR:Vec.filled<i64>(8,0)}
+}
+pub fn sdspRead(s:Sdsp,r:u64)->u64 {s.regs[r]}
+pub fn sdspWrite(mut s:Sdsp,r:u64,v:u64) {
+ if r==0x4c {s.freshOn=v} else if r==0x7c {s.regs[r]=0;return}
+ s.regs[r]=v
+}
+priv fn small(v:u64)->i64 {if v>127 {v.to_i64()-256} else {v.to_i64()}}
+priv fn wrap16(v:i64)->i64 {wide16(low32(v)&65535)}
+priv fn sdTime(s:Sdsp,rate:u64)->bool {(s.clock+SD_SHIFT[rate])%SD_RATE[rate]==0}
+// Runs one voice's envelope for a sample.
+priv fn sdEnvelope(s:Sdsp,i:u64,mut v:SdVoice) {
+ if v.stage==0 {v.env-=8;if v.env<0 {v.env=0};return}
+ let one=s.regs[i*16+5]
+ let two=s.regs[i*16+6]
+ let env=v.env
+ let rate:u64=31
+ if (one&128)!=0 {
+  if v.stage==1 {
+   rate=(one&15)*2+1
+   env+=if rate<31 {32} else {1024}
+  } else {
+   env-=1
+   env-=env>>8
+   rate=if v.stage==2 {((one>>3)&14)+16} else {two&31}
+  }
+ } else {
+  two=s.regs[i*16+7]
+  let how=two>>5
+  if how<4 {env=(two*16).to_i64()} else {
+   rate=two&31
+   if how==4 {env-=32} else if how==5 {env-=1;env-=env>>8} else {env+=if how==7 && v.hidden>=0x600 {8} else {32}}
+  }
+ }
+ if v.stage==2 && (env>>8)==(two>>5).to_i64() {v.stage=3}
+ v.hidden=env
+ if env<0 || env>0x7ff {
+  env=if env<0 {0} else {0x7ff}
+  if v.stage==1 {v.stage=2}
+ }
+ if sdTime(s,rate) {v.env=env}
+}
+// Unpacks four steps of a sample.
+priv fn sdUnpack(mut s:Sdsp,ram:Vec<u8>,i:u64,mut v:SdVoice,head:u64) {
+ let a=(v.at+v.part)&65535
+ let bits=(ram[a].to_u64()<<8)|ram[(a+1)&65535].to_u64()
+ let shift=head>>4
+ let how=(head>>2)&3
+ let from=i*12
+ let one=s.steps[from+(v.put+11)%12]
+ let two=s.steps[from+(v.put+10)%12]>>1
+ for n in 0..4 {
+  let raw=((bits>>(12-n*4))&15).to_i64()
+  if raw>7 {raw-=16}
+  let t=if shift>12 {if raw<0 {0-2048} else {0}} else {(raw<<shift.to_i64())>>1}
+  if how==1 {t+=(one>>1)+((0-one)>>5)}
+  else if how==2 {t+=one-two+(two>>4)+((one*(0-3))>>6)}
+  else if how==3 {t+=one-two+((one*(0-13))>>7)+((two*3)>>4)}
+  t=wrap16(clip16(t)*2)
+  s.steps[from+v.put]=t
+  two=one>>1
+  one=t
+  v.put=(v.put+1)%12
+ }
+}
+pub fn sdspStep(mut s:Sdsp,mut ram:Vec<u8>,mut pcm:Vec<i16>) {
+ let flg=s.regs[0x6c]
+ s.every= !s.every
+ if s.every {s.on=s.freshOn;s.freshOn=0;s.off=s.regs[0x5c]}
+ s.clock=if s.clock==0 {30719} else {s.clock-1}
+ if sdTime(s,flg&31) {
+  let bits=low32(s.hiss)
+  let back=(bits<<13)^(bits<<14)
+  s.hiss=wrap16(((back&0x4000)^((bits&0x7fff)>>1)).to_i64())
+ }
+ let l:i64=0
+ let r:i64=0
+ let el:i64=0
+ let er:i64=0
+ let before:i64=0
+ let pages=s.regs[0x5d]*256
+ for i in 0..8 {
+  let v=s.voices[i]
+  let b=i*16
+  let bit:u64=1<<i
+  let pitch=(s.regs[b+2]|(s.regs[b+3]<<8))&0x3fff
+  if i>0 && (s.regs[0x2d]&bit)!=0 {let p=pitch.to_i64()+(((before>>5)*pitch.to_i64())>>10);pitch=if p<0 {0} else {p.to_u64()}}
+  let head=ram[v.at].to_u64()
+  if v.wait>0 {
+   if v.wait==5 {
+    let d=(pages+s.regs[b+4]*4)&65535
+    v.at=ram[d].to_u64()|(ram[(d+1)&65535].to_u64()<<8)
+    v.part=1
+    v.put=0
+    head=0
+   }
+   v.env=0
+   v.hidden=0
+   v.wait-=1
+   v.place=if (v.wait&3)!=0 {0x4000} else {0}
+   pitch=0
+  }
+  let out:i64=0
+  if v.env!=0 {
+   if (s.regs[0x3d]&bit)!=0 {out=wrap16(s.hiss*2)} else {
+    let k=(v.place>>4)&255
+    let q=(v.place>>12)+v.put
+    let f=i*12
+    out=(SD_BELL[255-k].to_i64()*s.steps[f+q%12])>>11
+    out+=(SD_BELL[511-k].to_i64()*s.steps[f+(q+1)%12])>>11
+    out+=(SD_BELL[256+k].to_i64()*s.steps[f+(q+2)%12])>>11
+    out=wrap16(out)+((SD_BELL[k].to_i64()*s.steps[f+(q+3)%12])>>11)
+    out=clip16(out)&(0-2)
+   }
+   out=((out*v.env)>>11)&(0-2)
+  }
+  v.out=out
+  s.regs[b+8]=(v.env>>4).to_u64()
+  s.regs[b+9]=low32(out>>8)&255
+  if (flg&128)!=0 || (head&3)==1 {v.stage=0;v.env=0}
+  if s.every {
+   if (s.off&bit)!=0 {v.stage=0}
+   if (s.on&bit)!=0 {v.wait=5;v.stage=1;s.regs[0x7c]&=255-bit}
+  }
+  if v.wait==0 {sdEnvelope(s,i,mut v)}
+  if v.place>=0x4000 {
+   sdUnpack(mut s,ram,i,mut v,ram[v.at].to_u64())
+   v.part+=2
+   if v.part>=9 {
+    v.at=(v.at+9)&65535
+    if (head&1)!=0 {
+     let d=(pages+s.regs[b+4]*4+2)&65535
+     v.at=ram[d].to_u64()|(ram[(d+1)&65535].to_u64()<<8)
+     if v.wait==0 {s.regs[0x7c]|=bit}
+    }
+    v.part=1
+   }
+  }
+  v.place=(v.place&0x3fff)+pitch
+  if v.place>0x7fff {v.place=0x7fff}
+  let a1=(out*small(s.regs[b]))>>7
+  let a2=(out*small(s.regs[b+1]))>>7
+  l=clip16(l+a1)
+  r=clip16(r+a2)
+  if (s.regs[0x4d]&bit)!=0 {el=clip16(el+a1);er=clip16(er+a2)}
+  before=out
+  s.voices[i]=v
+ }
+ // Echo.
+ let at=(s.regs[0x6d]*256+s.echo)&65535
+ s.turn=(s.turn+1)&7
+ let gl=wide16(ram[at].to_u64()|(ram[(at+1)&65535].to_u64()<<8))>>1
+ let gr=wide16(ram[(at+2)&65535].to_u64()|(ram[(at+3)&65535].to_u64()<<8))>>1
+ s.pastL[s.turn]=gl
+ s.pastR[s.turn]=gr
+ let fl:i64=0
+ let fr:i64=0
+ for k in 0..8 {
+  let w=small(s.regs[k*16+15])
+  let n=(s.turn+1+k)&7
+  if k==7 {fl=wrap16(fl);fr=wrap16(fr)}
+  fl+=(s.pastL[n]*w)>>6
+  fr+=(s.pastR[n]*w)>>6
+ }
+ fl=clip16(fl)&(0-2)
+ fr=clip16(fr)&(0-2)
+ if (flg&32)==0 {
+  let feed=small(s.regs[0x0d])
+  let a=low32(clip16(el+((fl*feed)>>7))&(0-2))
+  let c=low32(clip16(er+((fr*feed)>>7))&(0-2))
+  ram[at]=(a&255).to_u8()
+  ram[(at+1)&65535]=((a>>8)&255).to_u8()
+  ram[(at+2)&65535]=(c&255).to_u8()
+  ram[(at+3)&65535]=((c>>8)&255).to_u8()
+ }
+ if s.echo==0 {s.echoLen=(s.regs[0x7d]&15)*2048}
+ s.echo+=4
+ if s.echo>=s.echoLen {s.echo=0}
+ l=clip16(((l*small(s.regs[0x0c]))>>7)+((fl*small(s.regs[0x2c]))>>7))
+ r=clip16(((r*small(s.regs[0x1c]))>>7)+((fr*small(s.regs[0x3c]))>>7))
+ if (flg&64)!=0 {l=0;r=0}
+ pcm.push(l.to_i16())
+ pcm.push(r.to_i16())
+}

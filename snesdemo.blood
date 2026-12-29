@@ -1,0 +1,338 @@
+namespace orbit
+
+// Lantern Run for the Super Nintendo: an original cartridge with a glider over
+// a turning floor, lanterns to catch, a night sky and a tune. The program is
+// assembled below. The picture, the shape of the floor on every line and the
+// sounds are calculated when the cartridge is built.
+priv fn superCode()->Vec<u8> {
+ [
+  // Switch the screen off and clear the settings.
+  120,24,251,194,48,162,255,31,154,169,0,0,91,226,32,75,171,169,143,141,0,33,156,0,66,156,12,66,156,11,66,162,1,33,116,0,116,0,232,224,
+  52,33,208,246,162,0,0,116,0,232,224,0,6,208,248,
+  // Copy the floor, the sky, the sprites and the colours.
+  169,128,141,21,33,162,0,0,142,22,33,162,1,24,142,0,67,162,0,128,142,2,67,169,1,141,4,67,162,0,128,142,5,67,169,1,141,11,66,162,
+  0,64,142,22,33,162,0,192,142,2,67,169,2,141,4,67,162,0,64,142,5,67,169,1,141,11,66,162,0,96,142,22,33,162,0,128,142,2,67,169,
+  3,141,4,67,162,0,32,142,5,67,169,1,141,11,66,156,33,33,162,0,34,142,0,67,162,0,160,142,2,67,169,3,141,4,67,162,0,2,142,5,
+  67,169,1,141,11,66,
+  // Hand the sound program to the sound processor.
+  173,64,33,201,170,208,249,173,65,33,201,187,208,249,169,1,141,65,33,162,0,2,142,66,33,169,204,141,64,33,205,64,33,208,251,162,0,0,191,0,
+  192,3,141,65,33,138,141,64,33,205,64,33,208,251,232,224,96,2,208,234,156,65,33,162,0,2,142,66,33,169,98,141,64,33,205,64,33,208,251,133,
+  18,162,0,0,189,102,133,48,14,133,20,189,103,133,133,21,32,21,130,232,232,128,237,
+  // Where everything on the screen is and what changes on every line.
+  169,99,141,1,33,169,64,141,11,33,169,92,141,8,33,169,33,141,49,33,162,0,0,189,187,133,157,16,67,232,224,80,0,208,244,
+  // Starting places.
+  194,32,169,0,64,133,4,133,12,169,0,96,133,6,169,93,43,133,10,169,128,0,133,8,162,0,0,169,240,0,149,72,72,32,145,132,104,24,105,240,
+  0,232,232,224,8,0,208,238,32,44,130,226,32,169,62,141,12,66,173,16,66,169,129,141,0,66,
+  // One pass per frame. The picture settings go first, while the screen is dark.
+  165,2,240,252,100,2,162,0,0,142,2,33,162,0,4,142,0,67,162,0,2,142,2,67,156,4,67,162,32,2,142,5,67,169,1,141,11,66,166,34,
+  142,34,67,166,36,142,50,67,165,26,141,31,33,165,27,141,31,33,165,28,141,32,33,165,29,141,32,33,165,30,141,13,33,165,31,141,13,33,165,32,
+  141,14,33,165,33,141,14,33,165,8,10,141,15,33,169,0,42,141,15,33,169,255,141,16,33,141,16,33,169,15,141,0,33,173,18,66,74,176,250,194,
+  32,230,0,32,44,130,226,32,32,170,132,76,129,129,
+  // The picture interrupt only says that a new frame began.
+  194,32,72,226,32,173,16,66,230,2,194,32,104,64,
+  // Writes one setting of the sound chip through the mailboxes.
+  165,20,141,65,33,165,21,141,66,33,230,18,165,18,141,64,33,205,64,33,208,251,96,
+  // Turning, flying and the numbers for the floor.
+  173,24,66,133,56,137,0,2,240,8,165,8,240,4,198,8,198,8,165,56,137,0,1,240,11,165,8,201,0,1,176,4,230,8,230,8,165,56,137,0,
+  3,208,15,165,8,201,128,0,240,8,144,4,198,8,128,2,230,8,165,8,74,74,74,74,10,170,165,4,24,125,0,240,133,4,165,6,56,253,64,240,
+  133,6,189,128,240,133,34,24,105,199,1,133,36,165,4,74,74,74,74,74,74,133,26,56,233,128,0,133,30,165,6,74,74,74,74,74,74,133,28,56,
+  233,100,0,133,32,
+  // Hide every sprite, then place the points and the glider.
+  162,0,0,169,0,224,157,0,2,232,232,224,0,2,208,246,156,0,4,156,2,4,165,14,162,0,0,165,14,41,240,0,74,74,74,168,169,16,12,141,
+  0,2,185,82,133,141,2,2,165,14,41,15,0,10,168,169,30,12,141,4,2,185,82,133,141,6,2,165,0,74,74,74,41,7,0,168,185,74,133,41,
+  255,0,235,9,112,0,141,8,2,165,8,201,80,0,144,10,201,192,0,176,10,169,0,48,128,8,169,4,48,128,3,169,4,112,141,10,2,169,32,0,
+  133,52,
+  // The four lanterns.
+  162,0,0,160,12,0,134,38,181,72,56,233,4,0,149,72,201,72,0,176,5,32,84,132,128,34,74,74,74,133,42,32,119,131,165,42,201,120,0,176,
+  19,165,46,24,105,128,0,201,24,1,144,5,201,232,255,144,3,32,214,131,166,38,200,200,200,200,232,232,224,8,0,208,189,165,52,141,0,4,165,54,
+  141,2,4,96,
+  // How far to the side a lantern is, in dots of the picture.
+  100,44,166,38,181,64,56,229,4,16,6,230,44,73,255,255,26,74,74,74,74,74,74,201,0,1,144,3,169,255,0,133,40,166,42,226,32,141,2,66,
+  191,0,164,3,141,3,66,234,234,234,234,194,32,173,22,66,74,74,74,74,74,74,166,44,240,4,73,255,255,26,133,46,165,8,74,74,74,74,235,74,
+  24,101,42,10,170,191,0,167,3,24,101,46,133,46,96,
+  // Puts a lantern into the sprite list, smaller when it is far away.
+  132,48,165,42,10,170,191,0,165,3,166,42,224,20,0,144,35,224,48,0,144,5,162,66,50,128,3,162,64,50,134,54,56,233,16,0,235,133,44,165,
+  46,24,105,120,0,133,46,169,0,0,128,23,162,8,50,134,54,56,233,36,0,235,133,44,165,46,24,105,112,0,133,46,169,2,0,133,40,164,48,165,
+  46,41,255,0,5,44,153,0,2,165,54,153,2,2,165,46,235,41,1,0,5,40,166,38,224,0,0,240,6,10,10,202,202,128,245,10,10,10,10,10,
+  10,5,52,133,52,96,
+  // At the glider: a catch scores and a miss starts again.
+  133,42,70,42,70,42,70,42,132,48,32,119,131,165,46,24,105,34,0,201,68,0,176,19,226,8,165,14,24,105,1,0,194,8,133,14,169,24,0,133,
+  50,128,2,100,14,166,38,181,72,24,105,192,3,149,72,32,145,132,164,48,96,
+  // A new place to the side from a small random number.
+  165,10,74,144,3,73,0,180,133,10,41,255,31,56,233,0,16,24,101,12,133,12,149,64,96,
+  // The tune: three voices from a table every nine frames, and the chime.
+  165,23,208,65,169,9,133,23,100,24,162,0,0,165,22,29,63,133,218,194,32,41,255,0,170,226,32,189,0,241,250,201,255,240,10,32,31,133,189,66,
+  133,5,24,133,24,232,224,3,0,208,218,165,22,26,41,63,133,22,169,76,133,20,165,24,133,21,32,21,130,198,23,165,50,240,41,198,50,201,24,240,
+  12,201,18,240,12,201,12,208,27,169,48,128,6,169,39,128,2,169,43,162,3,0,32,31,133,169,76,133,20,169,8,133,21,32,21,130,96,
+  // Tunes voice X to note A.
+  194,32,41,255,0,10,168,226,32,189,70,133,133,20,185,0,242,133,21,32,21,130,230,20,185,1,242,133,21,76,21,130,
+  // Small tables.
+  0,64,128,1,2,4,8,2,18,34,50,170,171,172,173,173,172,171,170,96,52,98,52,100,52,102,52,104,52,106,52,108,52,110,52,128,52,130,52,
+  // Settings of the sound chip: loudness, echo, samples and envelopes.
+  108,32,93,3,12,80,28,80,44,48,60,48,77,14,45,0,61,0,13,72,125,5,109,96,15,88,31,16,47,8,63,4,79,0,95,0,111,0,127,0,
+  0,72,1,72,4,0,5,138,6,80,16,48,17,68,20,1,21,138,22,77,32,36,33,20,36,2,37,140,38,84,48,48,49,48,52,0,53,143,54,80,
+  108,0,92,0,255,
+  // Five line transfers: mode, two for the floor's shape, haze and layers.
+  0,5,11,134,0,0,0,0,0,0,0,0,0,0,0,0,3,27,0,0,2,0,0,0,0,0,0,0,0,0,0,0,3,29,0,0,2,0,0,0,
+  0,0,0,0,0,0,0,0,2,50,0,162,3,0,0,0,0,0,0,0,0,0,0,0,0,44,16,134,0,0,0,0,0,0,0,0,0,0,0,0,
+  112,1,1,7,0,112,18,1,17,0
+ ]
+}
+priv fn putPair(mut rom:Vec<u8>,at:u64,v:i64) {
+ let w=low32(v)&65535
+ rom[at]=(w&255).to_u8()
+ rom[at+1]=(w>>8).to_u8()
+}
+priv fn whole(v:f64)->i64 {std.f64.floor(v+0.5).to_i64()}
+priv fn color15(r:u64,g:u64,b:u64)->i64 {(r|(g<<5)|(b<<10)).to_i64()}
+// A soft pattern without a library of pictures.
+priv fn speck(x:u64,y:u64)->u64 {let n=(x*73+y*151+(x*y*7)%61)%97;n%4}
+// One dot of a 128 dot wide tile sheet with four bits a dot.
+priv fn dot4(mut rom:Vec<u8>,at:u64,x:u64,y:u64,c:u64) {
+ let k=at+((y/8)*16+x/8)*32+(y&7)*2
+ let bit:u64=128>>(x&7)
+ for p in 0..4 {let o=p%2+(p/2)*16;if ((c>>p)&1)!=0 {rom[k+o]=(rom[k+o].to_u64()|bit).to_u8()}}
+}
+// The floor: squares of grass, glowing lines and a round pond.
+priv fn meadowArt(mut rom:Vec<u8>,at:u64) {
+ for ty in 0..128 {
+  for tx in 0..128 {
+   let gx=tx&31
+   let gy=ty&31
+   let pond=(tx&63)>=34 && (tx&63)<46 && (ty&63)>=18 && (ty&63)<30
+   let tile=if pond {64+((ty&63)-18)*12+(tx&63)-34} else if gx==0 && gy==0 {10} else if gx==0 {8} else if gy==0 {9} else if (tx*7+ty*13)%37==0 {11} else {(((tx/4+ty/4)&1)*4)+(tx&1)+(ty&1)*2}
+   rom[at+(ty*128+tx)*2]=tile.to_u8()
+  }
+ }
+ for t in 0..208 {
+  for y in 0..8 {
+   for x in 0..8 {
+    let g=speck(x+(t&1)*8,y+(t&2)*4)
+    let c=if t<8 {1+g+(t/4)*4}
+    else if t<11 {
+     let away=if t==8 {x} else if t==9 {y} else if x<y {x} else {y}
+     if away<2 {17} else if away<3 {16} else {1+g}
+    }
+    else if t==11 {if (x==3 || x==4) && (y==3 || y==4) {20} else if (x>1 && x<6 && (y==3 || y==4)) || (y>1 && y<6 && (x==3 || x==4)) {21} else {1+g}}
+    else if t>=64 {
+     let u=(((t-64)%12)*8+x).to_i64()*2-95
+     let v=(((t-64)/12)*8+y).to_i64()*2-95
+     let r=std.f64.sqrt((u*u+v*v).to_f64())
+     if r>94.0 {1+g} else if r>86.0 {18} else if r>80.0 {19} else {24+(whole(r)/10).to_u64()+(if speck(x+t,y)==0 {1} else {0})}
+    } else {1}
+    rom[at+(t*64+y*8+x)*2+1]=c.to_u8()
+   }
+  }
+ }
+}
+// The sky: stars, a moon and two rows of hills that meet at the edges.
+priv fn skyArt(mut rom:Vec<u8>,at:u64) {
+ for y in 0..112 {
+  for x in 0..256 {
+   let c:u64=0
+   if (x*197+y*911+x*y*3)%1223==0 {c=if (x&1)==0 {1} else {2}}
+   let u=x.to_i64()*2-371
+   let v=y.to_i64()*2-71
+   let r=std.f64.sqrt((u*u+v*v).to_f64())
+   if r<44.0 {
+    c=if r>42.0 {5} else if (u+14)*(u+14)+(v+8)*(v+8)<90 || (u-16)*(u-16)+(v-14)*(v-14)<130 || (u-10)*(u-10)+(v+22)*(v+22)<40 {4} else {3}
+   }
+   let a=x.to_f64()*0.0245436926
+   let far=86.0+9.0*std.f64.sin(a*3.0+1.0)+5.0*std.f64.sin(a*7.0)
+   let near=99.0+6.0*std.f64.sin(a*4.0+2.0)+4.0*std.f64.sin(a*9.0+0.5)
+   let h=y.to_f64()
+   if h>far {c=if h<far+1.5 {7} else {6}}
+   if h>near {c=if h<near+1.5 {9} else if speck(x,y)==1 {10} else {8}}
+   if c==0 {continue}
+   let k=at+((y/8)*32+x/8)*32+(y&7)*2
+   let bit:u64=128>>(x&7)
+   for p in 0..4 {let o=p%2+(p/2)*16;if ((c>>p)&1)!=0 {rom[k+o]=(rom[k+o].to_u64()|bit).to_u8()}}
+  }
+ }
+ // The map follows the 448 tiles. Its colours are the fifth group.
+ for i in 0..448 {putPair(mut rom,at+0x3800+i*2,(i|0x1000).to_i64())}
+}
+// The glider, flat and leaning, three sizes of lantern and the digits.
+priv fn thingArt(mut rom:Vec<u8>,at:u64) {
+ for k in 0..2 {
+  for y in 0..32 {
+   for x in 0..32 {
+    let lean=if k==0 {0.0} else {0.32}
+    let u=x.to_f64()-15.5
+    let v=y.to_f64()-15.0+u*lean
+    let w=if u<0.0 {0.0-u} else {u}
+    // Two swept wings and a slim body.
+    let top=w*0.55-6.0
+    let deep=7.0-w*0.42
+    let c:u64=0
+    if w<15.0 && v>top && v<top+deep {c=if v<top+1.4 {2} else if v>top+deep-1.5 {5} else if u<0.0 {3} else {4}}
+    if w<2.6 && v>0.0-11.0 && v<8.0 {c=if w<1.0 {6} else {7}}
+    if w<4.5 && v>5.5 && v<8.5 {c=if w<2.0 {8} else {5}}
+    if c!=0 {dot4(mut rom,at,x+k*32,y,c)}
+   }
+  }
+ }
+ for k in 0..3 {
+  let size=[14.0f64,7.0,3.2][k]
+  let n=[32u64,16,16][k]
+  let left=[64u64,0,16][k]
+  let top=[0u64,32,32][k]
+  let mid=n.to_f64()/2.0-0.5
+  for y in 0..n {
+   for x in 0..n {
+    let u=(x.to_f64()-mid)/size
+    let v=(y.to_f64()-mid)/size
+    let r=std.f64.sqrt(u*u*1.35+v*v)
+    let c:u64=if r>1.0 {0} else if v<0.0-0.78 || v>0.8 {5} else if r<0.35 {1} else if r<0.62 {2} else if r<0.86 {3} else {4}
+    if k==0 && c!=0 && c<5 && ((x+100-whole(mid).to_u64())%6==0) && r>0.4 {c=4}
+    if c!=0 {dot4(mut rom,at,left+x,top+y,c)}
+   }
+  }
+ }
+ let rows:Vec<u64> = [0x7b6f,0x2c97,0x73e7,0x73cf,0x5bc9,0x79cf,0x79ef,0x7252,0x7bef,0x7bcf]
+ for d in 0..10 {
+  let left=(d%8)*16
+  let top=48+(d/8)*16
+  // Three by five squares with a shadow below and to the right.
+  for y in 0..16 {
+   for x in 0..10 {
+    let on=x<9 && y<15 && ((rows[d]>>(14-(y/3)*3-x/3))&1)!=0
+    let under=x>0 && y>0 && ((rows[d]>>(14-((y-1)/3)*3-(x-1)/3))&1)!=0
+    if on || under {dot4(mut rom,at,left+x+1,top+y,if on {if y<6 {1} else {2}} else {3})}
+   }
+  }
+ }
+}
+priv fn paintBox(mut rom:Vec<u8>,at:u64) {
+ let put=[
+  // Floor: two greens, lines, pond rim, flowers and water.
+  [1u64,2,8,8],[2,2,9,8],[3,3,10,9],[4,2,8,9],[5,3,12,10],[6,3,13,10],[7,4,14,11],[8,3,12,11],[16,6,20,20],[17,14,30,28],[18,20,16,12],[19,12,10,10],[20,31,30,16],[21,30,14,18],
+  // Sky.
+  [65,31,31,31],[66,18,20,28],[67,30,29,24],[68,25,24,20],[69,21,20,22],[70,7,8,17],[71,11,13,23],[72,3,7,11],[73,6,13,16],[74,3,8,12],
+  // Glider, then lantern, then digits.
+  [130,31,31,31],[131,26,28,31],[132,20,23,30],[133,10,12,20],[134,31,24,10],[135,28,10,12],[136,31,31,18],
+  [145,31,31,26],[146,31,29,14],[147,31,21,7],[148,27,11,5],[149,12,6,6],
+  [161,31,31,31],[162,28,29,31],[163,8,6,14]
+ ]
+ for e in put {putPair(mut rom,at+e[0]*2,color15(e[1],e[2],e[3]))}
+ for i in 0..10 {putPair(mut rom,at+(24+i)*2,color15(4+(9-i)*2,12+(9-i)*2,22+(9-i)))}
+}
+// How the floor looks on each line for 17 headings, how the console moves on
+// it, and where things in the distance belong.
+priv fn floorShape(mut rom:Vec<u8>) {
+ for g in 0..17 {
+  let turn=(g.to_f64()-8.0)*0.044
+  let s=std.f64.sin(turn)
+  let c=std.f64.cos(turn)
+  putPair(mut rom,0x7000+g*2,whole(s*256.0))
+  putPair(mut rom,0x7040+g*2,whole(c*256.0))
+  let at:u64=0x10000+g*910
+  putPair(mut rom,0x7080+g*2,(0x8000+g*910).to_i64())
+  for k in 0..2 {
+   let t=at+k*455
+   rom[t]=112
+   rom[t+5]=0xf0
+   for r in 0..112 {
+    let y=r.to_f64()+113.0
+    let scale=60.0/(y-104.0)
+    let ahead=scale*160.0-80.0
+    let m=y-100.0
+    let a=if k==0 {scale*c} else {scale*s}
+    let b=if k==0 {ahead*s/m} else {0.0-ahead*c/m}
+    putPair(mut rom,t+6+r*4,whole(a*256.0))
+    putPair(mut rom,t+8+r*4,whole(b*256.0))
+   }
+  }
+  for t in 0..128 {
+   let d=t.to_f64()*8.0
+   let y=9600.0/(d+80.0)
+   putPair(mut rom,0x1a700+(g*128+t)*2,whole(0.0-d*s*y/60.0))
+   if g==0 {
+    rom[0x1a400+t]=whole(y*64.0/60.0).to_u8()
+    putPair(mut rom,0x1a500+t*2,whole(104.0+y))
+   }
+  }
+ }
+}
+priv fn hazeTable(mut rom:Vec<u8>,at:u64) {
+ rom[at]=0xf0
+ for y in 0..112 {
+  rom[at+1+y*2]=(0x80+5+y*17/112).to_u8()
+  rom[at+2+y*2]=(0x20+y*y*13/12544).to_u8()
+ }
+ rom[at+225]=0xb0
+ for y in 0..48 {
+  let left=47-y
+  rom[at+226+y*2]=(0x80+left*left*20/2209).to_u8()
+  rom[at+227+y*2]=(0x20+left*left*11/2209).to_u8()
+ }
+ rom[at+322]=1
+ rom[at+323]=0xe0
+ rom[at+324]=0xe0
+}
+// A program for the sound processor that passes settings on to its chip, and
+// three short waves.
+priv fn waves(mut rom:Vec<u8>,at:u64) {
+ let code:Vec<u8> = [0xf8,0xf4,0x3e,0xf4,0xf0,0xfc,0xf8,0xf4,0xe4,0xf5,0xc4,0xf2,0xe4,0xf6,0xc4,0xf3,0xd8,0xf4,0x2f,0xee]
+ for i in 0..code.len() {rom[at+i]=code[i]}
+ for k in 0..3 {
+  let start=0x400+k*18
+  for i in 0..2 {putPair(mut rom,at+0x100+k*4+i*2,start.to_i64())}
+  for i in 0..32 {
+   let turn=i.to_f64()*0.19634954
+   let v=if k==0 {std.f64.sin(turn)+0.2*std.f64.sin(turn*3.0)} else if k==1 {0.7*std.f64.sin(turn)+0.35*std.f64.sin(turn*2.0)+0.2*std.f64.sin(turn*3.0)} else if i<10 {0.8} else {0.0-0.36}
+   let n=low32(whole(v*6.4))&15
+   let b=at+0x200+k*18+(i/16)*9
+   rom[b]=if i<16 {0xc0} else {0xc3}
+   let q=b+1+(i%16)/2
+   rom[q]=(rom[q].to_u64()|(if (i&1)==0 {n<<4} else {n})).to_u8()
+  }
+ }
+}
+// Four chords of sixteen steps: a bass, a broken chord and a tune above.
+priv fn tuneTable(mut rom:Vec<u8>) {
+ for i in 0..256 {rom[0x7100+i]=255}
+ let roots:Vec<u64> = [0,8,3,10]
+ let chords=[[24u64,27,31,34],[20,24,27,31],[27,31,34,38],[22,26,29,34]]
+ let high:Vec<u8> = [
+  43,255,255,41,39,255,36,255,38,255,39,255,36,255,255,255, 44,255,255,43,39,255,36,255,39,255,41,255,43,255,255,255,
+  46,255,255,43,39,255,43,255,41,255,39,255,38,255,255,255, 41,255,255,38,34,255,38,255,39,255,41,255,38,255,34,255]
+ for i in 0..64 {
+  let bar=i/16
+  if i%4==0 {rom[0x7100+i]=(roots[bar]+(if i%8==4 {12} else {0})).to_u8()}
+  rom[0x7180+i]=chords[bar][[0u64,2,1,3,2,1,3,2][i%8]].to_u8()
+  rom[0x7140+i]=high[i]
+ }
+ let hz=55.0
+ for i in 0..60 {
+  putPair(mut rom,0x7200+i*2,whole(hz*4.096))
+  hz*=1.0594630943592953
+ }
+}
+pub fn snesDemo()->Vec<u8> {
+ let rom=Vec.filled<u8>(0x20000,0)
+ let code=superCode()
+ for i in 0..code.len() {rom[i]=code[i]}
+ meadowArt(mut rom,0x8000)
+ floorShape(mut rom)
+ skyArt(mut rom,0x14000)
+ thingArt(mut rom,0x18000)
+ paintBox(mut rom,0x1a000)
+ hazeTable(mut rom,0x1a200)
+ waves(mut rom,0x1c000)
+ tuneTable(mut rom)
+ // The description every cartridge carries, the starting place and the frame interrupt.
+ let title=std.bytes.of_str("LANTERN RUN          ")
+ for i in 0..21 {rom[0x7fc0+i]=title[i]}
+ rom[0x7fd5]=0x20
+ rom[0x7fd7]=7
+ rom[0x7fd9]=1
+ putPair(mut rom,0x7fea,0x8207)
+ putPair(mut rom,0x7ffc,0x8000)
+ putPair(mut rom,0x7fdc,65535)
+ let sum:u64=0
+ for b in rom {sum+=b.to_u64()}
+ putPair(mut rom,0x7fde,(sum&65535).to_i64())
+ putPair(mut rom,0x7fdc,(65535-(sum&65535)).to_i64())
+ rom
+}

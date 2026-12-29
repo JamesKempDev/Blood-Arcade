@@ -1,0 +1,639 @@
+namespace orbit
+
+// Super Nintendo: memory, ports, block transfers, interrupts, cartridges and
+// the frame loop. Time is counted in ticks of the 21.48 MHz crystal. A line
+// has 1364 of them and a memory access takes 6, 8 or 12.
+@derive(std.Json)
+pub struct Snes {
+ cpu:W65=W65{}, apu:Spc=Spc{}, ppu:Sppu=Sppu{}, dsp:Dsp=Dsp{}, gsu:Gsu=Gsu{}, sa:Sa1=Sa1{}, sub:bool=false, fixed:SnParts=SnParts{},
+ ram:Vec<u8> = [], save:Vec<u8> = [],
+ ticks:u64=0, due:u64=0, start:u64=0, line:u64=0, phase:u64=0, bell:u64=NEVER,
+ // Interrupt switches and flags, and the place on the picture to ring at.
+ switches:u64=0, blankNote:bool=false, ringNote:bool=false, bellH:u64=0x1ff, bellV:u64=0x1ff,
+ // Seven numbers for each of the eight transfer channels.
+ dma:Vec<u64> = [], lineOn:u64=0, alive:u64=0, going:u64=0,
+ ramAt:u64=0, mulA:u64=255, divide:u64=65535, quotient:u64=0, product:u64=0, lines:u64=255, fast:bool=false, bus:u64=0,
+ pad:u64=0, pad2:u64=0, strobe:bool=false, shift1:u64=0, shift2:u64=0, auto1:u64=0, auto2:u64=0,
+ european:bool=false, keeps:bool=false, done:bool=false, ended:bool=false, high:u64=0, size:u64=0, changed:bool=false, name:str=""
+}
+// Left out of snapshots.
+@derive(std.Json)
+pub struct SnParts {rom:Vec<u8> = [], map:Vec<u64> = [], pace:Vec<u64> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = [], work:SnLine=SnLine{}}
+pub const SN_CLOCK:u64=21477270
+pub const SN_PAL:u64=21281370
+// Where a page of 8 KB leads: into the cartridge, or one of these.
+const SN_RAM:u64=0x1000000
+const SN_SAVE:u64=0x2000000
+const SN_PORTS:u64=0x3000000
+const SN_NONE:u64=0x4000000
+const SN_DSP:u64=0x5000000
+const SN_CALLS:u64=0x6000000
+const SN_LINE:u64=1364
+const SN_DRAW:u64=560
+const SN_SIDE:u64=1104
+
+// Cartridges. Some files begin with 512 bytes from a copier.
+priv fn snStart(rom:Vec<u8>)->u64 {if rom.len()%1024==512 {512} else {0}}
+priv fn romWord(rom:Vec<u8>,a:u64)->u64 {rom[a].to_u64()|(rom[a+1].to_u64()<<8)}
+// How much the bytes at a look like the description in every cartridge.
+priv fn snScore(rom:Vec<u8>,base:u64,kind:u64)->i64 {
+ if rom.len()<base+0x10000-0x8000 && kind==0 || rom.len()<base+0x40 {return 0-100}
+ let score:i64=0
+ let mode=rom[base+0x15].to_u64()&0xef
+ if (kind==0 && (mode==0x20 || mode==0x22 || mode==0x23)) || (kind==1 && (mode==0x21 || mode==0x2a)) || (kind==2 && mode==0x25) {score+=4}
+ if romWord(rom,base+0x1c)+romWord(rom,base+0x1e)==65535 {score+=5}
+ let reset=romWord(rom,base+0x3c)
+ if reset<0x8000 {return 0-50}
+ let at=if kind==0 {base-0x7fc0+(reset&0x7fff)} else {base-0xffc0+reset}
+ if at<rom.len() {
+  let op=rom[at].to_u64()
+  // Programs nearly always start with one of these.
+  if op==0x78 || op==0x18 || op==0x38 || op==0x9c || op==0x4c || op==0x5c || op==0xc2 || op==0xe2 {score+=4}
+  if op==0 || op==0xff || op==2 || op==0xdb || op==0x42 {score-=6}
+ }
+ let plain=true
+ for i in 0..21 {let c=rom[base+i].to_u64();if c<32 {plain=false}}
+ if plain {score+=2}
+ if rom[base+0x17].to_u64()<14 && rom[base+0x17].to_u64()>6 {score+=1}
+ if rom[base+0x18].to_u64()<9 {score+=1}
+ score
+}
+// 0 for the 32 KB layout, 1 for the 64 KB one, 2 for the large 64 KB one.
+priv fn snLayout(rom:Vec<u8>)->u64 {
+ let a=snScore(rom,0x7fc0,0)
+ let b=snScore(rom,0xffc0,1)
+ let c=snScore(rom,0x40ffc0,2)
+ if c>a && c>b && c>0 {2} else if b>a {1} else {0}
+}
+priv fn snImage(rom:Vec<u8>)->Vec<u8> {
+ let out=rom.slice(snStart(rom),rom.len())
+ while out.len()%32768!=0 {out.push(255)}
+ out
+}
+priv fn headAt(kind:u64)->u64 {if kind==0 {0x7fc0} else if kind==1 {0xffc0} else {0x40ffc0}}
+pub fn snFits(rom:Vec<u8>)->bool {let n=rom.len()-snStart(rom);n>=32768 && n<=8388608}
+// Whether an unnamed file looks like one.
+pub fn isSnes(rom:Vec<u8>)->bool {
+ if !snFits(rom) {return false}
+ let image=snImage(rom)
+ snScore(image,headAt(snLayout(image)),snLayout(image))>=11
+}
+// Whether a cartridge has the maths chip, and which program it carries. The
+// first is in nearly all of them.
+priv fn snMaths(image:Vec<u8>)->u64 {
+ let h=headAt(snLayout(image))
+ let kind=image[h+0x16].to_u64()
+ if kind<3 || kind>5 {return 0}
+ let title=std.text.from_utf8_slice(image[h..h+16]) ?? ""
+ if title.starts_with("DUNGEON MASTER") {2} else if title.starts_with("TOP GEAR 3000") || title.starts_with("PLANETS CHAMP TG") {4} else if image[h]==83 && image[h+1]==68 && image[h+2]>127 {3} else {1}
+}
+priv fn snDraws(image:Vec<u8>)->bool {
+ let h=headAt(snLayout(image))
+ let kind=image[h+0x16].to_u64()
+ kind>=0x13 && kind<0x1b && (image[h+0x15].to_u64()&15)==0
+}
+priv fn snTwin(image:Vec<u8>)->bool {
+ let kind=image[headAt(snLayout(image))+0x16].to_u64()
+ kind>=0x33 && kind<0x37
+}
+// The extra chip a cartridge relies on that is missing here, or nothing.
+pub fn snChip(rom:Vec<u8>)->str {
+ let image=snImage(rom)
+ let h=headAt(snLayout(image))
+ let kind=image[h+0x16].to_u64()
+ let mode=image[h+0x15].to_u64()
+ if (kind&15)<3 {return ""}
+ let k=kind>>4
+ let maths=snMaths(image)
+ if maths==1 || snDraws(image) || snTwin(image) {return ""}
+ if k==0 {if maths>0 {"DSP-$maths"} else {"unknown chip"}} else if k==1 {"Super FX"} else if k==2 {"OBC1"} else if k==3 {"SA-1"} else if k==4 {"S-DD1"} else if k==5 {"S-RTC"} else if k==15 && (mode&15)==10 {"SPC7110"} else if k==15 {"CX4 or ST01x"} else {"unknown chip"}
+}
+pub fn snBoardName(rom:Vec<u8>)->str {
+ let chip=snChip(rom)
+ if !chip.is_empty() {return "$chip, not supported yet"}
+ let image=snImage(rom)
+ let k=snLayout(image)
+ "${if k==0 {"LoROM"} else if k==1 {"HiROM"} else {"ExHiROM"}}${if snMaths(image)==1 {" with DSP"} else if snDraws(image) {" with Super FX"} else if snTwin(image) {" with SA-1"} else {""}}"
+}
+// Whether the cartridge was made for 50 Hz countries.
+pub fn snAbroad(rom:Vec<u8>)->bool {
+ let image=snImage(rom)
+ let c=image[headAt(snLayout(image))+0x19].to_u64()
+ c>=2 && c<=12
+}
+// An image that is not a power of two repeats its last part.
+priv fn snMirror(at:u64,size:u64)->u64 {
+ let a=at
+ let n=size
+ let base:u64=0
+ let bit:u64=0x800000
+ while a>=n {
+  while (a&bit)==0 {bit>>=1}
+  a-=bit
+  if n>bit {n-=bit;base+=bit}
+  bit>>=1
+ }
+ base+a
+}
+priv fn snMap(mut s:Snes) {
+ let n=s.size
+ s.fixed.map=Vec.filled<u64>(2048,SN_NONE)
+ s.fixed.pace=Vec.filled<u64>(2048,8)
+ let saved=s.save.len()
+ for b in 0..256 {
+  let low=b&127
+  for g in 0..8 {
+   let i=b*8+g
+   let at=g*8192
+   if b==0x7e || b==0x7f {s.fixed.map[i]=SN_RAM+(b&1)*65536+at;continue}
+   if low<0x40 {
+    if g==0 {s.fixed.map[i]=SN_RAM;continue}
+    if g<3 {s.fixed.map[i]=SN_PORTS;s.fixed.pace[i]=6;continue}
+    if g==3 {
+     if s.high>0 && saved>0 && low>=0x20 {s.fixed.map[i]=SN_SAVE+((low&31)*8192)%saved}
+     continue
+    }
+   }
+   if s.high==0 {
+    if low>=0x70 && g<4 && saved>0 {s.fixed.map[i]=SN_SAVE+((low&15)*32768+at)%saved}
+    else {s.fixed.map[i]=snMirror((low*32768+(at&0x7fff))%0x400000,n)}
+   } else {
+    let place=(low&63)*65536+at
+    if s.high==2 && b<128 {place+=0x400000}
+    s.fixed.map[i]=snMirror(place%0x800000,n)
+   }
+  }
+ }
+ if s.dsp.there {mapMaths(mut s)}
+ if s.gsu.there {mapDraws(mut s)}
+ if s.sa.there {mapTwin(mut s)}
+ snPace(mut s)
+}
+// With an SA-1 the console sees the cartridge through windows.
+priv fn mapTwin(mut s:Snes) {
+ let saved=s.save.len()
+ let shown=(s.sa.regs[0x24]&31)*8192
+ for b in 0..256 {
+  let low=b&127
+  for g in 0..8 {
+   let i=b*8+g
+   if low<0x40 {
+    if g>3 {s.fixed.map[i]=(saBlock(s,((b>>5)&1)|((b>>6)&2),false)+(b&31)*32768+(g-4)*8192)%s.size}
+    else if g==3 {s.fixed.map[i]=if saved==0 {SN_NONE} else {SN_SAVE+shown%saved}}
+   }
+   else if b>=0xc0 {s.fixed.map[i]=(saBlock(s,(b>>4)&3,true)+(b&15)*65536+g*8192)%s.size}
+   else if low<0x50 {s.fixed.map[i]=if saved==0 {SN_NONE} else {SN_SAVE+((b&15)*65536+g*8192)%saved}}
+   else if low<0x7e {s.fixed.map[i]=SN_NONE}
+  }
+ }
+ s.fixed.map[7]=SN_CALLS
+}
+// The last page of the first bank, where the chip can lead interrupts
+// elsewhere.
+priv fn callRom(s:Snes,a:u64)->u64 {
+ let k=s.sa.regs[9]
+ if (k&16)!=0 {if a==0xffea {return s.sa.regs[12]};if a==0xffeb {return s.sa.regs[13]}}
+ if (k&64)!=0 {if a==0xffee {return s.sa.regs[14]};if a==0xffef {return s.sa.regs[15]}}
+ s.fixed.rom[(s.fixed.map[6]+8192+(a&8191))%s.size].to_u64()
+}
+// With a Super FX both processors share the cartridge and its memory.
+priv fn mapDraws(mut s:Snes) {
+ let saved=s.save.len()
+ for b in 0..256 {
+  let low=b&127
+  for g in 0..8 {
+   let i=b*8+g
+   if low<0x40 {if g==3 {s.fixed.map[i]=SN_SAVE}}
+   else if low<0x60 {s.fixed.map[i]=((low&31)*65536+g*8192)%s.size}
+   else if low==0x70 || low==0x71 {s.fixed.map[i]=SN_SAVE+((low&1)*65536+g*8192)%saved}
+   else if low<0x7e {s.fixed.map[i]=SN_NONE}
+  }
+ }
+}
+priv fn catchDraws(mut s:Snes) {
+ if s.gsu.go && s.keeps {s.changed=true}
+ runGsu(mut s.gsu,s.ticks,s.fixed.rom,mut s.save)
+ if s.gsu.irq {s.cpu.irq=true}
+}
+// The cartridge belongs to the Super FX while it runs. The console then reads
+// a few fixed bytes, which lead its interrupts into its own memory.
+priv fn heldRom(mut s:Snes,m:u64,a:u64)->u64 {
+ catchDraws(mut s)
+ if !s.gsu.go || (s.gsu.screen&16)==0 {return s.fixed.rom[m+(a&8191)].to_u64()}
+ if (a&1)!=0 {return 1}
+ match a&15 {4 => 4, 10 => 8, 14 => 12, _ => 0}
+}
+// The maths chip answers in different places on the two layouts, and on large
+// cartridges.
+priv fn mapMaths(mut s:Snes) {
+ for b in 0..256 {
+  let low=b&127
+  for g in 0..8 {
+   let here=if s.high>0 {low<0x20 && g==3} else if s.size>0x100000 {low>=0x60 && low<0x70 && g<4} else {low>=0x20 && low<0x40 && g>3}
+   if here {s.fixed.map[b*8+g]=SN_DSP}
+  }
+ }
+}
+priv fn mathsStatus(s:Snes,a:u64)->bool {let r=a&0xffff;if s.high>0 {r>=0x7000} else if s.size>0x100000 {r>=0x4000} else {r>=0xc000}}
+// The upper half of memory can run faster on cartridges made for it.
+pub fn snPace(mut s:Snes) {
+ let n:u64=if s.fast {6} else {8}
+ for b in 128..256 {for g in 0..8 {if g>=4 || b>=0xc0 {s.fixed.pace[b*8+g]=n}}}
+}
+pub fn loadSnes(mut s:Snes,rom:Vec<u8>)->bool {
+ if !snFits(rom) || !snChip(rom).is_empty() {return false}
+ let image=snImage(rom)
+ let high=snLayout(image)
+ let h=headAt(high)
+ let k=image[h+0x18].to_u64()
+ let saved:u64=if k>0 && k<9 && (image[h+0x16].to_u64()&15)>0 {1024<<k} else {0}
+ let kind=image[h+0x16].to_u64()
+ let draws=snDraws(image)
+ // A Super FX says how much memory it has in another place, or not at all.
+ if draws {let n=image[h-3].to_u64();saved=if image[h+0x1a]==0x33 && n>0 && n<8 {1024<<n} else {32768}}
+ let keeps=saved>0 && (if draws {kind==0x15 || kind==0x1a} else {(kind&15)!=1 && (kind&15)!=4})
+ s=Snes{apu:freshSpc(),ppu:freshSppu(),ram:Vec.filled<u8>(131072,0x55),save:Vec.filled<u8>(saved,255),dma:Vec.filled<u64>(56,255),high:high,size:image.len(),dsp:if snMaths(image)==1 {freshDsp()} else {Dsp{}},gsu:if draws {freshGsu()} else {Gsu{}},sa:if snTwin(image) {freshSa()} else {Sa1{}},keeps:keeps,
+ fixed:SnParts{rom:move image,pixels:Vec.filled<u32>(256*224,0xff000000),work:freshLine()}}
+ snMap(mut s)
+ s.cpu.pc=snPeek(s,0xfffc)|(snPeek(s,0xfffd)<<8)
+ s.due=SN_DRAW
+ true
+}
+pub fn hasSave(s:Snes)->bool {s.keeps}
+// Looks at a byte without any effect.
+pub fn snPeek(s:Snes,a:u64)->u64 {
+ let m=s.fixed.map[a>>13]
+ let low=a&8191
+ if m<SN_RAM {s.fixed.rom[m+low].to_u64()} else if m<SN_SAVE {s.ram[m-SN_RAM+low].to_u64()} else if m<SN_PORTS {s.save[(m-SN_SAVE+low)%s.save.len()].to_u64()} else if m==SN_CALLS {callRom(s,a&0xffff)} else {s.bus}
+}
+
+// The bus as the processor sees it.
+pub fn snRead(mut s:Snes,a:u64)->u64 {
+ if s.sub {return saRead(mut s,a)}
+ let i=a>>13
+ s.ticks+=s.fixed.pace[i]
+ if s.ticks>=s.due {snCatch(mut s)}
+ let m=s.fixed.map[i]
+ let v=if m<SN_RAM {if s.gsu.go {heldRom(mut s,m,a)} else {s.fixed.rom[m+(a&8191)].to_u64()}} else if m<SN_SAVE {s.ram[m-SN_RAM+(a&8191)].to_u64()} else {snGet(mut s,m,a)}
+ s.bus=v
+ v
+}
+pub fn snWrite(mut s:Snes,a:u64,v:u64) {
+ if s.sub {saWrite(mut s,a,v);return}
+ let i=a>>13
+ s.ticks+=s.fixed.pace[i]
+ if s.ticks>=s.due {snCatch(mut s)}
+ s.bus=v
+ snPut(mut s,s.fixed.map[i],a,v)
+}
+pub fn snIdle(mut s:Snes) {
+ if s.sub {s.ticks+=2;return}
+ s.ticks+=6
+ if s.ticks>=s.due {snCatch(mut s)}
+}
+// Nothing to do until something happens.
+pub fn snSleep(mut s:Snes) {
+ if s.sub {if s.ticks<s.sa.goal {s.ticks=s.sa.goal};return}
+ if s.ticks<s.due {s.ticks=s.due}
+ snCatch(mut s)
+}
+priv fn snGet(mut s:Snes,m:u64,a:u64)->u64 {
+ if m<SN_RAM {if s.gsu.go {return heldRom(mut s,m,a)};return s.fixed.rom[m+(a&8191)].to_u64()}
+ if m<SN_SAVE {return s.ram[m-SN_RAM+(a&8191)].to_u64()}
+ if m<SN_PORTS && s.gsu.go {catchDraws(mut s)}
+ if m<SN_PORTS && s.sa.there {
+  runSa(mut s)
+  if s.sa.tiles {return saTile(s,m-SN_SAVE+(a&8191))}
+ }
+ if m==SN_CALLS {return callRom(s,a&0xffff)}
+ if m<SN_PORTS {return s.save[(m-SN_SAVE+(a&8191))%s.save.len()].to_u64()}
+ if m==SN_DSP {let k=mathsStatus(s,a);return dspRead(mut s.dsp,k)}
+ if m==SN_PORTS {
+  let r=a&0xffff
+  if r>=0x2100 && r<0x2200 {return sideRead(mut s,r&255)}
+  if s.sa.there && r>=0x2200 && r<0x3800 {
+   if r<0x2400 {return saSeen(mut s,r&511)}
+   if r<0x3000 {return s.bus}
+   runSa(mut s)
+   return s.sa.ram[r&2047].to_u64()
+  }
+  if s.gsu.there && r>=0x3000 && r<0x3300 {
+   catchDraws(mut s)
+   let v=gsuRead(mut s.gsu,r)
+   if r==0x3031 {snRing(mut s)}
+   return v
+  }
+  if r>=0x4000 {return snPort(mut s,r)}
+ }
+ s.bus
+}
+priv fn snPut(mut s:Snes,m:u64,a:u64,v:u64) {
+ if m<SN_RAM {return}
+ if m<SN_SAVE {s.ram[m-SN_RAM+(a&8191)]=v.to_u8();return}
+ if m<SN_PORTS {
+  if s.gsu.go {catchDraws(mut s)}
+  if s.sa.there {runSa(mut s)}
+  let k=(m-SN_SAVE+(a&8191))%s.save.len()
+  if s.save[k]!=v.to_u8() {s.save[k]=v.to_u8();s.changed=true}
+  return
+ }
+ if m==SN_DSP {if !mathsStatus(s,a) {dspWrite(mut s.dsp,v)};return}
+ if m==SN_PORTS {
+  let r=a&0xffff
+  if r>=0x2100 && r<0x2200 {sideWrite(mut s,r&255,v)}
+  else if s.sa.there && r>=0x2200 && r<0x3800 {
+   if r<0x2400 {saTold(mut s,r&511,v)} else if r>=0x3000 {runSa(mut s);s.sa.ram[r&2047]=v.to_u8()}
+  }
+  else if s.gsu.there && r>=0x3000 && r<0x3300 {catchDraws(mut s);gsuWrite(mut s.gsu,r,v,s.fixed.rom)}
+  else if r>=0x4000 {snPortSet(mut s,r,v)}
+ }
+}
+priv fn runSound(mut s:Snes) {
+ // The sound computer has a clock of its own, 1.024 MHz.
+ let to=s.ticks*128000/(if s.european {2660171} else {2684659})
+ runSpc(mut s.apu,to,mut s.fixed.pcm)
+}
+priv fn snH(s:Snes)->u64 {if s.ticks>s.start {s.ticks-s.start} else {0}}
+priv fn latchPlace(mut s:Snes) {
+ let h=snH(s)/4
+ s.ppu.seenH=if h>340 {340} else {h}
+ s.ppu.seenV=s.line
+ s.ppu.latched=true
+}
+// The small bus of the picture and sound chips.
+priv fn sideRead(mut s:Snes,r:u64)->u64 {
+ if r<0x40 {
+  if r==0x37 {if (s.lines&128)!=0 {latchPlace(mut s)};return s.bus}
+  return sppuRead(mut s.ppu,r,s.bus,s.european)
+ }
+ if r<0x80 {runSound(mut s);return s.apu.outbox[r&3]}
+ if r==0x80 {let v=s.ram[s.ramAt].to_u64();s.ramAt=(s.ramAt+1)&0x1ffff;return v}
+ s.bus
+}
+priv fn sideWrite(mut s:Snes,r:u64,v:u64) {
+ if r<0x40 {sppuWrite(mut s.ppu,r,v);return}
+ if r<0x80 {runSound(mut s);s.apu.inbox[r&3]=v;return}
+ if r==0x80 {s.ram[s.ramAt]=v.to_u8();s.ramAt=(s.ramAt+1)&0x1ffff}
+ else if r==0x81 {s.ramAt=(s.ramAt&0x1ff00)|v}
+ else if r==0x82 {s.ramAt=(s.ramAt&0x100ff)|(v<<8)}
+ else if r==0x83 {s.ramAt=(s.ramAt&0xffff)|((v&1)<<16)}
+}
+priv fn snRows(s:Snes)->u64 {if (s.ppu.regs[16]&4)!=0 {239} else {224}}
+priv fn padBit(mut w:u64,held:u64,strobe:bool)->u64 {
+ if strobe {return held>>15}
+ let v=(w>>15)&1
+ w=((w<<1)|1)&65535
+ v
+}
+priv fn snPort(mut s:Snes,r:u64)->u64 {
+ if r<0x4200 {
+  // This corner of memory is slower than the rest.
+  s.ticks+=6
+  if r==0x4016 {return (s.bus&0xfc)|padBit(mut s.shift1,s.pad,s.strobe)}
+  if r==0x4017 {return (s.bus&0xe0)|0x1c|padBit(mut s.shift2,s.pad2,s.strobe)}
+  return s.bus
+ }
+ if r>=0x4300 && r<0x4380 {
+  let c=((r>>4)&7)*7
+  let k=r&15
+  return if k==0 {s.dma[c]} else if k==1 {s.dma[c+1]} else if k==2 {s.dma[c+2]&255} else if k==3 {(s.dma[c+2]>>8)&255} else if k==4 {s.dma[c+2]>>16}
+  else if k==5 {s.dma[c+3]&255} else if k==6 {s.dma[c+3]>>8} else if k==7 {s.dma[c+4]} else if k==8 {s.dma[c+5]&255} else if k==9 {s.dma[c+5]>>8} else if k==10 {s.dma[c+6]} else {s.bus}
+ }
+ match r {
+  0x4210 => {let v=(s.bus&0x70)|2|flag(s.blankNote,128);s.blankNote=false;v},
+  0x4211 => {let v=(s.bus&127)|flag(s.ringNote,128);s.ringNote=false;snRing(mut s);v},
+  0x4212 => {
+   let h=snH(s)
+   let last=snRows(s)
+   (s.bus&0x3e)|flag(s.line>last,128)|flag(h<4 || h>=1096,64)|flag((s.switches&1)!=0 && s.line>last && s.line<last+4,1)
+  },
+  0x4213 => s.lines,
+  0x4214 => s.quotient&255, 0x4215 => s.quotient>>8, 0x4216 => s.product&255, 0x4217 => s.product>>8,
+  0x4218 => s.auto1&255, 0x4219 => s.auto1>>8, 0x421a => s.auto2&255, 0x421b => s.auto2>>8,
+  0x421c => 0, 0x421d => 0, 0x421e => 0, 0x421f => 0,
+  _ => s.bus
+ }
+}
+priv fn snPortSet(mut s:Snes,r:u64,v:u64) {
+ if r<0x4200 {
+  s.ticks+=6
+  if r==0x4016 {
+   let on=(v&1)!=0
+   if s.strobe && !on {s.shift1=s.pad;s.shift2=s.pad2}
+   s.strobe=on
+  }
+  return
+ }
+ if r>=0x4300 && r<0x4380 {
+  let c=((r>>4)&7)*7
+  let k=r&15
+  if k==0 {s.dma[c]=v} else if k==1 {s.dma[c+1]=v} else if k==2 {s.dma[c+2]=(s.dma[c+2]&0xffff00)|v} else if k==3 {s.dma[c+2]=(s.dma[c+2]&0xff00ff)|(v<<8)} else if k==4 {s.dma[c+2]=(s.dma[c+2]&0xffff)|(v<<16)}
+  else if k==5 {s.dma[c+3]=(s.dma[c+3]&0xff00)|v} else if k==6 {s.dma[c+3]=(s.dma[c+3]&255)|(v<<8)} else if k==7 {s.dma[c+4]=v} else if k==8 {s.dma[c+5]=(s.dma[c+5]&0xff00)|v} else if k==9 {s.dma[c+5]=(s.dma[c+5]&255)|(v<<8)} else if k==10 {s.dma[c+6]=v}
+  return
+ }
+ match r {
+  0x4200 => {
+   let was=s.switches
+   s.switches=v
+   if (v&128)!=0 && (was&128)==0 && s.blankNote {s.cpu.nmi=true}
+   if (v&48)==0 {s.ringNote=false;snRing(mut s)}
+   setBell(mut s)
+  },
+  0x4201 => {if (s.lines&128)!=0 && (v&128)==0 {latchPlace(mut s)};s.lines=v},
+  0x4202 => {s.mulA=v},
+  0x4203 => {s.product=s.mulA*v;s.quotient=v},
+  0x4204 => {s.divide=(s.divide&0xff00)|v}, 0x4205 => {s.divide=(s.divide&255)|(v<<8)},
+  0x4206 => {if v==0 {s.quotient=65535;s.product=s.divide} else {s.quotient=s.divide/v;s.product=s.divide%v}},
+  0x4207 => {s.bellH=(s.bellH&256)|v;setBell(mut s)}, 0x4208 => {s.bellH=(s.bellH&255)|((v&1)<<8);setBell(mut s)},
+  0x4209 => {s.bellV=(s.bellV&256)|v;setBell(mut s)}, 0x420a => {s.bellV=(s.bellV&255)|((v&1)<<8);setBell(mut s)},
+  0x420b => {if v!=0 {snMove(mut s,v)}},
+  0x420c => {s.lineOn=v},
+  0x420d => {let on=(v&1)!=0;if on!=s.fast {s.fast=on;snPace(mut s)}},
+  _ => {}
+ }
+}
+
+// Block transfers. Each channel has its settings, the port, the address, the
+// count or indirect address, its bank, the table address and the line count.
+priv fn portStep(mode:u64,k:u64)->u64 {
+ let how:Vec<u64> = [0,0x1010,0,0x1100,0x3210,0x1010,0,0x1100]
+ (how[mode]>>((k&3)*4))&15
+}
+// A byte on the large bus during a transfer, which cannot reach its own ports.
+priv fn farRead(mut s:Snes,a:u64)->u64 {
+ let m=s.fixed.map[a>>13]
+ if m==SN_PORTS {let r=a&0xffff;if (r>=0x2100 && r<0x2200) || (r>=0x4300 && r<0x4380) || r==0x420b || r==0x420c {return s.bus}}
+ let v=snGet(mut s,m,a)
+ s.bus=v
+ v
+}
+priv fn farWrite(mut s:Snes,a:u64,v:u64) {
+ let m=s.fixed.map[a>>13]
+ if m==SN_PORTS {let r=a&0xffff;if (r>=0x2100 && r<0x2200) || (r>=0x4300 && r<0x4380) || r==0x420b || r==0x420c {return}}
+ snPut(mut s,m,a,v)
+}
+priv fn haulByte(mut s:Snes,how:u64,port:u64,a:u64) {
+ let work=port==0x80 && s.fixed.map[a>>13]>=SN_RAM && s.fixed.map[a>>13]<SN_SAVE
+ if (how&128)==0 {
+  let v=farRead(mut s,a)
+  if !work {sideWrite(mut s,port,v)}
+ } else {
+  let v=if work {s.bus} else {sideRead(mut s,port)}
+  farWrite(mut s,a,v)
+ }
+}
+priv fn snMove(mut s:Snes,mask:u64) {
+ s.ticks+=16
+ s.going=mask
+ for i in 0..8 {
+  if ((s.going>>i)&1)==0 {continue}
+  let c=i*7
+  s.ticks+=8
+  let how=s.dma[c]
+  let by:u64=if (how&8)!=0 {0} else if (how&16)!=0 {65535} else {1}
+  let bank=s.dma[c+2]&0xff0000
+  let k:u64=0
+  while true {
+   s.ticks+=8
+   if s.ticks>=s.due {snCatch(mut s)}
+   let a=s.dma[c+2]&65535
+   haulByte(mut s,how,(s.dma[c+1]+portStep(how&7,k))&255,bank|a)
+   k+=1
+   s.dma[c+2]=bank|((a+by)&65535)
+   s.dma[c+3]=(s.dma[c+3]+65535)&65535
+   // The line transfers can take a channel away.
+   if s.dma[c+3]==0 || ((s.going>>i)&1)==0 {break}
+  }
+ }
+ s.going=0
+}
+// Line transfers: settings that change on every line, from a table.
+priv fn lineLoad(mut s:Snes,i:u64) {
+ let c=i*7
+ let bank=s.dma[c+2]&0xff0000
+ let n=farRead(mut s,bank|s.dma[c+5])
+ s.dma[c+6]=n
+ s.dma[c+5]=(s.dma[c+5]+1)&65535
+ s.ticks+=8
+ if (s.dma[c]&64)!=0 {
+  let lo=farRead(mut s,bank|s.dma[c+5])
+  let hi=farRead(mut s,bank|((s.dma[c+5]+1)&65535))
+  s.dma[c+3]=lo|(hi<<8)
+  s.dma[c+5]=(s.dma[c+5]+2)&65535
+  s.ticks+=16
+ }
+ if n==0 {s.alive&=255-(1<<i);s.alive&=65535-(256<<i)} else {s.alive|=256<<i}
+}
+// The low half of alive says which channels still run, the upper one which
+// have something to send on the next line.
+priv fn lineBegin(mut s:Snes) {
+ s.alive=s.lineOn
+ if s.lineOn==0 {return}
+ s.ticks+=18
+ s.going&=255-s.lineOn
+ for i in 0..8 {
+  if ((s.lineOn>>i)&1)==0 {continue}
+  s.dma[i*7+5]=s.dma[i*7+2]&65535
+  lineLoad(mut s,i)
+ }
+}
+priv fn lineMoves(mut s:Snes) {
+ let on=s.alive&s.lineOn&255
+ if on==0 {return}
+ s.ticks+=18
+ s.going&=255-on
+ let sizes:Vec<u64> = [1,2,2,4,4,4,2,4]
+ for i in 0..8 {
+  if ((on>>i)&1)==0 || ((s.alive>>(8+i))&1)==0 {continue}
+  let c=i*7
+  let how=s.dma[c]
+  let direct=(how&64)==0
+  let bank=if direct {s.dma[c+2]&0xff0000} else {s.dma[c+4]<<16}
+  for k in 0..sizes[how&7] {
+   let at=if direct {c+5} else {c+3}
+   let a=s.dma[at]
+   s.dma[at]=(a+1)&65535
+   s.ticks+=8
+   haulByte(mut s,how,(s.dma[c+1]+portStep(how&7,k))&255,bank|a)
+  }
+ }
+ for i in 0..8 {
+  if ((on>>i)&1)==0 {continue}
+  s.ticks+=8
+  let c=i*7
+  let n=(s.dma[c+6]+255)&255
+  s.dma[c+6]=n
+  if (n&127)==0 {lineLoad(mut s,i)} else if (n&128)!=0 {s.alive|=256<<i} else {s.alive&=65535-(256<<i)}
+ }
+}
+
+// Time. A line has four stops: its drawing, its side border, and its end.
+priv fn setBell(mut s:Snes) {
+ let how=(s.switches>>4)&3
+ s.bell=NEVER
+ if how!=0 && (how==1 || s.line==s.bellV) {
+  let at=s.start+if how==2 {10} else {s.bellH*4+14}
+  if (how==2 || s.bellH<340) && at>=s.ticks {s.bell=at}
+ }
+ snDue(mut s)
+}
+priv fn snDue(mut s:Snes) {
+ let at=s.start+if s.phase==0 {SN_DRAW} else if s.phase==1 {SN_SIDE} else {SN_LINE}
+ s.due=if s.bell<at {s.bell} else {at}
+}
+priv fn snCatch(mut s:Snes) {
+ if s.sa.on {runSa(mut s)}
+ if s.gsu.go {catchDraws(mut s)}
+ while s.ticks>=s.due {
+  if s.bell<=s.ticks && s.due==s.bell {
+   s.bell=NEVER
+   s.ringNote=true
+   s.cpu.irq=true
+  } else if s.phase==0 {
+   s.phase=1
+   // The memory chips need a rest on every line.
+   s.ticks+=40
+   if s.line>=1 && s.line<=snRows(s) {sppuLine(mut s.ppu,mut s.fixed.work,s.line-1)}
+  } else if s.phase==1 {
+   s.phase=2
+   if s.line<=snRows(s) {lineMoves(mut s)}
+  } else {snNextLine(mut s)}
+  snDue(mut s)
+ }
+}
+priv fn snNextLine(mut s:Snes) {
+ s.start+=SN_LINE
+ s.phase=0
+ s.line+=1
+ let laced=(s.ppu.regs[16]&1)!=0
+ let count:u64=(if s.european {312} else {262})+flag(laced && !s.ppu.field,1)
+ let last=snRows(s)
+ if s.line>=count {
+  s.line=0
+  s.ended=false
+  s.ppu.field= !s.ppu.field
+  s.blankNote=false
+  s.ppu.many=false
+  s.ppu.late=false
+  sppuStart(mut s.ppu)
+  lineBegin(mut s)
+ } else if s.line>last && !s.ended {
+  // A game may change the height meanwhile, so look for the first such line.
+  s.ended=true
+  s.done=true
+  s.blankNote=true
+  if (s.switches&128)!=0 {s.cpu.nmi=true}
+  if !s.ppu.blank {s.ppu.oamAt=s.ppu.oamSet}
+ }
+ setBell(mut s)
+}
+pub fn snFrame(mut s:Snes) {
+ s.fixed.pcm.clear()
+ // The controllers are read by the console itself as the picture ends.
+ if (s.switches&1)!=0 {s.auto1=s.pad;s.auto2=s.pad2}
+ s.done=false
+ while !s.done {step65(mut s)}
+ runSound(mut s)
+ paintSnes(mut s)
+}
+pub fn paintSnes(mut s:Snes) {s.fixed.pixels=snPicture(s.ppu,s.fixed.work.rgb)}

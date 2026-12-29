@@ -1,0 +1,284 @@
+namespace orbit
+
+// SA-1: a second processor of the same kind as the console's, almost three
+// times as fast, on the cartridge. With it come 2 KB of quick memory, a unit
+// for sums, one that reads numbers of any width, timers, and transfers that
+// turn plain pictures into the console's tiles. The two processors share w65:
+// while this one runs, its registers trade places with the console's.
+@derive(std.Json)
+pub struct Sa1 {
+ there:bool=false, on:bool=false, cpu:W65=W65{}, ticks:u64=0, goal:u64=0, bus:u64=0,
+ // Everything written to 2200 to 225F, and the quick memory.
+ regs:Vec<u64> = [], ram:Vec<u8> = [],
+ // What each side was told and has not cleared: the console, the chip.
+ bell:u64=0, call:u64=0,
+ sum:u64=0, over:bool=false, bit:u64=0, base:u64=0, seen:u64=0, heldH:u64=0, heldV:u64=0, tiles:bool=false, row:u64=0
+}
+pub fn freshSa()->Sa1 {
+ let r=Vec.filled<u64>(96,0)
+ r[0]=0x20
+ for i in 0..4 {r[0x20+i]=i}
+ Sa1{there:true,regs:r,ram:Vec.filled<u8>(2048,0)}
+}
+priv fn saWord(s:Snes,r:u64)->u64 {s.sa.regs[r]|(s.sa.regs[r+1]<<8)}
+priv fn saLong(s:Snes,r:u64)->u64 {saWord(s,r)|(s.sa.regs[r+2]<<16)}
+// The megabyte that shows in one of the eight windows.
+pub fn saBlock(s:Snes,i:u64,whole:bool)->u64 {
+ let v=s.sa.regs[0x20+i]
+ if whole || v>127 {(v&7)<<20} else {i<<20}
+}
+priv fn saRom(s:Snes,a:u64)->u64 {
+ let at=if a>=0xc00000 {saBlock(s,(a>>20)&3,true)|(a&0xfffff)} else {saBlock(s,((a>>21)&1)|((a>>22)&2),false)|((a>>1)&0xf8000)|(a&0x7fff)}
+ s.fixed.rom[at%s.size].to_u64()
+}
+priv fn tradeCpu(mut s:Snes) {
+ let c=s.cpu.clone()
+ s.cpu=s.sa.cpu.clone()
+ s.sa.cpu=c
+ let t=s.ticks
+ s.ticks=s.sa.ticks
+ s.sa.ticks=t
+ s.sub= !s.sub
+}
+// Lets the chip catch up with the console.
+pub fn runSa(mut s:Snes) {
+ if s.sub {return}
+ if !s.sa.on {s.sa.ticks=s.ticks;return}
+ if s.sa.ticks>=s.ticks {return}
+ s.sa.goal=s.ticks
+ tradeCpu(mut s)
+ while s.ticks<s.sa.goal {
+  s.cpu.irq=(s.sa.call&s.sa.regs[10]&0xe0)!=0
+  if !s.cpu.irq && s.cpu.waits && !s.cpu.nmi && (s.sa.regs[16]&3)!=0 {s.ticks+=16} else {step65(mut s)}
+  if (s.sa.regs[16]&3)!=0 {saClock(mut s)}
+ }
+ tradeCpu(mut s)
+ if s.keeps {s.changed=true}
+ snRing(mut s)
+}
+// Whether something wants to interrupt the console.
+pub fn snRing(mut s:Snes) {s.cpu.irq=s.ringNote || s.gsu.irq || (s.sa.there && (s.sa.bell&s.sa.regs[1]&0xa0)!=0)}
+priv fn saTime(s:Snes)->u64 {
+ if (s.sa.regs[16]&128)!=0 {return (s.ticks-s.sa.base)%0x100000}
+ let frame:u64=if s.european {312*SN_LINE} else {262*SN_LINE}
+ (s.line*SN_LINE+frame+s.ticks-s.start)%frame
+}
+priv fn saClock(mut s:Snes) {
+ let mode=s.sa.regs[16]
+ let now=saTime(s)
+ let was=s.sa.seen
+ s.sa.seen=now
+ let row:u64=if mode>127 {2048} else {SN_LINE}
+ let h=if (mode&1)!=0 {(saWord(s,0x12)&511)*4} else {0}
+ let hit=if (mode&2)!=0 {
+  let at=(saWord(s,0x14)&511)*row+h
+  if now>=was {was<at && at<=now} else {at>was || at<=now}
+ } else {(was+row-h%row)/row!=(now+row-h%row)/row}
+ if hit {s.sa.call|=64}
+}
+pub fn saRead(mut s:Snes,a:u64)->u64 {
+ s.ticks+=2
+ let v=saGet(mut s,a)
+ s.sa.bus=v
+ v
+}
+priv fn saGet(mut s:Snes,a:u64)->u64 {
+ let o=a&0xffff
+ if (a&0x400000)==0 {
+  if o>=0x8000 {
+   if o>=0xffea && a<0x10000 {
+    if o==0xffea || o==0xfffa {return s.sa.regs[5]}
+    if o==0xffeb || o==0xfffb {return s.sa.regs[6]}
+    if o==0xffee || o==0xfffe {return s.sa.regs[7]}
+    if o==0xffef || o==0xffff {return s.sa.regs[8]}
+   }
+   return saRom(s,a)
+  }
+  if o<0x800 || (o>=0x3000 && o<0x3800) {return s.sa.ram[o&2047].to_u64()}
+  if o>=0x2200 && o<0x2400 {return saPort(mut s,o&511)}
+  if o>=0x6000 {return saveByte(mut s,saWindow(s,o))}
+  return s.sa.bus
+ }
+ if a>=0xc00000 {return saRom(s,a)}
+ if a<0x500000 {return saveByte(mut s,a&0xfffff)}
+ if a>=0x600000 && a<0x700000 {return saveByte(mut s,0x1000000|(a&0xfffff))}
+ s.sa.bus
+}
+priv fn saWindow(s:Snes,o:u64)->u64 {let k=s.sa.regs[0x25];if k>127 {0x1000000|((k&127)<<13)|(o&8191)} else {((k&31)<<13)|(o&8191)}}
+// The large memory, as bytes or as single dots of two or four bits.
+priv fn saveByte(mut s:Snes,a:u64)->u64 {
+ s.ticks+=2
+ let n=s.save.len()
+ if n==0 {return s.sa.bus}
+ if a<0x1000000 {return s.save[a%n].to_u64()}
+ let k=a&0xfffff
+ if s.sa.regs[0x3f]>127 {(s.save[(k>>2)%n].to_u64()>>((k&3)*2))&3} else {(s.save[(k>>1)%n].to_u64()>>((k&1)*4))&15}
+}
+priv fn savePut(mut s:Snes,a:u64,v:u64) {
+ s.ticks+=2
+ let n=s.save.len()
+ if n==0 {return}
+ if a<0x1000000 {s.save[a%n]=v.to_u8();return}
+ let k=a&0xfffff
+ let two=s.sa.regs[0x3f]>127
+ let at=if two {(k>>2)%n} else {(k>>1)%n}
+ let by=if two {(k&3)*2} else {(k&1)*4}
+ let m:u64=if two {3} else {15}
+ s.save[at]=((s.save[at].to_u64()&(255^(m<<by)))|((v&m)<<by)).to_u8()
+}
+pub fn saWrite(mut s:Snes,a:u64,v:u64) {
+ s.ticks+=2
+ s.sa.bus=v
+ let o=a&0xffff
+ if (a&0x400000)==0 {
+  if o<0x800 || (o>=0x3000 && o<0x3800) {s.sa.ram[o&2047]=v.to_u8()}
+  else if o>=0x2200 && o<0x2400 {saPortSet(mut s,o&511,v)}
+  else if o>=0x6000 && o<0x8000 {savePut(mut s,saWindow(s,o),v)}
+  return
+ }
+ if a<0x500000 {savePut(mut s,a&0xfffff,v)}
+ else if a>=0x600000 && a<0x700000 {savePut(mut s,0x1000000|(a&0xfffff),v)}
+}
+// The chip's own ports.
+priv fn saPort(mut s:Snes,r:u64)->u64 {
+ match r {
+  0x101 => s.sa.call|(s.sa.regs[0]&15),
+  0x102 => {
+   let t=saTime(s)
+   let row:u64=if s.sa.regs[16]>127 {2048} else {SN_LINE}
+   s.sa.heldH=t%row/4
+   s.sa.heldV=t/row
+   s.sa.heldH&255
+  },
+  0x103 => s.sa.heldH>>8, 0x104 => s.sa.heldV&255, 0x105 => s.sa.heldV>>8,
+  0x106 => s.sa.sum&255, 0x107 => (s.sa.sum>>8)&255, 0x108 => (s.sa.sum>>16)&255, 0x109 => (s.sa.sum>>24)&255, 0x10a => (s.sa.sum>>32)&255,
+  0x10b => flag(s.sa.over,128),
+  0x10c => saStream(mut s)&255,
+  0x10d => {let v=saStream(mut s)>>8;if s.sa.regs[0x58]>127 {s.sa.bit+=saWidth(s)};v},
+  0x10e => 0x23,
+  _ => s.sa.bus
+ }
+}
+priv fn saWidth(s:Snes)->u64 {let n=s.sa.regs[0x58]&15;if n==0 {16} else {n}}
+// Sixteen bits from any place in the cartridge or memory.
+priv fn saStream(mut s:Snes)->u64 {
+ let at=saLong(s,0x59)+(s.sa.bit>>3)
+ let v:u64=0
+ for i in 0..3 {v|=saGet(mut s,(at+i)&0xffffff)<<(i*8)}
+ (v>>(s.sa.bit&7))&0xffff
+}
+priv fn saPortSet(mut s:Snes,r:u64,v:u64) {
+ if r<9 || (r>=0x20 && r<0x25) || r>=0x60 {return}
+ s.sa.regs[r]=v
+ match r {
+  9 => {if v>127 {s.sa.bell|=128}},
+  0x0b => {s.sa.call&=255-(v&0xf0)},
+  0x11 => {s.sa.base=s.ticks;s.sa.seen=0},
+  0x10 => {if v>127 && s.sa.base==0 {s.sa.base=s.ticks};s.sa.seen=saTime(s)},
+  0x30 => {if v<128 {s.sa.row=0}},
+  0x31 => {if v>127 {s.sa.tiles=false}},
+  0x36 => {if (s.sa.regs[0x30]&0xb0)==0xb0 {s.sa.tiles=true;s.sa.bell|=32} else if (s.sa.regs[0x30]&0xa4)==0x80 {saMove(mut s)}},
+  0x37 => {if (s.sa.regs[0x30]&0xa4)==0x84 {saMove(mut s)}},
+  0x47 => dotRow(mut s,0x40),
+  0x4f => dotRow(mut s,0x48),
+  0x50 => {if (v&2)!=0 {s.sa.sum=0}},
+  0x54 => saSum(mut s),
+  0x58 => {if v<128 {s.sa.bit+=saWidth(s)}},
+  0x5b => {s.sa.bit=0},
+  _ => {}
+ }
+}
+priv fn saSum(mut s:Snes) {
+ let a=wide16(saWord(s,0x51))
+ let b=saWord(s,0x53)
+ let mode=s.sa.regs[0x50]&3
+ s.sa.regs[0x53]=0
+ s.sa.regs[0x54]=0
+ if mode==0 {s.sa.sum=low32(a*wide16(b));return}
+ if mode==1 {
+  s.sa.regs[0x51]=0
+  s.sa.regs[0x52]=0
+  if b==0 {s.sa.sum=0;return}
+  // The rest is never negative.
+  let d=b.to_i64()
+  let q=a/d
+  if a-q*d<0 {q-=1}
+  s.sa.sum=(low32(q)&0xffff)|(low32(a-q*d)<<16)
+  return
+ }
+ let p=a*wide16(b)
+ let more=s.sa.sum+(if p<0 {0x10000000000-(0-p).to_u64()} else {p.to_u64()})
+ let was=s.sa.sum
+ s.sa.sum=more&0xffffffffff
+ let own=(if p<0 {1u64} else {0})
+ s.sa.over=(was>>39)==own && (s.sa.sum>>39)!=own
+}
+priv fn saMove(mut s:Snes) {
+ let mode=s.sa.regs[0x30]
+ let from=saLong(s,0x32)
+ let to=saLong(s,0x35)
+ let n=saWord(s,0x38)
+ let source=mode&3
+ for i in 0..n {
+  let v=if source==0 {s.ticks+=2;saGet(mut s,(from+i)&0xffffff)} else if source==1 {saveByte(mut s,(from+i)&0xfffff)} else {s.ticks+=2;s.sa.ram[(from+i)&2047].to_u64()}
+  if (mode&4)!=0 {savePut(mut s,(to+i)&0xfffff,v)} else {s.sa.ram[(to+i)&2047]=v.to_u8()}
+ }
+ s.sa.call|=32
+}
+priv fn saDepth(s:Snes)->u64 {let c=s.sa.regs[0x31]&3;if c==0 {8} else if c==1 {4} else {2}}
+// Eight dots given one by one become a row of a tile.
+priv fn dotRow(mut s:Snes,from:u64) {
+ if (s.sa.regs[0x30]&0xb0)!=0xa0 {return}
+ let deep=saDepth(s)
+ let k=s.sa.row
+ let to=(saWord(s,0x35)&2047&(0xffff-deep*16+1))+((k>>3)&1)*deep*8+(k&7)*2
+ for p in 0..deep {
+  let v:u64=0
+  for i in 0..8 {v|=((s.sa.regs[from+i]>>p)&1)<<(7-i)}
+  s.sa.ram[(to+(p>>1)*16+(p&1))&2047]=v.to_u8()
+ }
+ s.sa.row=(k+1)&15
+}
+// While the console copies a plain picture, it receives tiles instead.
+pub fn saTile(s:Snes,a:u64)->u64 {
+ let deep=saDepth(s)
+ let wide=1u64<<((s.sa.regs[0x31]>>2)&7)
+ let start=saLong(s,0x32)&0xfffff
+ let k=((a&0xfffff)+0x100000-start)&0xfffff
+ let t=k/(deep*8)
+ let in=k%(deep*8)
+ let row=t/wide*8+((in&15)>>1)
+ let at=start+row*wide*deep+t%wide*deep
+ let p=(in>>4)*2+(in&1)
+ let v:u64=0
+ for x in 0..8 {
+  let b=x*deep+p
+  v|=((s.save[(at+(b>>3))%s.save.len()].to_u64()>>(b&7))&1)<<(7-x)
+ }
+ v
+}
+// The console's side of the ports.
+pub fn saSeen(mut s:Snes,r:u64)->u64 {
+ runSa(mut s)
+ if r==0x100 {s.sa.bell|(s.sa.regs[9]&0x5f)} else if r==0x10e {0x23} else {s.bus}
+}
+pub fn saTold(mut s:Snes,r:u64,v:u64) {
+ runSa(mut s)
+ if (r>8 && r<0x20) || (r>0x24 && r!=0x26 && r!=0x28 && r!=0x29) || r>0x29 {return}
+ let was=s.sa.regs[r]
+ s.sa.regs[r]=v
+ if r==0 {
+  if v>127 {s.sa.call|=128}
+  if (v&16)!=0 {s.sa.call|=16;if (s.sa.regs[10]&16)!=0 {s.sa.cpu.nmi=true}}
+  if (was&32)!=0 && (v&32)==0 {s.sa.cpu=W65{pc:saWord(s,3)}}
+  s.sa.ticks=s.ticks
+  s.sa.on=(v&0x60)==0
+ } else if r==2 {s.sa.bell&=255-(v&0xa0)}
+ else if r>=0x20 {snMap(mut s)}
+ snRing(mut s)
+}
+pub fn validSa(d:Sa1)->bool {
+ if d.regs.len()!=96 || d.ram.len()!=2048 || d.row>15 || d.sum>0xffffffffff || d.bit>0xffffffffff || d.base>d.ticks {return false}
+ for v in d.regs {if v>255 {return false}}
+ true
+}

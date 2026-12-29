@@ -53,7 +53,7 @@ priv extern service Gl {
 priv struct Glass {
  window:u64=0,dc:u64=0,context:u64=0,ready:bool=false,failed:bool=false,shown:bool=false,card:str="",
  area:Viewport=Viewport{x:0,y:0,w:0,h:0},names:Vec<u32> = [],largest:i32=0,
- sharp:Sharp=Sharp{},sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
+ sharp:Sharp=Sharp{},tilt:Tilt=Tilt{},sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
 }
 const TEX:u32=0xde1
 // Programs that only imitate a card are slower than the old way.
@@ -206,7 +206,7 @@ priv fn body(g:Glass,r:Viewport,sharp:SheetView) needs {Gl} {
  slab(g,r,sharp.x.to_f64()/1024.0,sharp.y.to_f64()/512.0,(sharp.x+sharp.w).to_f64()/1024.0,(sharp.y+sharp.h).to_f64()/512.0)
 }
 // Draws one frame inside the area. r is the picture's place within it.
-priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,fx:Effects,sharp:SheetView) needs {Win,Gl} {
+priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,fx:Effects,sharp:SheetView,floor:Floor) needs {Win,Gl,Card} {
  if area.x!=g.area.x || area.y!=g.area.y || area.w!=g.area.w || area.h!=g.area.h {
   g.area=area
   let _=Win.resize(g.window,0,area.x,area.y,area.w,area.h,0x10)
@@ -221,8 +221,8 @@ priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,
  let gridded=k>2 && fx.grid>0
  let tube=fx.tube>0 && r.h>=h*2
  if gridded || tube {patterns(mut g,k,r,h,fx)}
- if whole.w==r.w && whole.h==r.h || sharp.there && !gridded {whole=r}
- body(g,whole,sharp)
+ if whole.w==r.w && whole.h==r.h || (sharp.there || floor.there) && !gridded {whole=r}
+ if floor.there {loadTilt(mut g,floor);drawTilt(g,whole,floor)} else {body(g,whole,sharp)}
  if gridded {
   Gl.on(0xbe2)
   Gl.blend(0x306,0)

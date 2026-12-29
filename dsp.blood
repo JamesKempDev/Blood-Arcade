@@ -1,0 +1,348 @@
+namespace orbit
+
+// The maths chip of racing and flying games on the Super Nintendo. The console
+// writes a command and numbers, and reads the answers. The original worked them
+// out with a program of its own, which is not used here: these are the plain
+// formulas for turning points and for looking at a floor from above, so the
+// last digit can differ.
+@derive(std.Json)
+pub struct Dsp {
+ there:bool=false, command:u64=0, state:u64=0, high:bool=false, late:bool=false, held:u64=0, at:u64=0, need:u64=0, give:u64=0, ins:Vec<i64> = [], outs:Vec<i64> = [],
+ // Three turned systems of axes, nine numbers each.
+ axes:Vec<f64> = [],
+ // The viewer: place, two angles, the distance to the picture, and the middle
+ // of the picture on the floor.
+ ex:f64=0.0, ey:f64=0.0, ez:f64=0.0, turn:f64=0.0, tip:f64=0.0, flat:f64=0.0, far:f64=0.0, cx:f64=0.0, cy:f64=0.0
+}
+pub fn freshDsp()->Dsp {Dsp{there:true,axes:Vec.filled<f64>(27,0.0)}}
+// How many numbers a command takes, and how many it gives times 16.
+priv fn dspShape(c:u64)->u64 {
+ match c&15 {
+  0 => if (c&16)==0 {0x12} else {0x22},
+  4 => if (c&16)==0 {0x22} else {0x36},
+  8 => if c==8 {0x23} else if c==0x28 {0x13} else {0x14},
+  12 => if (c&16)==0 {0x23} else {0x36},
+  2 => 0x47, 10 => 0x41, 6 => 0x33, 14 => 0x22,
+  1 => 4, 5 => 4, 9 => 0x33, 13 => 0x33, 3 => 0x33, 11 => 0x13, 7 => 0x11, _ => 0x11
+ }
+}
+priv fn dsp16(v:f64)->i64 {let n=std.f64.floor(v);if n>32767.0 {32767} else if n<0.0-32768.0 {0-32768} else {n.to_i64()}}
+priv fn wrapPart(v:f64)->i64 {wide16(low32(std.f64.floor(v).to_i64())&65535)}
+priv fn angleOf(v:i64)->f64 {v.to_f64()*0.00009587379924285257}
+priv fn toAngle(v:f64)->i64 {wrapPart(v+0.5)}
+pub fn dspRead(mut d:Dsp,status:bool)->u64 {
+ if status {
+  // The status has two halves as well, and the first one is empty. Super Mario
+  // Kart ends the rows of a floor with the 0x8000 it finds here.
+  d.late= !d.late
+  return if d.late {0} else if d.state==0 {0x84} else {0x80}
+ }
+ if d.state!=2 {return 0x80}
+ let v=low32(d.outs[d.at])&65535
+ if !d.high {d.held=v}
+ let b=if d.high {v>>8} else {v&255}
+ dspStep(mut d)
+ b
+}
+pub fn dspWrite(mut d:Dsp,v:u64) {
+ if d.state==0 {
+  if v>=0x40 {return}
+  d.command=v
+  let shape=dspShape(v)
+  d.need=shape&15
+  d.give=shape>>4
+  d.at=0
+  d.high=false
+  d.ins=Vec.filled<i64>(7,0)
+  d.state=1
+  return
+ }
+ if d.high {d.held=(d.held&255)|(v<<8)} else {d.held=(d.held&0xff00)|v}
+ if d.state==1 && d.high {d.ins[d.at]=wide16(d.held)}
+ dspStep(mut d)
+}
+// One byte went over. Every second one ends a number.
+priv fn dspStep(mut d:Dsp) {
+ d.high= !d.high
+ if d.high {return}
+ d.at+=1
+ if d.state==1 {
+  if d.at<d.need {return}
+  d.at=0
+  d.outs=[]
+  dspRun(mut d)
+  d.state=if d.give==0 {0} else {2}
+  return
+ }
+ if d.at<d.give {return}
+ d.at=0
+ // The rows of a floor follow each other until 0x8000 is written over the
+ // last number of one.
+ if (d.command&15)==10 && d.held!=0x8000 {
+  d.ins[0]=wide16(low32(d.ins[0]+1)&65535)
+  d.outs=[]
+  dspRun(mut d)
+  return
+ }
+ d.state=0
+}
+priv fn dspRun(mut d:Dsp) {
+ let c=d.command
+ let a=d.ins[0]
+ let b=d.ins[1]
+ let e=d.ins[2]
+ let x=a.to_f64()
+ let y=b.to_f64()
+ let z=e.to_f64()
+ match c&15 {
+  0 => {
+   if (c&16)==0 {d.outs.push(wide16(low32(((a*b)>>15)+((c>>5)&1).to_i64())&65535))}
+   else {oneOver(mut d,a,b)}
+  },
+  4 => {
+   if (c&16)==0 {
+    d.outs.push(dsp16(y*std.f64.sin(angleOf(a))))
+    d.outs.push(dsp16(y*std.f64.cos(angleOf(a))))
+   } else {gyrate(mut d)}
+  },
+  8 => {
+   let sum=a*a+b*b+e*e
+   if c==8 {
+    d.outs.push(wide16(low32(sum*2)&65535))
+    d.outs.push(wide16((low32(sum*2)>>16)&65535))
+   } else if c==0x28 {d.outs.push(dsp16(std.f64.sqrt(sum.to_f64())))}
+   else {let r=d.ins[3];d.outs.push(wide16(low32(((sum-r*r)>>15)+((c>>5)&1).to_i64())&65535))}
+  },
+  12 => {
+   if (c&16)==0 {
+    let s=std.f64.sin(angleOf(a))
+    let k=std.f64.cos(angleOf(a))
+    d.outs.push(dsp16(z*s+y*k))
+    d.outs.push(dsp16(z*k-y*s))
+   } else {
+    // Around Z, then Y, then X.
+    let px=d.ins[3].to_f64()
+    let py=d.ins[4].to_f64()
+    let pz=d.ins[5].to_f64()
+    let s1=std.f64.sin(angleOf(a))
+    let k1=std.f64.cos(angleOf(a))
+    let s2=std.f64.sin(angleOf(b))
+    let k2=std.f64.cos(angleOf(b))
+    let s3=std.f64.sin(angleOf(e))
+    let k3=std.f64.cos(angleOf(e))
+    let x1=py*s1+px*k1
+    let y1=py*k1-px*s1
+    let z1=x1*s2+pz*k2
+    d.outs.push(dsp16(x1*k2-pz*s2))
+    d.outs.push(dsp16(z1*s3+y1*k3))
+    d.outs.push(dsp16(z1*k3-y1*s3))
+   }
+  },
+  2 => lookAt(mut d),
+  10 => floorRow(mut d),
+  6 => {
+   // Where a point in space appears on the picture, and how large.
+   let rx=x-d.ex
+   let ry=y-d.ey
+   let rz=z-d.ez
+   let s=std.f64.sin(d.turn)
+   let k=std.f64.cos(d.turn)
+   let st=std.f64.sin(d.tip)
+   let kt=std.f64.cos(d.tip)
+   let ahead=rx*s-ry*k
+   let depth=ahead*st-rz*kt
+   let size=if depth<1.0 {0.0} else {d.far/depth}
+   d.outs.push(dsp16((rx*k+ry*s)*size))
+   d.outs.push(dsp16((0.0-ahead*kt-rz*st)*size))
+   d.outs.push(dsp16(size*256.0))
+  },
+  14 => {
+   // The point on the floor behind a dot of the picture.
+   let t=floorScale(d,y)
+   let s=std.f64.sin(d.turn)
+   let k=std.f64.cos(d.turn)
+   let low=t/std.f64.cos(d.flat)
+   d.outs.push(wrapPart(d.cx+t*x*k-low*y*s))
+   d.outs.push(wrapPart(d.cy+t*x*s+low*y*k))
+  },
+  1 => attitude(mut d),
+  5 => attitude(mut d),
+  9 => turned(mut d,true),
+  13 => turned(mut d,true),
+  3 => turned(mut d,false),
+  11 => {
+   let m=((c>>4)&3)%3*9
+   d.outs.push(dsp16((x*d.axes[m]+y*d.axes[m+1]+z*d.axes[m+2])/32768.0))
+  },
+  _ => {d.outs.push(if (c&0x20)!=0 && (c&16)==0 {0x100} else {0})}
+ }
+}
+// One over a number with an exponent of two.
+priv fn oneOver(mut d:Dsp,a:i64,b:i64) {
+ if a==0 {d.outs.push(0x7fff);d.outs.push(0x2f);return}
+ let v=32768.0/a.to_f64()
+ let e=0-b
+ while v>=1.0 || v<0.0-1.0 {v/=2.0;e+=1}
+ while v<0.5 && v>=0.0-0.5 {v*=2.0;e-=1}
+ d.outs.push(dsp16(v*32768.0))
+ d.outs.push(wide16(low32(e)&65535))
+}
+// New angles of something that turns around its own three axes.
+priv fn gyrate(mut d:Dsp) {
+ let rx=angleOf(d.ins[1])
+ let ry=angleOf(d.ins[2])
+ let u=d.ins[3].to_f64()
+ let f=d.ins[4].to_f64()
+ let l=d.ins[5].to_f64()
+ let side=u*std.f64.cos(ry)-f*std.f64.sin(ry)
+ let k=std.f64.cos(rx)
+ if k<0.00003 && k>0.0-0.00003 {k=0.00003}
+ d.outs.push(toAngle(d.ins[0].to_f64()+side/k))
+ d.outs.push(toAngle(d.ins[1].to_f64()+u*std.f64.sin(ry)+f*std.f64.cos(ry)))
+ d.outs.push(toAngle(d.ins[2].to_f64()-side*std.f64.sin(rx)/k+l))
+}
+priv fn attitude(mut d:Dsp) {
+ let m=((d.command>>4)&3)%3*9
+ let size=d.ins[0].to_f64()/2.0
+ let sz=std.f64.sin(angleOf(d.ins[1]))
+ let kz=std.f64.cos(angleOf(d.ins[1]))
+ let sy=std.f64.sin(angleOf(d.ins[2]))
+ let ky=std.f64.cos(angleOf(d.ins[2]))
+ let sx=std.f64.sin(angleOf(d.ins[3]))
+ let kx=std.f64.cos(angleOf(d.ins[3]))
+ let all=[kz*ky,0.0-sz*ky,sy, sz*kx+kz*sx*sy,kz*kx-sz*sx*sy,0.0-sx*ky, sz*sx-kz*kx*sy,kz*sx+sz*kx*sy,kx*ky]
+ for i in 0..9 {d.axes[m+i]=all[i]*size}
+}
+// Into a turned system of axes, or back out of it.
+priv fn turned(mut d:Dsp,into:bool) {
+ let m=((d.command>>4)&3)%3*9
+ let v=[d.ins[0].to_f64(),d.ins[1].to_f64(),d.ins[2].to_f64()]
+ for i in 0..3 {
+  let sum=0.0
+  for j in 0..3 {sum+=v[j]*d.axes[m+(if into {i*3+j} else {j*3+i})]}
+  d.outs.push(dsp16(sum/32768.0))
+ }
+}
+// Sets the viewer from a point it looks along, two distances and two angles.
+priv fn lookAt(mut d:Dsp) {
+ let near=d.ins[3].to_f64()
+ d.far=d.ins[4].to_f64()
+ d.turn=angleOf(d.ins[5])
+ d.tip=angleOf(d.ins[6])
+ let s=std.f64.sin(d.turn)
+ let k=std.f64.cos(d.turn)
+ let back=near*std.f64.sin(d.tip)
+ d.ex=d.ins[0].to_f64()-back*s
+ d.ey=d.ins[1].to_f64()+back*k
+ d.ez=d.ins[2].to_f64()+near*std.f64.cos(d.tip)
+ // Close to the horizon the middle of the picture would be endlessly far away.
+ // The floor then follows a slightly lower look, moved by some rows.
+ let most=1.393
+ d.flat=if d.tip>most {most} else if d.tip<0.0-most {0.0-most} else {d.tip}
+ let reach=d.ez*std.f64.tan(d.flat)
+ d.cx=d.ex+reach*s
+ d.cy=d.ey-reach*k
+ let lean=std.f64.sin(d.flat)
+ d.outs.push(dsp16(d.far*std.f64.tan(d.tip-d.flat)+0.5))
+ d.outs.push(if lean<0.00003 && lean>0.0-0.00003 {0-32768} else {dsp16(0.0-d.far*std.f64.cos(d.flat)/lean)})
+ d.outs.push(wrapPart(d.cx))
+ d.outs.push(wrapPart(d.cy))
+}
+// How much floor one dot covers on row v below the middle.
+priv fn floorScale(d:Dsp,v:f64)->f64 {
+ let down=d.far*std.f64.cos(d.flat)+v*std.f64.sin(d.flat)
+ if down<0.01 && down>0.0-0.01 {return 128.0}
+ d.ez/down
+}
+priv fn floorRow(mut d:Dsp) {
+ let t=floorScale(d,d.ins[0].to_f64())*256.0
+ let s=std.f64.sin(d.turn)
+ let k=std.f64.cos(d.turn)
+ let low=t/std.f64.cos(d.flat)
+ d.outs.push(dsp16(t*k))
+ d.outs.push(dsp16(0.0-low*s))
+ d.outs.push(dsp16(t*s))
+ // The lowest number would read as the end of the rows.
+ let last=dsp16(low*k)
+ d.outs.push(if last==0-32768 {0-32767} else {last})
+}
+priv fn askDsp(mut d:Dsp,command:u64,ins:Vec<i64>)->Vec<i64> {
+ dspWrite(mut d,command)
+ for v in ins {let w=low32(v)&65535;dspWrite(mut d,w&255);dspWrite(mut d,w>>8)}
+ let out=Vec.new<i64>()
+ for _ in 0..dspShape(command)>>4 {let lo=dspRead(mut d,false);out.push(wide16(lo|(dspRead(mut d,false)<<8)))}
+ out
+}
+priv fn close(a:i64,b:i64,by:i64)->bool {a-b<=by && b-a<=by}
+test "the maths chip multiplies, turns and measures" {
+ let d=freshDsp()
+ assert dspRead(mut d,false)==0x80 && askDsp(mut d,0,[0x4000,0x2000])[0]==0x1000
+ dspWrite(mut d,0x80)
+ let r=askDsp(mut d,4,[0x4000,1000])
+ assert close(r[0],1000,1) && close(r[1],0,1)
+ let v=askDsp(mut d,0x10,[0x6000,3])
+ // One over 0.75 times eight is 0.667 over four.
+ assert close(v[0],21845,2) && v[1]==0-2
+ assert askDsp(mut d,0x28,[300,400,0])[0]==500 && askDsp(mut d,8,[3,4,5])[0]==100
+ let w=askDsp(mut d,0x0c,[0x2000,100,0])
+ assert close(w[0],70,1) && close(w[1],0-71,1)
+ // Into a turned system and back again.
+ let _=askDsp(mut d,1,[0x7fff,0x1234,0x2345,0x0678])
+ let there=askDsp(mut d,0x0d,[1000,2000,3000])
+ let back=askDsp(mut d,3,there)
+ assert close(back[0],250,3) && close(back[1],500,3) && close(back[2],750,3)
+ assert askDsp(mut d,0x0b,[1000,2000,3000])[0]==there[0]
+ assert askDsp(mut d,0x14,[100,200,0,5,6,7]).len()==3
+}
+test "the maths chip looks at a floor the same way in all its commands" {
+ let d=freshDsp()
+ let p=askDsp(mut d,2,[1000,2000,0,300,256,0x1000,0x2800])
+ assert p[0]==0
+ for (h,v) in [(0i64,0i64),(50,20),(0-90,60)] {
+  // A dot leads to a point on the floor, and that point back to the dot.
+  let ground=askDsp(mut d,0x0e,[h,v])
+  let seen=askDsp(mut d,6,[ground[0],ground[1],0])
+  assert close(seen[0],h,2) && close(seen[1],v,2)
+  let m=askDspRow(mut d,v)
+  assert close(ground[0],p[2]+((m[0]*h+m[1]*v)>>8),2) && close(ground[1],p[3]+((m[2]*h+m[3]*v)>>8),2)
+ }
+ // Rows follow each other until the end is written.
+ dspWrite(mut d,0x0a)
+ dspWrite(mut d,10)
+ dspWrite(mut d,0)
+ let first=Vec.new<u64>()
+ for _ in 0..8 {first.push(dspRead(mut d,false))}
+ let next=dspRead(mut d,false)|(dspRead(mut d,false)<<8)
+ assert next<(first[0]|(first[1]<<8)) && d.state==2 && d.ins[0]==11
+ for _ in 0..4 {let _=dspRead(mut d,false)}
+ dspWrite(mut d,0)
+ dspWrite(mut d,0x80)
+ assert d.state==0 && askDsp(mut d,0,[0x4000,0x4000])[0]==0x2000
+ // A game may also end them with the status, read as one number.
+ let _=askDsp(mut d,0x0a,[10])
+ assert d.state==2
+ for _ in 0..4 {
+  let low=dspRead(mut d,true)
+  let all=low|(dspRead(mut d,true)<<8)
+  assert all==0x8000
+  dspWrite(mut d,all&255)
+  dspWrite(mut d,all>>8)
+ }
+ assert d.state==0 && dspRead(mut d,true)==0 && dspRead(mut d,true)>=128
+ // Just below the horizon the picture moves up instead of breaking.
+ let q=askDsp(mut d,2,[0,0,100,0,256,0,0x3f00])
+ assert q[0]>30 && q[1]<0 && q[1]>0-60
+}
+priv fn askDspRow(mut d:Dsp,v:i64)->Vec<i64> {
+ dspWrite(mut d,0x0a)
+ let w=low32(v)&65535
+ dspWrite(mut d,w&255)
+ dspWrite(mut d,w>>8)
+ let out=Vec.new<i64>()
+ for i in 0..3 {let lo=dspRead(mut d,false);out.push(wide16(lo|(dspRead(mut d,false)<<8)))}
+ let last=d.outs[3]
+ out.push(last)
+ dspWrite(mut d,0)
+ dspWrite(mut d,0x80)
+ out
+}
