@@ -1,0 +1,95 @@
+namespace orbit
+
+// Two timer-clocked signed PCM queues and four legacy channels, mixed at
+// the player's native 32768 Hz. Each queue requests DMA at half capacity.
+priv fn gaAudioPort(mut g:Gba,a:u64,v:u64) {
+ if a>=160 {
+  let i=(a-160)/4
+  if g.count[i]<32 {
+   let pos=i*32+((g.head[i]+g.count[i])&31)
+   g.fifo[pos]=v.to_u8();g.count[i]+=1
+  }
+ } else if a==131 {
+  for i in 0..2 {if (v&(8<<(4*i)))!=0 {g.head[i]=0;g.count[i]=0;g.sample[i]=0}}
+  g.io[131]&=119
+ } else if a==132 {
+  let on:u64=0
+  for i in 0..4 {if v<128 {g.length[i]=0} else if g.length[i]!=0 {on|=1<<i}}
+  g.io[132]=((v&128)|on).to_u8()
+ } else if (a==101 || a==109 || a==117 || a==125) && v>=128 {
+  let i=(a-101)/8
+  let env=if i==1 || i==3 {a-4} else {a-2}
+  g.phase[i]=0;g.volume[i]=g.io[env].to_u64()>>4
+  if i==3 {g.noise=32767}
+  g.length[i]=if (v&64)==0 {0xffffffff} else if i==2 {(256-g.io[114].to_u64())*128} else {(64-(g.io[env-1].to_u64()&63))*128}
+  g.io[a]&=127
+  g.io[132]|=(1u64<<i).to_u8()
+ }
+}
+priv fn gaVoice(mut g:Gba,i:u64)->i64 {
+ let freq=100+8*i
+ let env=if i==1 || i==3 {freq-3} else {freq-1}
+ if g.length[i]==0 {return 0}
+ if g.length[i]!=A32 {
+  g.length[i]-=1
+  if g.length[i]==0 {g.io[132]&=(255u64^(1u64<<i)).to_u8();return 0}
+ }
+ let rate=gaIo(g,freq)&2047
+ if i==2 {
+  if (g.io[112]&128)==0 {return 0}
+  let step=2048-rate
+  g.phase[i]=(g.phase[i]+64)%(step*32)
+  let pos=g.phase[i]/step
+  let raw=(g.io[144+pos/2].to_u64()>>(4*(1-(pos&1))))&15
+  let level=if (g.io[115]&128)!=0 {3i64} else {match (g.io[115]>>5)&3 {1=>4,2=>2,3=>1,_=>0}}
+  return (raw.to_i64()*2-15)*level/4
+ }
+ let envelope=g.io[env].to_u64()
+ if (envelope&248)==0 {return 0}
+ let period=(envelope&7)*262144
+ if period!=0 && g.audioTime%period==0 {
+  if (envelope&8)!=0 && g.volume[i]<15 {g.volume[i]+=1}
+  if (envelope&8)==0 && g.volume[i]>0 {g.volume[i]-=1}
+ }
+ let vol=g.volume[i].to_i64()
+ if i==3 {
+  let setting=g.io[124].to_u64()
+  let div=if (setting&7)==0 {1u64} else {2*(setting&7)}
+  let step=div<<(setting>>4)
+  g.phase[i]+=32
+  while g.phase[i]>=step {
+   g.phase[i]-=step
+   let bit=(g.noise^(g.noise>>1))&1
+   g.noise=(g.noise>>1)|(bit<<14)
+   if (setting&8)!=0 {g.noise=(g.noise&32703)|(bit<<6)}
+  }
+  return if (g.noise&1)==0 {vol} else {0-vol}
+ }
+ let step=2048-rate
+ g.phase[i]=(g.phase[i]+32)%(step*8)
+ let duty=match g.io[env-1]>>6 {0=>1u64,1=>2,2=>4,_=>6}
+ if g.phase[i]<duty*step {vol} else {0-vol}
+}
+priv fn gaMix(mut g:Gba) {
+ let l:i64=0
+ let r:i64=0
+ if g.io[132]>=128 {
+  let route=g.io[129].to_u64()
+  let scale=match g.io[130]&3 {0=>8i64,1=>16,_=>32}
+  for i in 0..4 {
+   let v=gaVoice(mut g,i)*scale
+   if (route&(16<<i))!=0 {l+=v}
+   if (route&(1<<i))!=0 {r+=v}
+  }
+  l*=1+((g.io[128]>>4)&7).to_i64()
+  r*=1+(g.io[128]&7).to_i64()
+  for i in 0..2 {
+   let v=g.sample[i]*(if (g.io[130].to_u64()&(4<<i))!=0 {128i64} else {64})
+   let bits=g.io[131].to_u64()>>(4*i)
+   if (bits&2)!=0 {l+=v}
+   if (bits&1)!=0 {r+=v}
+  }
+ }
+ g.fixed.pcm.push(clip16(l).to_i16())
+ g.fixed.pcm.push(clip16(r).to_i16())
+}

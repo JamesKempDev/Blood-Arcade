@@ -1,0 +1,138 @@
+namespace orbit
+
+// P, S, M, V-A, V-B and interleaved C regions. The 68000 reads words
+// big-endian. Raw program chips may be dumped with the two byte lanes reversed.
+@derive(std.Json)
+pub struct NeoCart {program:Vec<u8> = [],tiles:Vec<u8> = [],sprites:Vec<u8> = []}
+priv fn neoHeader(r:Vec<u8>)->bool {r.len()>=4096 && r[0]==78 && r[1]==69 && r[2]==79}
+priv fn ngWord(v:Vec<u8>,at:u64)->u64 {v[at].to_u64()*256+v[at+1].to_u64()}
+priv fn ngLong(v:Vec<u8>,at:u64)->u64 {ngWord(v,at)*65536+ngWord(v,at+2)}
+priv fn ngPut(mut v:Vec<u8>,at:u64,x:u64) {v[at]=((x>>8)&255).to_u8();v[at+1]=(x&255).to_u8()}
+priv fn ngPutLong(mut v:Vec<u8>,at:u64,x:u64) {ngPut(mut v,at,x>>16);ngPut(mut v,at+2,x)}
+priv fn ngHeader(mut v:Vec<u8>,sizes:Vec<u64>) {
+ v[0]=78;v[1]=69;v[2]=79;v[3]=1
+ for i in 0..6 {for j in 0..4 {v[4+i*4+j]=((sizes[i]>>(8*j))&255).to_u8()}}
+}
+priv fn ngOrder(v:Vec<u8>,at:u64)->u64 {
+ if at+512>v.len() {return 2}
+ for lane in 0..2 {
+  let ok=true
+  for i in 0..7 {if v[at+256+(i^lane)]!="NEO-GEO".byte(i) {ok=false}}
+  if ok && v[at+290+lane]==78 && v[at+290+(1^lane)]==249 {return lane}
+ }
+ 2
+}
+pub fn neoFits(r:Vec<u8>)->bool {
+ if !neoHeader(r) || r.len()>134217728 {return false}
+ let n:u64=4096
+ for j in 0..6 {n+=longLE(r,4+j*4)}
+ let p=longLE(r,4)
+ if n!=r.len() || p<512 || (p&1)!=0 || p>0x900000 || longLE(r,8)<32 || longLE(r,12)<1 || longLE(r,24)<128 {return false}
+ ngOrder(r,4096)<2 || p==0x200000 && ngOrder(r,0x101000)<2
+}
+priv fn ngMount(mut g:Mega,r:Vec<u8>) {
+ let p=longLE(r,4)
+ let s=longLE(r,8)
+ let m=longLE(r,12)
+ let v=longLE(r,16)+longLE(r,20)
+ let flip=if ngOrder(r,4096)==2 {0x100000u64} else {0}
+ let lane=ngOrder(r,4096+flip)
+ let code=Vec.with_capacity<u8>(p)
+ for i in 0..p {code.push(r[4096+(i^lane^flip)])}
+ g.fixed.cart.program=move code
+ let start=4096+p
+ g.fixed.cart.tiles=r.slice(start,start+s)
+ g.side.fixed.rom=r.slice(start+s,start+s+m)
+ g.side.fixed.samples=r.slice(start+s+m,start+s+m+v)
+ g.side.ym.split=if longLE(r,20)>0 {longLE(r,16)} else {0}
+ g.fixed.cart.sprites=r.slice(start+s+m+v,r.len())
+}
+// Index numbered chip names by region and position. Leave unrelated ZIPs
+// to the regular single-cartridge reader. No extraction to disk.
+@derive(Copy)
+priv struct NgEntry {at:u64=0,size:u64=0}
+priv fn ngChip(name:str)->u64 {
+ let last:u64=0
+ for i in 0..name.len() {
+  let c=name.byte(i)
+  if c==47 {last=0}
+  if c!=45 && c!=46 && c!=95 {continue}
+  if i+2>=name.len() {continue}
+  let group=match name.byte(i+1) {112=>1u64,115=>2,109=>3,118=>4,99=>6,_=>0}
+  if group==0 {continue}
+  let n:u64=0
+  let end=i+2
+  while end<name.len() && name.byte(end)>=48 && name.byte(end)<=57 && n<100 {
+   n=n*10+name.byte(end).to_u64()-48;end+=1
+  }
+  if end<name.len() && name.byte(end)!=46 {continue}
+  if group==4 && n>10 {if n>=21 && n<=28 {group=5;n-=20} else if n<=18 {n-=10}}
+  if n>=1 && n<=8 {last=group*10+n}
+ }
+ last
+}
+priv fn ngExtract(z:Vec<u8>,entry:NgEntry,limit:u64)->Vec<u8> {
+ let at=entry.at
+ let a=longLE(z,at+42)
+ if a+30>limit || longLE(z,a)!=0x04034b50 || (le(z,at+8)&1)!=0 {return []}
+ let start=a+30+le(z,a+26)+le(z,a+28)
+ let stop=start+longLE(z,at+20)
+ if stop>limit || stop-start>134217728 {return []}
+ let method=le(z,at+10)
+ let data=if method==8 {inflate(z.slice(start,stop),entry.size)} else if method==0 && stop-start==entry.size {z.slice(start,stop)} else {return []}
+ if data.len()!=entry.size {return []}
+ let crc:u64=0xffffffff
+ for i in 0..data.len() {
+  crc^=data[i].to_u64()
+  for _ in 0..8 {crc=(crc>>1)^if (crc&1)!=0 {0xedb88320} else {0}}
+ }
+ if (crc^0xffffffff)!=longLE(z,at+16) {return []}
+ data
+}
+priv fn ngArchive(z:Vec<u8>,end:u64)->Loaded {
+ let first=longLE(z,end+16)
+ let at=first
+ let parts=Vec.filled<NgEntry>(69,NgEntry{})
+ let sizes:Vec<u64> = [0,0,0,0,0,0]
+ let total:u64=4096
+ for _ in 0..le(z,end+10) {
+  if at+46>end || longLE(z,at)!=0x02014b50 {return Loaded{}}
+  let tail=at+46+le(z,at+28)
+  if tail>end {return Loaded{}}
+  let name=lower(std.text.from_utf8_slice(z[at+46..tail]) ?? "")
+  let id=ngChip(name)
+  if id!=0 {
+   let n=longLE(z,at+24)
+   if parts[id].size!=0 || n==0 || total+n>134217728 {return Loaded{}}
+   total+=n;sizes[id/10-1]+=n
+   parts[id]=NgEntry{at:at,size:n}
+  }
+  at=tail+le(z,at+30)+le(z,at+32)
+ }
+ if parts[11].size==0 || parts[21].size==0 || parts[31].size==0 || parts[61].size==0 {return Loaded{}}
+ let data=Vec.filled<u8>(total,0)
+ ngHeader(mut data,sizes)
+ let pos:u64=4096
+ for area in 1..7 {
+  let gap=false
+  for j in 1..9 {
+   let id=10*area+j
+   let part=parts[id]
+   if part.size==0 {gap=true;continue}
+   if gap {return Loaded{}}
+   let bytes=ngExtract(z,part,first)
+   if bytes.len()!=part.size {return Loaded{}}
+   if area==6 {
+    if (j&1)!=0 && parts[id+1].size!=part.size {return Loaded{}}
+    let right=(j+1)&1
+    for i in 0..part.size {data[pos+2*i+right]=bytes[i]}
+    if right!=0 {pos+=2*part.size}
+   } else {
+    for i in 0..part.size {data[pos+i]=bytes[i]}
+    pos+=part.size
+   }
+  }
+ }
+ if !neoFits(data) {return Loaded{}}
+ Loaded{data:move data,name:"cartridge.neo"}
+}

@@ -1,0 +1,65 @@
+namespace orbit
+
+// Cartridge GPIO. Latch the clock once per command so a long serial read
+// cannot straddle midnight. The player's clock counts seconds since 1601.
+@derive(std.Json)
+pub struct GaRtc {
+ now:u64=0,enabled:bool=false,pins:u64=0,direction:u64=0,control:u64=64,
+ command:u64=0,bit:u64=0,data:u64=0,line:u64=0
+}
+priv fn gaDecimal(n:u64)->u64 {(n/10)*16+n%10}
+priv fn gaCalendar(r:GaRtc)->u64 {
+ let elapsed=if r.now<12591158400 {0u64} else {r.now-12591158400}
+ let days=(elapsed/86400)%36525
+ let week=(days+6)%7
+ let year:u64=0
+ while days>=(if year%4==0 {366} else {365}) {
+  days-=if year%4==0 {366} else {365}
+  year+=1
+ }
+ let lengths:Vec<u64> = [31,if year%4==0 {29} else {28},31,30,31,30,31,31,30,31,30,31]
+ let month:u64=0
+ while days>=lengths[month] {days-=lengths[month];month+=1}
+ let hour=(elapsed/3600)%24
+ let h=if (r.control&64)!=0 {gaDecimal(hour)} else {gaDecimal(hour%12)|(if hour>=12 {128u64} else {0})}
+ let time=h|(gaDecimal((elapsed/60)%60)<<8)|(gaDecimal(elapsed%60)<<16)
+ gaDecimal(year)|(gaDecimal(month+1)<<8)|(gaDecimal(days+1)<<16)|(week<<24)|(time<<32)
+}
+priv fn gaGpio(mut r:GaRtc,a:u64,v:u64) {
+ if a==200 {r.enabled=(v&1)!=0;return}
+ if a==198 {r.direction=v&15;return}
+ let old=r.pins
+ r.pins=v&15
+ if (v&4)==0 || (old&4)==0 {r.bit=0;r.command=0;r.line=0;return}
+ if (old&1)!=0 || (v&1)==0 || r.bit>=64 {return}
+ let value=(v>>1)&1
+ if r.bit<8 {
+  r.command=r.command*2+value
+  if r.bit==7 {
+   if (r.command&240)!=96 {
+    let reversed:u64=0
+    for i in 0..8 {reversed=reversed*2+((r.command>>i)&1)}
+    r.command=reversed
+   }
+   if r.command==96 {r.control=0}
+   r.data=match r.command {98=>0,99=>r.control,101=>gaCalendar(r),103=>gaCalendar(r)>>32,_=>255}
+  }
+ } else if (r.command&1)!=0 {r.line=((r.data>>(r.bit-8))&1)*2}
+ else if r.command==98 && r.bit<16 {r.data|=value<<(r.bit-8);r.control=r.data&106}
+ r.bit+=1
+}
+test "GBA serial clock reads a complete UTC date" {
+ let r=GaRtc{now:12591158400+86399}
+ assert gaCalendar(r)==0x59592306010100
+ gaGpio(mut r,196,1);gaGpio(mut r,196,5)
+ for i in 0..8 {
+  let bit=(103u64>>(7-i))&1
+  gaGpio(mut r,196,4+bit*2);gaGpio(mut r,196,5+bit*2)
+ }
+ let value:u64=0
+ for i in 0..24 {
+  gaGpio(mut r,196,4);gaGpio(mut r,196,5)
+  value|=(r.line>>1)<<i
+ }
+ assert value==0x595923
+}

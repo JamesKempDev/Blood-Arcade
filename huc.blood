@@ -306,6 +306,7 @@ pub fn stepHuc(mut e:Pce) {
   0xc2 => {pceSpend(mut e,1);e.cpu.y=0}
   0x54 => {pceSpend(mut e,2);e.cpu.slow=true}
   0xd4 => {pceSpend(mut e,2);e.cpu.slow=false}
+  0x63 => {if e.cd.own && e.mpr[((e.cpu.pc+65535)&65535)>>13]==0 {pcBios(mut e)} else {pceSpend(mut e,1)}}
   0x03 => {let v=hucNext(mut e);pceSpend(mut e,1);physWrite(mut e,0x1fe000,v)}
   0x13 => {let v=hucNext(mut e);pceSpend(mut e,1);physWrite(mut e,0x1fe002,v)}
   0x23 => {let v=hucNext(mut e);pceSpend(mut e,1);physWrite(mut e,0x1fe003,v)}

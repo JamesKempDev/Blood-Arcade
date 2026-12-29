@@ -1,0 +1,33 @@
+namespace orbit
+
+// Starting PC Engine CD discs: the console with a System Card in its slot,
+// either our own or an original one from a file.
+pub const CARD_SIZE:u64=262144
+pub fn cardFits(b:Vec<u8>)->bool {b.len()==CARD_SIZE || b.len()==CARD_SIZE+512}
+pub fn bootCard(mut e:Pce,bios:Vec<u8>,move disc:Disc)->bool {
+ if bios.len()!=0 && !cardFits(bios) {return false}
+ let image=if bios.len()==0 {Vec.filled<u8>(CARD_SIZE,255)} else {pceImage(bios)}
+ e=Pce{ram:Vec.filled<u8>(8192,0),save:freshSave(),mpr:Vec.filled<u64>(8,0),board:3,size:CARD_SIZE,extra:Vec.filled<u8>(196608,0),
+ fixed:PceParts{rom:move image,map:Vec.filled<u64>(128,0),pixels:Vec.filled<u32>(76800,0xff000000)}}
+ for i in 0..512 {e.fixed.rgb.push(pceColor(i.to_u32()))}
+ pceMap(mut e)
+ startVdc(mut e.vdc)
+ startWsg(mut e.psg)
+ e.vce=Vce{colors:Vec.filled<u16>(512,0)}
+ for i in 0..7 {e.mpr[i]=255}
+ e.mpr[1]=0xf8
+ e.due=1
+ startPcd(mut e.cd)
+ e.cd.mark=disc.key.clone()
+ e.fixed.disc=move disc
+ e.cpu.pc=pcePeek(e,0xfffe)|(pcePeek(e,0xffff)<<8)
+ installPcBios(mut e,bios.len()==0)
+ true
+}
+// Puts another disc in. The card's own player starts anew with it.
+pub fn changeCardDisc(mut e:Pce,move disc:Disc) {
+ e.cd.mark=disc.key.clone()
+ e.fixed.disc=move disc
+ resetDrive(mut e.cd)
+ if e.cd.own && pcStarting(e) {bootAgain(mut e)}
+}

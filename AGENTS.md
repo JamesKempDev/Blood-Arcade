@@ -2,18 +2,23 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.15.5, 29 December 2026)
+## Where things stand (0.18.2, 29 December 2026)
 
-- Blood Arcade is a retro game library and player for Windows x64. It covers eleven systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation and Super Nintendo.
-- Everything up to 0.15.5 belongs on `main`. Nothing is half finished.
+- Blood Arcade is a retro game library and player for Windows x64. It covers fourteen systems including Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo and PC Engine CD.
+- 0.18.2 is on `claude/project-thread-h6eo0u` on GitHub and holds everything from `feature/neo-geo-0.17.0` too. Keep it separate from `main` until the user asks to merge.
+- 0.18.2 adds the drawing calls of our System Card (pcdraw.blood).
+- 0.18.1 fixes Neo Drift Out going back to its menu before a race, and a seam in shrunken Neo Geo scenery.
+- PC Engine CD is new in 0.18.0, with our own System Card in Blood. Only public test programs and our demo Paper Harbour have run, no commercial game. CLAUDE.md has the notes under 0.18.0.
+- Neo Geo is experimental. Try **Neo Geo → Sky Relay**. Move with the arrows and fire with Z. F7 selects AES or MVS for the next restart. Metal Slug X, Neo Drift Out, Pulstar and Alpha Mission II start and play here since 0.17.2, at home and as arcade machine. F6 → Neo Geo includes both Start keys (Enter / P) and Select or Coin keys (Shift / Y). The second profile is shared. Ask before borrowing one.
+- GBA is experimental. Start with **GB Advance → Comet Cove**. The Windows demo ran at 59.8 FPS with the meter at 100%. The built-in Blood firmware needs no BIOS file. The user reported good graphics in real games and reversed Up and Down in 0.16.0. Version 0.16.1 corrects the GBA keypad conversion. Ask before borrowing one.
 - Confirmed by the user in real games: Final Fight CD (Mega-CD), Metal Gear Solid and Tekken 3 (PlayStation), Super Mario Kart (Super Nintendo). NES and Master System games were reported as working too.
-- Not confirmed: Star Fox and Super Mario World crashed at launch in 0.15.1. 0.15.2 fixed a real fault that fits both, but the user has not said how they run now. Ask.
+- The user confirmed that Star Fox and Super Mario World both start in 0.15.5. The next checks are gameplay, sound and save restoration. Start with Star Fox's first stage to exercise Super FX.
 - Not yet reported on: 32X, Virtua Racing, PC Engine, light guns, SA-1 games such as Super Mario RPG, controller vibration.
 
 ## What the user wants
 
 - **Everything in 100% Blood, written from scratch.** No imported emulator cores, no source copied from other emulators, no external renderers or runtime scripts. Public hardware documents are fine.
-- Our own start-up programs (BIOS) contain nothing from Sega, Sony or Nintendo: no code, text or pictures. Loading an original BIOS stays an option.
+- Our own start-up programs (BIOS) contain nothing from Sega, Sony, Nintendo, NEC or Hudson: no code, text or pictures. Loading an original BIOS stays an option.
 - Region free from the start. Zipped discs stay zipped.
 - No shader programs without asking first, as they are not Blood.
 - Faults the user reports come before new features. The user likes trying a working Windows build after each step.
@@ -37,7 +42,7 @@ blood test --release
 blood build --release -o "Blood Arcade.exe"
 ```
 
-- There are 178 tests. On Linux 177 pass, and the OAuth PKCE test cannot link there. Run that one on Windows.
+- All 198 tests passed on Windows for 0.17.1. Of the 202 in 0.17.2, 201 passed on Linux. Of the 210 in 0.18.0, 209 passed there, 211 of the 212 in 0.18.1 and 212 of the 213 in 0.18.2. The OAuth PKCE test requires Windows libraries.
 - One test: `blood test --release "exact name of the test"`. While fixing something, repeat only what failed.
 - Blood compiles every .blood file below the folder. Do experiments in a copy outside the repo, or a stray file breaks the build.
 
@@ -54,7 +59,7 @@ blood build --release -o "Blood Arcade.exe"
 
 This has worked every time so far:
 
-1. Ask for an **F5 quick save** at the fault. It is `Saves\<key>.orbit`. `.resume` is written on leaving the game. Both are JSON with all processor and memory state. On the PlayStation and Super Nintendo the first line is a checksum, so skip it.
+1. Ask for an **F5 quick save** at the fault. It is `Saves\<key>.orbit`. `.resume` is written on leaving the game. Both are JSON with all processor and memory state. On the PlayStation, Super Nintendo, Game Boy Advance and Neo Geo the first line is a checksum, so skip it.
 2. Look at where the processors stand and what they wait for. That was enough for Metal Gear Solid, Tekken 3 and the black screen in Super Mario Kart.
 3. If it lasts only a moment, ask for a screen recording and take stills with ffmpeg.
 4. If that is not enough, ask to borrow the game and run it without the window. In a copy of the source, add a temporary test that loads it, sets the buttons and steps through it. For the Super Nintendo: `loadSnes(mut s,rom)`, then `s.pad=...` and `snFrame(mut s)` for each frame, with the picture in `s.fixed.pixels`. Write pictures and logs to files, as test output is cut short. File access needs `provide {std.sys.Host} {f()?}` around a function with `needs {std.sys.Fs} fails {std.sys.IoError}`.
@@ -63,12 +68,24 @@ This has worked every time so far:
 
 A save made in an older version can keep the damage of an old fault. Tell the user to use Restart, not Resume or F9, after such a fix.
 
+## Checking Neo Geo
+
+- The player uses Core.Neo and the shared 68000/Z80 machine in Session.mega. Leave Mega.size at zero and Sega.board at 9. Inspect neo.blood for the bus and neobios.blood for the firmware. Never import BIOS code.
+- For a headless check load a .neo image with `loadNeo(mut g,rom)`, choose the machine with `neoMode(mut g,true)` for MVS, then call `neoFrame(mut g)`. For a ZIP use `unpackGame` first. Use g.neo.pixels and g.side.fixed.pcm for output. Look at both PCs, g.neo.unknown, interrupt bits and RAM offsets FDAE and FDAF for a stall.
+- The first loader supports ordinary unencrypted cartridges and single-game chip ZIPs. Special boards, encrypted or parent-dependent games and Neo Geo CD are outside this version. Check sound, startup and actual gameplay with a user-approved game next.
+
+## Checking Game Boy Advance
+
+- `gba.blood` holds the bus and scanline schedule. `arm7.blood` runs ARM and Thumb. `gbabios.blood` implements high-level firmware in Blood. For a stall, check r15, ps, halt, waiting, unknown, IE, IF, IME and the IRQ vector at 03007FFC. Use Restart after a firmware fix.
+- For a headless check call `loadGba(mut g,rom)`, set `g.pad` to player button bits, then call `gbaFrame(mut g)`. Inspect `g.pixels` and `g.fixed.pcm`. Clock input uses Windows epoch seconds. Keep the ROM and the audio queue out of snapshots.
+- Timing is approximate. Link play, sensors, some firmware services and clock writes are missing. Check real games for sound, interrupt waits, saves and resume before making broader compatibility claims.
+
 ## Making a release
 
 1. Change the version in package.blood, main.blood (two places) and the title of README.md. Update CLAUDE.md (current release, history, number of tests, a section on what was learned) and this file.
 2. Run check, lint and all tests, then build, start the program and play a demo.
 3. Pack a ZIP with every .blood file, README.md and `Blood Arcade.exe`, and look at its contents.
-4. The user's test copies are in `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`, one program per version, such as `Blood Arcade 0.15.5.exe`. Put a new one beside them and leave `Saves`, `orbit.ini` and the JSON files as they are.
+4. The user's test copies are in `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`, one program per version, such as `Blood Arcade 0.17.1.exe`. Put a new one beside them and leave `Saves`, `orbit.ini` and the JSON files as they are.
 
 ## Ideas for what comes next
 

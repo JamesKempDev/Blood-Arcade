@@ -1,0 +1,309 @@
+namespace orbit
+
+test "Neo Geo runs both CPUs and reacts to movement and fire" {
+ let s=Session{}
+ let r=neoDemo()
+ assert supported(r,"sky.neo") && systemOf(r,"sky.neo")=="Neo Geo"
+ assert bootAs(mut s,r,"Neo Geo")
+ assert s.width==320 && s.height==224 && s.period==202752
+ advance(mut s,0,0,4)
+ assert s.mega.cpu.r[0]==152
+ assert s.mega.cpu.stopped && s.mega.side.cpu.halted
+ assert s.mega.neo.vram[0x8415]==152*128
+ assert s.picture()[0]!=s.picture()[100*320+217]
+ assert s.picture()[199*320+159]==0xffffffff
+ advance(mut s,1,0,2)
+ assert s.mega.cpu.r[0]==160
+ advance(mut s,16,0,1)
+ assert s.mega.cpu.r[2]==200
+ assert s.mega.side.ym.reply==1
+ advance(mut s,0,0,1)
+ let heard=false
+ for v in s.sound() {if v!=0 {heard=true}}
+ assert heard
+}
+test "Neo Geo AES and MVS have distinct controls and coin edges" {
+ let g=Mega{}
+ assert loadNeo(mut g,neoDemo())
+ let masks:Vec<u64> = [4,8,2,1,16,32,256,512]
+ for i in 0..8 {
+  g.pad=masks[i];g.pad2=g.pad
+  assert megaRead8(mut g,0x300000)==(255^(1<<i))
+  assert megaRead8(mut g,0x340000)==(255^(1<<i))
+ }
+ g.pad=64;g.pad2=128
+ ngPoll(mut g)
+ assert g.ram[0xfdac]==6 && megaRead8(mut g,0x380000)==9
+ neoMode(mut g,true)
+ ngCoins(mut g);ngCoins(mut g);ngPoll(mut g)
+ assert g.ram[0xfd82]==128 && g.ram[0xfdac]==4
+ assert g.neo.credits==1 && megaRead8(mut g,0x320001)==62
+ g.pad=0;ngCoins(mut g);g.pad=64;ngCoins(mut g)
+ assert g.neo.credits==2
+}
+test "Neo Geo VRAM modulo, palettes, timers and battery locks" {
+ let g=Mega{}
+ assert loadNeo(mut g,neoDemo())
+ megaWrite(mut g,0x3c0004,65535)
+ megaWrite(mut g,0x3c0000,0x8000)
+ megaWrite(mut g,0x3c0002,0xabc)
+ assert g.neo.address==65535 && g.neo.vram[32768]==0xabc
+ megaWrite(mut g,0x400002,0x4f00)
+ assert ngColor(g.neo,1)==0xffff0000
+ megaWrite8(mut g,0x3a001f,0)
+ assert ngColor(g.neo,1)==0xff000000
+ megaWrite(mut g,0x3c0006,0x30);megaWrite(mut g,0x3c000a,39)
+ assert g.neo.alarm==g.ticks+80
+ neoMode(mut g,true);megaWrite(mut g,0xd00002,0x4321)
+ assert megaRead(mut g,0xd00002)==0
+ megaWrite8(mut g,0x3a001d,0);megaWrite(mut g,0xd00002,0x4321)
+ assert megaRead(mut g,0xd00002)==0x4321
+}
+test "Neo Geo snapshots omit chips, restore both CPUs and keep card data" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Saves")?
+  let rom=neoDemo()
+  let s=Session{}
+  assert bootAs(mut s,rom,"Neo Geo") && openBattery(mut s,"ng",0)?
+  advance(mut s,0,0,8)
+  megaWrite8(mut s.mega,0x800001,93)
+  let now=s.mega.ticks
+  let sound=s.mega.side.ticks
+  let point=neoPoint(mut s.mega)
+  assert point.fixed.cart.sprites.is_empty() && point.side.fixed.rom.is_empty()
+  storeQuick(mut s)?
+  assert stageSlot(mut s,slotPath(saveKey(s),0),42)
+  let card=previewSlot(s,0)
+  assert card.width==320 && card.height==224 && card.saved==42 && card.pixels.len()==71680
+  advance(mut s,1,0,8)
+  let later=s.mega.ticks
+  assert rewindFrame(mut s) && s.mega.ticks<later
+  assert loadSlot(mut s,0) && s.mega.ticks==now && s.mega.side.ticks==sound
+  advance(mut s,1,0,8)
+  assert s.mega.ticks==later && recallQuick(mut s,0)
+  keepBattery(mut s)?;suspend(mut s)?
+  let other=Session{}
+  assert bootAs(mut other,rom,"Neo Geo") && openBattery(mut other,"ng",0)?
+  assert megaRead8(mut other.mega,0x800001)==93
+  resumeSuspended(mut other,0)
+  assert other.mega.ticks==now && other.mega.fixed.cart.program.len()==16384
+ }
+}
+test "Neo Geo sound bank reads, both ADPCM units and end flags" {
+ let s=Sega{}
+ s.board=9;neoSoundStart(mut s)
+ s.fixed.rom=Vec.filled<u8>(65536,0)
+ s.fixed.rom[4096]=82
+ let _=neoIn(mut s,0x0208)
+ assert neoZRead(s,0xf000)==82
+ s.fixed.samples=Vec.filled<u8>(256,0x44)
+ s.ym.regs[257]=63;s.ym.regs[264]=223
+ s.ym.regs[17]=192;s.ym.regs[25]=255;s.ym.regs[26]=255;s.ym.regs[27]=255
+ ngKey(mut s.ym,0,true);ngKey(mut s.ym,6,true)
+ neoAudio(mut s,512)
+ assert s.ym.voices[0].at>0 && s.ym.voices[6].at>s.ym.voices[0].at
+ neoAudio(mut s,120000)
+ assert s.ym.done==129
+}
+// Split our own cartridge into five physical chips, including a byte-swapped
+// P ROM and the two separate sprite lanes. Generate a stored ZIP in memory.
+priv fn skySet()->Vec<u8> {
+ let rom=neoDemo()
+ let names:Vec<str> = ["sky-p1.p1","sky-s1.s1","sky-m1.m1","sky-c1.c1","sky-c2.c2"]
+ let sizes:Vec<u64> = [16384,8192,32768,32768,32768]
+ let starts:Vec<u64> = [4096,20480,28672,61440,61441]
+ let data=std.bytes.Bytes.new()
+ let dir=std.bytes.Bytes.new()
+ for i in 0..5 {
+  let payload=Vec.new<u8>()
+  let crc:u64=4294967295
+  for j in 0..sizes[i] {
+   let b=rom[starts[i]+(if i==0 {j^1} else if i>=3 {j*2} else {j})]
+   payload.push(b)
+   crc^=b.to_u64()
+   for _ in 0..8 {crc=(crc>>1)^if (crc&1)!=0 {0xedb88320} else {0}}
+  }
+  let fields=std.bytes.Bytes.new()
+  fields.push_u16_le(20);fields.push_u16_le(0);fields.push_u16_le(0);fields.push_u32_le(0)
+  fields.push_u32_le((crc^0xffffffff).to_u32())
+  fields.push_u32_le(sizes[i].to_u32());fields.push_u32_le(sizes[i].to_u32())
+  fields.push_u16_le(names[i].len().to_u16());fields.push_u16_le(0)
+  let bytes=std.bytes.Bytes.into_vec(move fields)
+  dir.push_u32_le(0x02014b50);dir.push_u16_le(20);dir.push_bytes(bytes)
+  for _ in 0..10 {dir.push_byte(0)}
+  dir.push_u32_le(data.len().to_u32());dir.push_str(names[i])
+  data.push_u32_le(0x04034b50);data.push_bytes(bytes);data.push_str(names[i]);data.push_bytes(payload)
+ }
+ let start=data.len()
+ let index=std.bytes.Bytes.into_vec(move dir)
+ data.push_bytes(index);data.push_u32_le(0x06054b50);data.push_u32_le(0)
+ data.push_u16_le(5);data.push_u16_le(5)
+ data.push_u32_le(index.len().to_u32());data.push_u32_le(start.to_u32());data.push_u16_le(0)
+ std.bytes.Bytes.into_vec(move data)
+}
+test "Neo Geo chip ZIP reassembles both planes and rejects damaged data" {
+ let z=skySet()
+ let game=unpackGame(z)
+ assert game.name=="cartridge.neo" && neoFits(game.data)
+ let g=Mega{}
+ assert loadNeo(mut g,game.data)
+ assert ngWord(g.fixed.cart.program,290)==0x4ef9
+ assert ngDot(g.fixed.cart.sprites,280,7,3)==13
+ neoFrame(mut g);neoFrame(mut g)
+ assert g.cpu.r[0]==152
+ z[55]^=1
+ assert unpackGame(z).data.is_empty()
+ assert !neoFits(Vec.filled<u8>(4096,0))
+}
+test "Neo Geo firmware boots AES attract and switches MVS to title on credit" {
+ let g=Mega{}
+ let r=neoDemo()
+ ngPutLong(mut r,4096+0x10e,0x100020)
+ ngPut(mut r,4096+0x112,64)
+ assert loadNeo(mut g,r)
+ neoFrame(mut g)
+ assert g.ram[0xfdae]==2
+ assert loadNeo(mut g,r)
+ neoMode(mut g,true)
+ g.pad=64
+ neoFrame(mut g)
+ assert g.ram[0xfdae]==3 && g.neo.credits==1
+ g.ram[32]=93
+ assert ngScores(mut g,true)
+ g.ram[32]=0
+ assert ngScores(mut g,false) && g.ram[32]==93
+}
+test "Neo Geo firmware card replacement keeps adjacent saves intact" {
+ let g=Mega{}
+ assert loadNeo(mut g,neoDemo())
+ ngPutLong(mut g.ram,0xfdc8,0x100080)
+ ngPut(mut g.ram,0xfdcc,64)
+ g.ram[0xfdc4]=3
+ for i in 0..2 {
+  ngPut(mut g.ram,0xfdd0,i)
+  g.ram[128]=(37+i).to_u8()
+  assert ngCard(mut g)==0
+ }
+ ngPut(mut g.ram,0xfdd0,0);ngPut(mut g.ram,0xfdcc,128)
+ g.ram[128]=74
+ assert ngCard(mut g)==0
+ g.ram[0xfdc4]=1
+ assert ngCard(mut g)==0 && ngWord(g.ram,0xfdd0)==3
+ ngPut(mut g.ram,0xfdd0,1);ngPut(mut g.ram,0xfdcc,64)
+ g.ram[0xfdc4]=2
+ assert ngCard(mut g)==0 && g.ram[128]==38
+ ngPut(mut g.ram,0xfdcc,3000);g.ram[0xfdc4]=3
+ assert ngCard(mut g)==0x84
+}
+test "Neo Geo Start edges reach each player independently" {
+ let g=Mega{}
+ assert loadNeo(mut g,neoDemo())
+ g.pad=128
+ ngPoll(mut g)
+ assert megaRead8(mut g,0x380000)==14 && g.ram[0xfdad]==1 && g.ram[0xfdb4]==1
+ ngPoll(mut g)
+ assert g.ram[0xfdad]==0 && g.ram[0xfdb4]==0
+ g.pad=0;g.pad2=128
+ ngPoll(mut g)
+ assert megaRead8(mut g,0x380000)==11 && g.ram[0xfdad]==4 && g.ram[0xfdb4]==2
+}
+// The demo with entry points for a credit and for Start, as real games have.
+// Start notes its players at 100100, a coin counts at 100102, and the end of
+// the demonstration only returns.
+priv fn skyEntries()->Vec<u8> {
+ let r=neoDemo()
+ let p:u64=4096
+ let hooks:Vec<u64> = [0x128,0x3c00,0x12e,0x3c10,0x134,0x3c12]
+ for i in 0..3 {ngPut(mut r,p+hooks[2*i],0x4ef9);ngPutLong(mut r,p+hooks[2*i]+2,hooks[2*i+1])}
+ let code:Vec<u64> = [0x13f9,0x10,0xfdb4,0x10,0x100,0x4e75,0,0,0x4e75,0x5239,0x10,0x102,0x4e75]
+ for i in 0..code.len() {ngPut(mut r,p+0x3c00+2*i,code[i])}
+ // The demo sleeps until a picture interrupt. Its handler reads the inputs.
+ ngPutLong(mut r,p+100,0x3c20)
+ let frame:Vec<u64> = [0x48e7,0xfffe,0x33fc,4,0x3c,0xc,0x4eb9,0xc0,0x44a,0x4cdf,0x7fff,0x4e73]
+ for i in 0..frame.len() {ngPut(mut r,p+0x3c20+2*i,frame[i])}
+ r
+}
+test "Neo Geo home games start with Start and without a coin" {
+ let g=Mega{}
+ assert loadNeo(mut g,skyEntries())
+ for _ in 0..3 {neoFrame(mut g)}
+ assert g.ram[0xfdae]==2 && g.ram[0x100]==0
+ g.pad=128;neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0x100]==1 && g.neo.unknown==0
+ g.pad=0;g.pad2=128;neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0x100]==2 && g.ram[0xfdae]==2
+}
+test "Neo Geo arcade games go from the demonstration to the title and start" {
+ let g=Mega{}
+ assert loadNeo(mut g,skyEntries())
+ neoMode(mut g,true)
+ for _ in 0..3 {neoFrame(mut g)}
+ g.pad=128;neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0xfdae]==2 && g.ram[0x100]==0
+ g.pad=64;neoFrame(mut g);neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0x102]==1 && g.ram[0xfdae]==3 && g.neo.credits==1
+ g.pad=128;neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0x100]==1
+ g.ram[0x100]=0;g.pad=0
+ for _ in 0..1900 {neoFrame(mut g)}
+ assert g.ram[0x100]==1 && g.ram[0xfdda]==0
+}
+test "Neo Geo tells games the machine and hands out protected bits" {
+ let g=Mega{}
+ assert loadNeo(mut g,neoDemo())
+ assert megaRead8(mut g,0xc00400)==0 && megaRead8(mut g,0xc00401)==1
+ neoMode(mut g,true)
+ assert megaRead8(mut g,0xc00400)==128
+ assert megaRead(mut g,0x2fffe0)==65535
+ g.fixed.cart.program=Vec.filled<u8>(0x100000,0)
+ ngPut(mut g.fixed.cart.program,0x108,0x250)
+ g.fixed.cart.program[0xdedd2]=0xa5;g.fixed.cart.program[0xdedd3]=0x0f
+ megaWrite(mut g,0x2fffea,0);megaWrite(mut g,0x2fffe2,1)
+ let v:u64=0
+ for _ in 0..16 {v=v*2+megaRead(mut g,0x2fffe0)}
+ assert v==0xa50f
+ megaWrite(mut g,0x2fffe0,0);megaWrite(mut g,0x2fffe2,0xf0f);megaWrite(mut g,0x2fffe4,0xff)
+ ngPut(mut g.ram,0xf00a,1);assert megaRead(mut g,0x2fffe0)==1
+ ngPut(mut g.ram,0xf00a,2);assert megaRead(mut g,0x2fffe0)==0
+}
+test "Neo Geo arcade board starts over when its watchdog is not fed" {
+ let r=skyEntries()
+ // The first call counts itself at 100110 and then waits without the watchdog.
+ ngPutLong(mut r,4096+292,0x3c60)
+ let code:Vec<u64> = [0x4a39,0x10,0xfdae,0x6606,0x5239,0x10,0x110,0x60fe,0x4ef9,0,0x200]
+ code[3]=0x6608
+ for i in 0..code.len() {ngPut(mut r,4096+0x3c60+2*i,code[i])}
+ ngPutLong(mut r,4096+0x10e,0x100200);ngPut(mut r,4096+0x112,16)
+ let g=Mega{}
+ assert loadNeo(mut g,r)
+ for _ in 0..20 {neoFrame(mut g)}
+ assert g.ram[0x110]==1 && g.ram[0xfdae]==0
+ assert loadNeo(mut g,r)
+ neoMode(mut g,true)
+ for _ in 0..20 {neoFrame(mut g)}
+ assert g.ram[0x110]==1 && g.ram[0xfdae]==2 && ngWord(g.sram,0x124)==1
+}
+test "Neo Geo games get the number of each setting and not its description" {
+ let r=neoDemo()
+ let at:u64=0x3d00
+ ngPutLong(mut r,4096+0x11a,at)
+ let bytes:Vec<u64> = [255,255,255,255,255,255,0x38,0x12,0x02,0,0,0,0,0,0,0]
+ for i in 0..8 {ngPut(mut r,4096+at+16+2*i,bytes[2*i]*256+bytes[2*i+1])}
+ let g=Mega{}
+ assert loadNeo(mut g,r)
+ neoMode(mut g,true)
+ neoFrame(mut g);neoFrame(mut g)
+ assert g.ram[0xfd84]==255 && g.ram[0xfd89]==255
+ assert g.ram[0xfd8a]==3 && g.ram[0xfd8b]==1 && g.ram[0xfd8c]==0
+ assert g.sram[0x226]==3
+}
+test "Neo Geo shrunken columns are drawn from both ends and repeat without a seam" {
+ // Full size leaves every line in its place.
+ for i in 0..256 {assert ngShrunk(i,256,false)==i && ngShrunk(i,256,true)==i}
+ // Half size: the first half is over after 128 lines, or repeats.
+ assert ngShrunk(127,128,false)==254 && ngShrunk(128,128,false)==512
+ assert ngShrunk(128,128,true)==257 && ngShrunk(255,128,true)==511
+ // Going up from the top of the column continues at its end.
+ for i in 0..256 {assert 511-ngShrunk(i,194,true)<512}
+ assert ngShrunk(0,194,true)==0 && 511-ngShrunk(0,194,true)==511
+}

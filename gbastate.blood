@@ -1,0 +1,54 @@
+namespace orbit
+
+// Keep the rendered frame for immediate rewind and slot previews.
+pub fn gbaPoint(mut s:Gba)->Gba {
+ let fixed=std.mem.replace(mut s.fixed,GaParts{})
+ let point=s.clone()
+ s.fixed=move fixed
+ point
+}
+// The sum vouches for the contents. This makes sure that the snapshot belongs
+// to this game and has memory of the right size.
+pub fn validGba(now:Gba,s:Gba)->bool {
+ if s.name!=now.name || s.identity!=now.identity || s.serial!=now.serial || s.save.len()!=now.save.len() {return false}
+ if s.head.len()!=2 || s.count.len()!=2 || s.sample.len()!=2 || s.fifo.len()!=64 {return false}
+ for j in 0..2 {if s.head[j]>=32 || s.count[j]>32 {return false}}
+ s.r.len()==16 && s.bank.len()==17 && s.sps.len()==6 && s.ram.len()==262144 && s.fast.len()==32768 &&
+ s.vram.len()==98304 && s.obj.len()==1024 && s.io.len()==1024 && s.pal.len()==1024 && s.pixels.len()==38400 &&
+ s.dma.len()==8 && !s.busy && s.timers.len()==4 && s.clocks.len()==4 && s.phase.len()==4 && s.volume.len()==4 &&
+ s.length.len()==4 && s.affine.len()==4 && s.fixed.rom.is_empty() && s.bits.len()<=81 && s.page<=65536
+}
+pub fn installGba(mut now:Gba,move s:Gba) {
+ let fixed=std.mem.replace(mut now.fixed,GaParts{})
+ now=move s
+ now.fixed=move fixed
+ now.fixed.pcm.clear()
+ now.changed=true
+}
+pub fn gbaBattery(s:Gba)->bool {!s.save.is_empty()}
+pub fn saveGba(mut s:Gba,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+ let point=gbaPoint(mut s)
+ std.sys.Fs.write("${s.name}.$ext",std.bytes.of_str(sealed(std.json.encode(point))))?
+}
+pub fn recallGba(mut s:Gba,ext:str)->bool needs {std.sys.Fs} {
+ let data=unsealed(std.sys.Fs.read_text("${s.name}.$ext") ?? "")
+ let .Ok(state)=(try std.json.decode<Gba>(data)) else {return false}
+ if !validGba(s,state) {return false}
+ installGba(mut s,move state)
+ true
+}
+pub fn restoreGba(mut s:Gba,path:str,now:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ if gbaBattery(s) && std.sys.Fs.exists("$path.sav")? {
+  let data=std.sys.Fs.read("$path.sav")?
+  if data.len()!=s.save.len() {return false}
+  s.save=move data
+ }
+ s.rtc.now=now
+ s.name=path.clone()
+ true
+}
+pub fn persistGba(mut s:Gba) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if !gbaBattery(s) || !s.changed || s.name.is_empty() {return}
+ std.sys.Fs.write_atomic("${s.name}.sav",s.save)?
+ s.changed=false
+}

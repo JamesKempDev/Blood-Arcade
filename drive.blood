@@ -64,7 +64,7 @@ priv fn https(mut status:u32,path:str,body:str,token:str)->Vec<u8> needs {Net} {
  if status!=200 {return []}
  let buf=Vec.filled<u8>(32768,0)
  let out=std.bytes.Bytes.new()
- while out.len()<=16777216 {
+ while out.len()<=134217728 {
   if Net.read(q,mut buf,32768,mut size)==0 {return []}
   if size[0]==0 {return std.bytes.Bytes.into_vec(move out)}
   out.push_bytes(buf[0..size[0].to_u64()])
@@ -256,17 +256,20 @@ pub fn readPin(mut c:Cloud) needs {std.sys.Fs} {
 pub struct Spot {left:i32,top:i32,wide:i32,name:str}
 pub fn driveSpots()->Vec<Spot> {
  [
-  Spot{left:13,top:160,wide:150,name:"Game Boy"},
-  Spot{left:173,top:160,wide:150,name:"GB Color"},
-  Spot{left:333,top:160,wide:110,name:"NES"},
-  Spot{left:13,top:208,wide:176,name:"Master System"},
-  Spot{left:199,top:208,wide:156,name:"Game Gear"},
-  Spot{left:365,top:208,wide:158,name:"Mega Drive"},
-  Spot{left:453,top:160,wide:112,name:"32X"},
-  Spot{left:533,top:208,wide:150,name:"Mega-CD"},
-  Spot{left:575,top:160,wide:116,name:"PCE"},
-  Spot{left:693,top:208,wide:116,name:"PS1"},
-  Spot{left:701,top:160,wide:108,name:"SNES"},
+  Spot{left:13,top:160,wide:126,name:"Game Boy"},
+  Spot{left:149,top:160,wide:126,name:"GB Color"},
+  Spot{left:285,top:160,wide:92,name:"NES"},
+  Spot{left:13,top:208,wide:140,name:"Master System"},
+  Spot{left:161,top:208,wide:112,name:"Game Gear"},
+  Spot{left:281,top:208,wide:118,name:"Mega Drive"},
+  Spot{left:387,top:160,wide:92,name:"32X"},
+  Spot{left:407,top:208,wide:104,name:"Mega-CD"},
+  Spot{left:489,top:160,wide:96,name:"PCE"},
+  Spot{left:519,top:208,wide:70,name:"PS1"},
+  Spot{left:595,top:160,wide:102,name:"SNES"},
+  Spot{left:707,top:160,wide:102,name:"GBA"},
+  Spot{left:597,top:208,wide:104,name:"Neo Geo"},
+  Spot{left:709,top:208,wide:100,name:"PCE CD"},
  ]
 }
 pub fn linked(c:Cloud,i:u64)->bool {

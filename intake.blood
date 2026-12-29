@@ -47,7 +47,7 @@ priv fn pickedPaths(v:Vec<u16>)->Vec<str> {
 priv fn pickFiles(h:u64)->Vec<str> needs {Win} {
  let none:Vec<u16> = [0]
  let names=Vec.filled<u16>(32768,0)
- let filter=utf16("Games|*.gb;*.gbc;*.nes;*.sms;*.gg;*.md;*.gen;*.smd;*.68k;*.32x;*.pce;*.sfc;*.smc;*.bin;*.cue;*.chd;*.iso;*.zip;*.7z|All files|*.*||")
+ let filter=utf16("Games|*.gb;*.gbc;*.nes;*.sms;*.gg;*.md;*.gen;*.smd;*.68k;*.32x;*.pce;*.sfc;*.smc;*.gba;*.neo;*.bin;*.cue;*.chd;*.iso;*.zip;*.7z|All files|*.*||")
  let title=utf16("Add games to Blood Arcade")
  let first=filter[0]
  let head=title[0]
@@ -119,7 +119,7 @@ priv fn bringIn(path:str,home:str,mut why:str)->str needs {std.sys.Fs} {
   return file
  }
  if short.ends_with(".zip") && cartridgeAt(path).data.is_empty() {why="$file has no game Blood Arcade can read.";return ""}
- if sizeOf(path)>0x4000000 {why="$file is too large for a cartridge.";return ""}
+ if sizeOf(path)>0x8000000 {why="$file is too large for a cartridge.";return ""}
  if !(try importFile(path)).is_ok() {why="Could not copy $file. Check disk space.";return ""}
  file
 }

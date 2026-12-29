@@ -355,7 +355,7 @@ priv fn hostWord(mut c:Cd)->u64 {
  if c.count<2 || c.count>0xfff {c.count=0xfff;moveDone(mut c)} else {c.count-=2}
  v
 }
-fn bcd(v:u64)->u64 {((v/10)<<4)|(v%10)}
+pub fn bcd(v:u64)->u64 {((v/10)<<4)|(v%10)}
 // A sector comes in from the disc.
 pub fn decodeSector(mut g:Mega,lba:u64) {
  let d=g.disc.view(lba)

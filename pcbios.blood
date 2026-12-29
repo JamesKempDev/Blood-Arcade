@@ -1,0 +1,1010 @@
+namespace orbit
+
+// Blood Arcade's own System Card for PC Engine CD games. Games call a table of
+// routines at E000. Each entry here holds an instruction that does not exist on
+// the real processor, which leads into the functions below, so the card itself
+// has no program of anyone else and shows our own logo.
+@derive(std.Json)
+pub struct Pcb {
+ // 1 reads the disc's first sectors, 2 to 5 load what they ask for, 0 is over
+ // to the game and 9 the CD player.
+ phase:u64=0, show:u64=0, brief:bool=false, trouble:str="", entry:u64=0, soft:u64=0, unknown:u64=0,
+ // The long call in progress: its number plus one, and the stack it runs on.
+ call:u64=0, s:u64=0, kind:u64=0, addr:u64=0, bytes:u64=0, seen:u64=0, since:u64=0, stage:u64=0,
+ // Samples that repeat, or that keep coming from the disc.
+ again:bool=false, loopAt:u64=0, loopLen:u64=0, stream:bool=false, next:i64=0, left:u64=0,
+ held:u64=0, wait:u64=0, owed:u64=0, key:u64=0, track:u64=0, bars:Vec<u64> = [], music:Tune=Tune{}
+}
+const PC_IRQ1:u64=0x100
+const AX:u64=0xf8
+const BX:u64=0xfa
+const CX:u64=0xfc
+const DX:u64=0xfe
+// Interrupts: jump to the game's own routine if it asked for that, otherwise
+// keep the registers and come to us.
+const PC_STUBS:Vec<u8> = [
+ // Picture. The second and third entry follow the game's own hooks.
+ 0x1f,0xf5,0x03, 0x6c,0x02,0x22, 0x48,0xda,0x5a, 0x63,0x60, 0x63,0x61, 0xa5,0xf7, 0x8d,0x00,0x00, 0x7a,0xfa,0x68, 0x40,
+ // Timer.
+ 0x2f,0xf5,0x03, 0x6c,0x04,0x22, 0x48,0xda,0x5a, 0x63,0x63, 0x7a,0xfa,0x68, 0x40,
+ // Disc and samples.
+ 0x0f,0xf5,0x03, 0x6c,0x00,0x22, 0x40,
+ // Start.
+ 0x78,0xd4, 0x63,0x65, 0x80,0xfc,
+ 0x60]
+pub fn installPcBios(mut e:Pce,own:bool) {
+ e.cd.own=own
+ if !own {return}
+ for i in 0..e.fixed.rom.len() {e.fixed.rom[i]=255}
+ for n in 0..0x51 {
+  e.fixed.rom[n*3]=0x63
+  e.fixed.rom[n*3+1]=n.to_u8()
+  e.fixed.rom[n*3+2]=0x60
+ }
+ for i in 0..PC_STUBS.len() {e.fixed.rom[PC_IRQ1+i]=PC_STUBS[i]}
+ e.fixed.rom[0x1ff5]=0x80
+ let timer=0xe100u64+22
+ let disc=timer+15
+ let start=disc+7
+ let nothing=disc+6
+ let v:Vec<u64> = [disc,0xe100,timer,nothing,start]
+ for i in 0..5 {e.fixed.rom[0x1ff6+i*2]=(v[i]&255).to_u8();e.fixed.rom[0x1ff7+i*2]=(v[i]>>8).to_u8()}
+ e.cd.bios=Pcb{phase:1,music:freshTune()}
+ e.cd.bios.soft=0
+ // Hooks lead nowhere until the game sets them.
+ for i in 0..6 {bPut2(mut e,0x200+i*2,if i<4 {nothing} else {start+6})}
+ e.cpu.pc=start
+ e.mpr[0]=255
+ e.mpr[1]=0xf8
+ for i in 2..7 {e.mpr[i]=126+i}
+ e.mpr[7]=0
+}
+pub fn pcStarting(e:Pce)->bool {e.cd.there && e.cd.own && e.cd.bios.phase!=0 && (e.cd.bios.phase<3 || e.cd.bios.phase==9)}
+
+// Work memory. zero page starts at 0, the rest of the card's own at 0x200.
+priv fn b1(e:Pce,a:u64)->u64 {e.ram[a].to_u64()}
+priv fn b2(e:Pce,a:u64)->u64 {e.ram[a].to_u64()|(e.ram[a+1].to_u64()<<8)}
+priv fn bPut(mut e:Pce,a:u64,v:u64) {e.ram[a]=(v&255).to_u8()}
+priv fn bPut2(mut e:Pce,a:u64,v:u64) {e.ram[a]=(v&255).to_u8();e.ram[a+1]=((v>>8)&255).to_u8()}
+// Memory as the game sees it, without spending time.
+pub fn pcPoke(mut e:Pce,at:u64,v:u8) {
+ let a=at&65535
+ bankPoke(mut e,e.mpr[a>>13],a&8191,v)
+}
+priv fn bankPoke(mut e:Pce,b:u64,low:u64,v:u8) {
+ if b>=0xf8 && b<0xfc {e.ram[low]=v}
+ else if b>=128 && b<136 {e.cd.ram[(b-128)*8192+low]=v}
+ else if b>=104 && b<128 {e.extra[(b-104)*8192+low]=v}
+ else {physWrite(mut e,b*8192+low,v.to_u64())}
+}
+priv fn peek2(e:Pce,a:u64)->u64 {pcePeek(e,a&65535)|(pcePeek(e,(a+1)&65535)<<8)}
+priv fn say8(mut e:Pce,v:u64) {e.cpu.a=v&255;marks(mut e.cpu,v&255)}
+priv fn carryPc(mut e:Pce,on:bool) {setHuc(mut e.cpu,1,on)}
+
+// Long calls run again and again until they are done, so that interrupts and
+// the picture carry on meanwhile.
+priv fn waitCall(mut e:Pce) {
+ e.cpu.pc=(e.cpu.pc+65534)&65535
+ pceSpend(mut e,60)
+}
+priv fn endCall(mut e:Pce,v:u64) {e.cd.bios.call=0;say8(mut e,v)}
+// True the first time. A call that was left behind on the stack is forgotten.
+priv fn enterCall(mut e:Pce,n:u64)->bool {
+ if e.cd.bios.call==n+1 && e.cd.bios.s==e.cpu.s {return false}
+ e.cd.bios.call=n+1
+ e.cd.bios.s=e.cpu.s
+ e.cd.bios.since=e.ticks
+ e.cd.bios.stage=0
+ true
+}
+priv fn readCommand(mut e:Pce,lba:u64,count:u64) {
+ e.cd.dma=0
+ busFree(mut e.cd)
+ pcdCommand(mut e,[8,(lba>>16)&31,(lba>>8)&255,lba&255,count&255,0])
+}
+// kind: 0 or 1 game memory, 2 to 6 a bank, 0xff picture memory in words.
+priv fn beginRead(mut e:Pce,lba:u64,sectors:u64,kind:u64,addr:u64,bytes:u64) {
+ e.cd.bios.kind=kind
+ e.cd.bios.addr=addr
+ e.cd.bios.bytes=bytes
+ stopStream(mut e)
+ readCommand(mut e,lba,sectors)
+}
+priv fn storePc(mut e:Pce,v:u8) {
+ let a=e.cd.bios.addr
+ let k=e.cd.bios.kind
+ if k==0xff {
+  let w=a>>1
+  if w<32768 {e.vdc.ram[w]=if (a&1)==0 {(e.vdc.ram[w]&0xff00)|v.to_u16()} else {(e.vdc.ram[w]&255)|(v.to_u16()<<8)}}
+ } else if k>=2 && k<=6 {bankPoke(mut e,(a>>13)&255,a&8191,v)} else {pcPoke(mut e,a,v)}
+ e.cd.bios.addr=a+1
+}
+// 0 still busy, 1 done, 2 failed.
+priv fn stepRead(mut e:Pce)->u64 {
+ if e.cd.phase==2 && e.cd.req {
+  let n=e.cd.out.len()-e.cd.at
+  if n>64 {n=64}
+  for _ in 0..n {
+   if e.cd.bios.bytes>0 {let v=e.cd.out[e.cd.at];storePc(mut e,v);e.cd.bios.bytes-=1}
+   nextByte(mut e.cd)
+  }
+  pceSpend(mut e,n*12)
+  return 0
+ }
+ if e.cd.phase==3 {
+  let ok=e.cd.status==0
+  busFree(mut e.cd)
+  return if ok {1} else {2}
+ }
+ if e.cd.phase==0 {e.cd.sense=4;return 2}
+ 0
+}
+priv fn whyNot(e:Pce)->u64 {if e.cd.sense==0 {4} else {e.cd.sense}}
+// Records count from the start of the game's data track. A second base can
+// lead to another track.
+priv fn recordAt(e:Pce)->u64 {
+ let h=b1(e,CX)
+ let base=if h>=128 {0x277u64} else {0x274}
+ (((h&127)<<16)|(b1(e,CX+1)<<8)|b1(e,DX))+((b1(e,base)<<16)|(b1(e,base+1)<<8)|b1(e,base+2))
+}
+priv fn setBase(mut e:Pce,at:u64,lba:u64) {
+ bPut(mut e,at,lba>>16)
+ bPut(mut e,at+1,lba>>8)
+ bPut(mut e,at+2,lba)
+}
+priv fn quietSamples(mut e:Pce) {
+ e.cd.voice=false
+ e.cd.ctl&=0x9f
+ e.cd.bios.again=false
+ stopStream(mut e)
+}
+priv fn stopStream(mut e:Pce) {
+ if !e.cd.bios.stream {return}
+ e.cd.bios.stream=false
+ e.cd.dma=0
+ if e.cd.reading {e.cd.reading=false;busFree(mut e.cd)}
+}
+priv fn playSamples(mut e:Pce,at:u64,len:u64,rate:u64) {
+ e.cd.rate=rate&15
+ e.cd.rd=at
+ e.cd.len=len
+ e.cd.end=false
+ e.cd.ctl=0
+ sampleControl(mut e.cd,0x60)
+}
+// Runs once a line: repeats samples and refills a stream before it runs dry.
+pub fn pcBiosLine(mut e:Pce) {
+ if e.cd.bios.again && !e.cd.voice {playSamples(mut e,e.cd.bios.loopAt,e.cd.bios.loopLen,e.cd.rate)}
+ if !e.cd.bios.stream {return}
+ if e.cd.phase==3 {busFree(mut e.cd)}
+ if !e.cd.voice && e.cd.bios.stage!=7 {e.cd.bios.stream=false;return}
+ if e.cd.phase==0 && e.cd.bios.left>0 && e.cd.len<0x8000 {
+  let n=if e.cd.bios.left>14 {14} else {e.cd.bios.left}
+  readCommand(mut e,e.cd.bios.next.to_u64(),n)
+  e.cd.dma=1
+  e.cd.bios.next+=n.to_i64()
+  e.cd.bios.left-=n
+ }
+}
+
+// The door. The number after the instruction says which routine is wanted.
+pub fn pcBios(mut e:Pce) {
+ let n=hucNext(mut e)
+ pceSpend(mut e,20)
+ if n==0x65 {startUp(mut e);return}
+ if n==0x60 {pictureBegins(mut e);return}
+ if n==0x61 {rasterPart(mut e);return}
+ if n==0x63 {
+  e.rang=false
+  if b1(e,0xe7)==0 {tuneBeat(mut e)}
+  return
+ }
+ if n<0x0f || n==0x0f {discCall(mut e,n);return}
+ if n<0x18 {sampleCall(mut e,n);return}
+ if n<0x1e {bankCall(mut e,n);return}
+ if n<0x3f || n==0x4a || n==0x4c {screenCall(mut e,n);return}
+ if n==0x48 {tuneCall(mut e);return}
+ if n==0x49 {drawCall(mut e);return}
+ if n==0x4b {tuneBeat(mut e);return}
+ if n>=0x4d && n<=0x4e {sampleCall(mut e,n);return}
+ mathsCall(mut e,n)
+}
+priv fn trackOrTime(e:Pce,at:u64,kind:u64,a:u64,b:u64,c:u64)->Vec<u64> {
+ // A record number is a sector of the disc here.
+ let v=Vec.filled<u64>(10,0)
+ v[0]=at
+ v[9]=kind&0xc0
+ if (kind&0xc0)==0 {v[3]=a;v[4]=b;v[5]=c} else {v[2]=a;v[3]=b;v[4]=c}
+ v
+}
+// Sends a command that answers at once.
+priv fn sendNow(mut e:Pce,c:Vec<u64>)->u64 {
+ busFree(mut e.cd)
+ pcdCommand(mut e,c)
+ if e.cd.phase==5 {return 0}
+ let bad=e.cd.status!=0
+ busFree(mut e.cd)
+ if bad {whyNot(e)} else {0}
+}
+priv fn discCall(mut e:Pce,n:u64) {
+ if n==0 {bootAgain(mut e);return}
+ if n==1 {stopStream(mut e);resetDrive(mut e.cd);return}
+ if n==2 {
+  let kind=b1(e,BX+1)&0xc0
+  let c=trackOrTime(e,0,kind,b1(e,AX),b1(e,AX+1),b1(e,BX))
+  let to=placeOf(e,c)
+  let lba=if to<0 {0} else {to.to_u64()}
+  let set=b1(e,CX)&3
+  if set==0 || set==1 {setBase(mut e,0x274,lba)}
+  if set==0 || set==2 {setBase(mut e,0x277,lba)}
+  say8(mut e,0)
+  return
+ }
+ if n==3 || n==5 {
+  if enterCall(mut e,n) {
+   let k=b1(e,DX+1)
+   let lba=recordAt(e)
+   let at=b2(e,BX)
+   if k==0 || k==0xfe {
+    let bytes=b2(e,AX)
+    if bytes==0 {bytes=65536}
+    beginRead(mut e,lba,(bytes+2047)/2048,if k==0 {0} else {0xff},if k==0 {at} else {at*2},bytes)
+   } else {
+    let count=b1(e,AX)
+    if count==0 {if n==5 {count=1} else {endCall(mut e,0x22);return}}
+    beginRead(mut e,lba,count,k,if k==0xff {at*2} else if k>=2 && k<=6 {(at&255)*8192} else {at},count*2048)
+   }
+   waitCall(mut e)
+   return
+  }
+  let r=stepRead(mut e)
+  if r==0 {waitCall(mut e);return}
+  if r==2 {endCall(mut e,whyNot(e));return}
+  endCall(mut e,0)
+  if n==5 {e.cpu.s=255;e.cpu.pc=b2(e,BX)}
+  return
+ }
+ if n==4 {e.cd.play=0;e.cd.place=recordAt(e).to_i64();say8(mut e,0);return}
+ if n==6 {
+  // Samples from the chip can go on while the music starts.
+  stopStream(mut e)
+  let kind=b1(e,BX+1)&0xc0
+  let how=b1(e,DX+1)
+  if kind!=0xc0 {
+   let c=trackOrTime(e,0xd8,kind,b1(e,AX),b1(e,AX+1),b1(e,BX))
+   c[1]=1
+   let r=sendNow(mut e,c)
+   if r!=0 {say8(mut e,r);return}
+  }
+  let c=trackOrTime(e,0xd9,how&0xc0,b1(e,CX),b1(e,CX+1),b1(e,DX))
+  c[1]=how&7
+  say8(mut e,sendNow(mut e,c))
+  return
+ }
+ if n==7 {
+  let how=b1(e,BX+1)
+  let c=trackOrTime(e,0xd8,how&0xc0,b1(e,AX),b1(e,AX+1),b1(e,BX))
+  c[1]=if (how&3)==3 {1} else {0}
+  say8(mut e,sendNow(mut e,c))
+  return
+ }
+ if n==8 {say8(mut e,sendNow(mut e,Vec.filled<u64>(10,0xda)));return}
+ if n==9 {
+  let busy=e.cd.phase!=0
+  if e.cpu.a==0 {say8(mut e,flag(busy,1))} else {say8(mut e,if e.fixed.disc.tracks.len()==0 {0x0b} else {0})}
+  return
+ }
+ if n==0x0a || n==0x0b {
+  if e.fixed.disc.tracks.len()==0 {say8(mut e,0x0b);return}
+  let kind=b1(e,AX)
+  let v=if n==0x0a {subQ(e)} else if kind==3 {
+   let t=unbcd(b1(e,AX+1))
+   let d=e.fixed.disc
+   let i=if t==0 {0} else if t>d.tracks.len() {d.tracks.len()-1} else {t-1}
+   let at=d.tracks[i].start.to_u64()
+   let w:Vec<u8> = [(at>>16).to_u8(),((at>>8)&255).to_u8(),(at&255).to_u8(),if d.tracks[i].data {4} else {0}]
+   w
+  } else {discInfo(e,kind,b1(e,AX+1))}
+  let to=b2(e,BX)
+  let count=if n==0x0b && kind==1 {3} else {v.len()}
+  for i in 0..count {pcPoke(mut e,to+i,v[i])}
+  say8(mut e,0)
+  return
+ }
+ if n==0x0c {
+  if e.fixed.disc.tracks.len()==0 {say8(mut e,0x0b);return}
+  bPut(mut e,0x26a,1)
+  bPut(mut e,0x26b,bcd(e.fixed.disc.tracks.len()))
+  let v=msfOf(e.fixed.disc.last)
+  for i in 0..3 {bPut(mut e,0x26c+i,v[i].to_u64())}
+  say8(mut e,0)
+  return
+ }
+ if n==0x0d {bPut(mut e,0x27e,0);say8(mut e,flag(e.cd.play!=1,1));return}
+ if n==0x0e {
+  let s=(if e.cpu.a==0 {e.cd.heardR} else {e.cd.heardL}+65536).to_u64()&65535
+  e.cpu.x=s&255
+  e.cpu.y=s>>8
+  return
+ }
+ setFade(mut e,e.cpu.a)
+}
+priv fn sampleCall(mut e:Pce,n:u64) {
+ if n==0x10 {quietSamples(mut e);sampleControl(mut e.cd,128);sampleControl(mut e.cd,0);return}
+ if n==0x11 {
+  if enterCall(mut e,n) {
+   stopStream(mut e)
+   let count=b1(e,AX)
+   readCommand(mut e,recordAt(e),count)
+   if b1(e,DX+1)==0 {e.cd.wr=b2(e,BX)}
+   e.cd.dma=1
+   waitCall(mut e)
+   return
+  }
+  if e.cd.phase!=3 && e.cd.phase!=0 {waitCall(mut e);return}
+  let ok=e.cd.phase==3 && e.cd.status==0
+  busFree(mut e.cd)
+  e.cd.dma=0
+  endCall(mut e,if ok {0} else {whyNot(e)})
+  return
+ }
+ if n==0x12 || n==0x13 {
+  let into=n==0x12
+  if enterCall(mut e,n) {
+   if e.cd.dma!=0 {endCall(mut e,4);return}
+   let k=b1(e,DX+1)
+   let at=b2(e,BX)
+   if into {e.cd.rd=b2(e,CX)} else {e.cd.wr=b2(e,CX)}
+   e.cd.bios.kind=if k==0xfe {0xff} else {k}
+   e.cd.bios.addr=if k>=0xfe {at*2} else if k>=2 && k<=6 {(at&255)*8192} else {at}
+   e.cd.bios.bytes=b2(e,AX)
+  }
+  let m=if e.cd.bios.bytes>32 {32} else {e.cd.bios.bytes}
+  for _ in 0..m {
+   if into {
+    let v=e.cd.sample[e.cd.rd]
+    e.cd.rd=(e.cd.rd+1)&65535
+    storePc(mut e,v)
+   } else {
+    let a=e.cd.bios.addr
+    let k=e.cd.bios.kind
+    let v=if k==0xff {let w=e.vdc.ram[(a>>1)&32767];if (a&1)==0 {(w&255).to_u64()} else {(w>>8).to_u64()}} else if k>=2 && k<=6 {bankPeek(e,(a>>13)&255,a&8191)} else {pcePeek(e,a&65535)}
+    e.cd.sample[e.cd.wr]=v.to_u8()
+    e.cd.wr=(e.cd.wr+1)&65535
+    e.cd.bios.addr=a+1
+   }
+  }
+  e.cd.bios.bytes-=m
+  pceSpend(mut e,m*30)
+  if e.cd.bios.bytes>0 {waitCall(mut e)} else {endCall(mut e,0)}
+  return
+ }
+ if n==0x14 {
+  if e.cd.voice {say8(mut e,4);return}
+  let how=b1(e,DX)
+  if (how&1)==0 {
+   e.cd.bios.loopAt=b2(e,BX)
+   e.cd.bios.loopLen=b2(e,AX)
+   e.cd.rate=b1(e,DX+1)&15
+  }
+  stopStream(mut e)
+  e.cd.bios.again=(how&128)!=0
+  playSamples(mut e,e.cd.bios.loopAt,e.cd.bios.loopLen,e.cd.rate)
+  say8(mut e,0)
+  return
+ }
+ if n==0x15 {
+  if enterCall(mut e,n) {
+   quietSamples(mut e)
+   let count=b1(e,AX)|(b1(e,AX+1)<<8)|(b1(e,BX)<<16)
+   let first=if count>31 {31} else {count}
+   let lba=recordAt(e)
+   if count==0 {endCall(mut e,0x22);return}
+   e.cd.bios.next=(lba+first).to_i64()
+   e.cd.bios.left=count-first
+   e.cd.wr=0
+   e.cd.len=0
+   readCommand(mut e,lba,first)
+   e.cd.dma=1
+   waitCall(mut e)
+   return
+  }
+  if e.cd.phase!=3 && e.cd.phase!=0 {waitCall(mut e);return}
+  let ok=e.cd.phase==3 && e.cd.status==0
+  busFree(mut e.cd)
+  if !ok {endCall(mut e,whyNot(e));return}
+  playSamples(mut e,0,e.cd.len,b1(e,DX+1))
+  e.cd.bios.stream=true
+  endCall(mut e,0)
+  return
+ }
+ if n==0x16 {quietSamples(mut e);return}
+ if n==0x17 {
+  let on=e.cd.voice
+  e.cpu.x=if !on {1} else if e.cd.half {4} else {0}
+  say8(mut e,flag(on,8))
+  return
+ }
+ e.cd.bios.unknown=n
+ say8(mut e,0x20)
+}
+priv fn bankPeek(e:Pce,b:u64,low:u64)->u64 {
+ if b>=0xf8 && b<0xfc {e.ram[low].to_u64()} else if b>=128 && b<136 {e.cd.ram[(b-128)*8192+low].to_u64()} else if b>=104 && b<128 {e.extra[(b-104)*8192+low].to_u64()} else if b==0xf7 && low<2048 {e.save[low].to_u64()} else {255}
+}
+
+// Save memory. A file has its size, a sum that makes all of it zero, its
+// name of twelve bytes and then what the game stored.
+priv fn s2(e:Pce,a:u64)->u64 {if a+1<2048 {e.save[a].to_u64()|(e.save[a+1].to_u64()<<8)} else {0}}
+priv fn sPut(mut e:Pce,a:u64,v:u64) {
+ if a+1>=2048 {return}
+ e.save[a]=(v&255).to_u8()
+ e.save[a+1]=((v>>8)&255).to_u8()
+}
+priv fn formatted(e:Pce)->bool {
+ let free=s2(e,6)
+ e.save[0]==72 && e.save[1]==85 && e.save[2]==66 && e.save[3]==77 && free>=0x8010 && free<=0x87fe
+}
+priv fn bankSum(e:Pce,at:u64)->u64 {
+ let n=s2(e,at)
+ let sum:u64=0
+ for i in 4..n {if at+i<2048 {sum+=e.save[at+i].to_u64()}}
+ (65536-(sum&65535))&65535
+}
+// Finds a file by its name in game memory, or by its number.
+priv fn findBank(e:Pce,name:u64,number:u64)->u64 {
+ let at:u64=16
+ let end=s2(e,6)-0x8000
+ let k:u64=1
+ while at<end {
+  let n=s2(e,at)
+  if n<16 || at+n>end {return 0}
+  if number==0 {
+   let same=true
+   for i in 0..12 {if e.save[at+4+i].to_u64()!=pcePeek(e,(name+i)&65535) {same=false}}
+   if same {return at}
+  } else if number==k {return at}
+  k+=1
+  at+=n
+ }
+ 0
+}
+priv fn dropBank(mut e:Pce,at:u64) {
+ let n=s2(e,at)
+ let end=s2(e,6)-0x8000
+ for i in at..end-n {let v=e.save[i+n];e.save[i]=v}
+ sPut(mut e,6,end-n+0x8000)
+ sPut(mut e,end-n,0)
+ e.changed=true
+ e.battery=true
+}
+priv fn bankCall(mut e:Pce,n:u64) {
+ e.unlocked=false
+ let name=b2(e,AX)
+ if n==0x18 {
+  let word=std.bytes.of_str("!BM FORMAT!")
+  for i in 0..word.len() {if pcePeek(e,(name+i)&65535)!=word[i].to_u64() {say8(mut e,1);return}}
+  e.save=freshSave()
+  e.changed=true
+  e.battery=true
+  say8(mut e,0)
+  return
+ }
+ if !formatted(e) {say8(mut e,255);return}
+ let end=s2(e,6)-0x8000
+ if n==0x19 {
+  // Room for the data of one more file, after its head and the final mark.
+  bPut2(mut e,CX,if end+18<2048 {2048-end-18} else {0})
+  say8(mut e,0)
+  return
+ }
+ let data=b2(e,BX)
+ let from=b2(e,DX)
+ let count=b2(e,CX)
+ if n==0x1d {
+  let k=b1(e,AX)
+  let at=if k==0 {0} else {findBank(e,0,k)}
+  if at==0 {
+   let last:u64=0
+   while findBank(e,0,last+1)!=0 {last+=1}
+   bPut(mut e,AX,last)
+   say8(mut e,1)
+   return
+  }
+  for i in 0..16 {let v=e.save[at+i];pcPoke(mut e,data+i,v)}
+  say8(mut e,0)
+  return
+ }
+ let at=findBank(e,name,0)
+ if n==0x1c {
+  if at==0 {say8(mut e,1);return}
+  dropBank(mut e,at)
+  say8(mut e,0)
+  return
+ }
+ if n==0x1a {
+  if at==0 {say8(mut e,1);return}
+  if bankSum(e,at)!=s2(e,at+2) {say8(mut e,2);return}
+  let size=s2(e,at)-16
+  let m=if from>=size {0} else if from+count>size {size-from} else {count}
+  for i in 0..m {let v=e.save[at+16+from+i];pcPoke(mut e,data+i,v)}
+  bPut2(mut e,AX,m)
+  say8(mut e,0)
+  return
+ }
+ // Writing keeps what a file already holds beyond the new part.
+ let old=if at==0 {0} else {s2(e,at)-16}
+ let need=if from+count>old {from+count} else {old}
+ if at!=0 && need==old {
+  for i in 0..count {e.save[at+16+from+i]=pcePeek(e,(data+i)&65535).to_u8()}
+  let sum=bankSum(e,at)
+  sPut(mut e,at+2,sum)
+ } else {
+  let used=if at==0 {end} else {end-old-16}
+  if used+need+18>2048 {say8(mut e,1);return}
+  let b=Vec.filled<u8>(need,0)
+  for i in 0..old {b[i]=e.save[at+16+i]}
+  for i in 0..count {b[from+i]=pcePeek(e,(data+i)&65535).to_u8()}
+  if at!=0 {dropBank(mut e,at)}
+  let to=s2(e,6)-0x8000
+  sPut(mut e,to,need+16)
+  for i in 0..12 {e.save[to+4+i]=pcePeek(e,(name+i)&65535).to_u8()}
+  for i in 0..need {e.save[to+16+i]=b[i]}
+  let sum=bankSum(e,to)
+  sPut(mut e,to+2,sum)
+  sPut(mut e,6,to+need+16+0x8000)
+  sPut(mut e,to+need+16,0)
+ }
+ e.changed=true
+ e.battery=true
+ say8(mut e,0)
+}
+
+// Picture, controllers and interrupts.
+priv fn control(mut e:Pce) {
+ // Everything takes effect with the next picture, but the interrupt that
+ // brings it has to be on.
+ let v=b2(e,0xf3)
+ if (e.vdc.regs[5]&8)==0 || (b1(e,0xf5)&2)!=0 {e.vdc.regs[5]=v} else {e.vdc.regs[5]=(e.vdc.regs[5]&0xfff3)|(v&12)}
+}
+priv fn shadow(mut e:Pce,set:u64,clear:u64) {bPut(mut e,0xf3,(b1(e,0xf3)|set)&(255-clear));control(mut e)}
+// The game's routine returns to the instruction after the current one.
+priv fn callHook(mut e:Pce,to:u64) {
+ let back=(e.cpu.pc+65535)&65535
+ pushHuc(mut e,back>>8)
+ pushHuc(mut e,back&255)
+ e.cpu.pc=to
+}
+priv fn pictureBegins(mut e:Pce) {
+ let s=vdcRead(mut e.vdc,0)
+ bPut(mut e,0xf6,s)
+ if (s&32)==0 {return}
+ e.vdc.regs[5]=b2(e,0xf3)
+ bPut(mut e,0x241,b1(e,0x241)+1)
+ let how=b1(e,0xf5)
+ if (how&32)==0 {
+  e.vdc.regs[7]=b2(e,0x20c)&1023
+  e.vdc.regs[8]=b2(e,0x210)&511
+  e.vdc.scroll=e.vdc.regs[8]
+  colorCommand(mut e)
+  bPut(mut e,0x249,b1(e,0x249)+1)
+  if b1(e,0xe7)==1 {tuneBeat(mut e)}
+  if readJoys(mut e) {return}
+ }
+ if (how&16)!=0 {callHook(mut e,b2(e,0x208))}
+}
+priv fn rasterPart(mut e:Pce) {
+ if (b1(e,0xf6)&4)==0 {return}
+ let how=b1(e,0xf5)
+ if (how&128)==0 {
+  e.vdc.regs[7]=b2(e,0x20e)&1023
+  e.vdc.regs[8]=b2(e,0x212)&511
+  e.vdc.scroll=e.vdc.regs[8]
+ }
+ if (how&64)!=0 {callHook(mut e,b2(e,0x20a))}
+}
+priv fn colorCommand(mut e:Pce) {
+ let c=b1(e,0x21f)
+ if c==0 {return}
+ for part in 0..2 {
+  let from=b2(e,0x220+part*3)
+  let n=b1(e,0x222+part*3)*16
+  if n>256 {n=256}
+  for i in 0..n {
+   if c==1 {
+    let v=e.vce.colors[part*256+i]
+    pcPoke(mut e,from+i*2,(v&255).to_u8())
+    pcPoke(mut e,from+i*2+1,(v>>8).to_u8())
+   } else {e.vce.colors[part*256+i]=(peek2(e,from+i*2)&511).to_u16()}
+  }
+ }
+ bPut(mut e,0x21f,0)
+}
+priv fn joyByte(p:u64)->u64 {
+ flag((p&16)!=0,1)|flag((p&32)!=0,2)|flag((p&64)!=0,4)|flag((p&128)!=0,8)|flag((p&4)!=0,16)|flag((p&1)!=0,32)|flag((p&8)!=0,64)|flag((p&2)!=0,128)
+}
+// True if Run and Select together started the game again.
+priv fn readJoys(mut e:Pce)->bool {
+ for i in 0..5 {
+  let v=if i==0 {joyByte(e.pad)} else if i==1 {joyByte(e.pad2)} else {0}
+  let old=b1(e,0x228+i)
+  bPut(mut e,0x232+i,old)
+  bPut(mut e,0x228+i,v)
+  bPut(mut e,0x22d+i,v&(old^255))
+  if (v&12)==12 && (old&12)!=12 && (b1(e,0x227)&(1<<i))!=0 {
+   let to=e.cd.bios.soft
+   if to==0 {bootAgain(mut e)} else {e.cpu.s=255;e.cpu.p&=0xfb;e.cpu.pc=to}
+   return true
+  }
+ }
+ false
+}
+priv fn bootAgain(mut e:Pce) {
+ e.cpu.pc=0xe100+22+15+7
+ e.cpu.s=255
+ e.cpu.p|=4
+ e.mpr[7]=0
+ e.cd.bios.phase=1
+ e.cd.bios.show=0
+ e.cd.bios.call=0
+ e.cd.bios.soft=0
+ e.cd.bios.trouble=""
+ stopStream(mut e)
+ resetDrive(mut e.cd)
+}
+priv fn screenCall(mut e:Pce,n:u64) {
+ let a=e.cpu.a
+ if n==0x1e {e.cpu.x=3;e.cpu.y=0;return}
+ if n==0x1f {
+  let to=e.cpu.x|(e.cpu.y<<8)
+  if a<6 {bPut2(mut e,0x200+a*2,to)} else if a==6 {e.cd.bios.soft=to}
+  return
+ }
+ if n==0x20 {letterCall(mut e);return}
+ if n==0x21 {let _=readJoys(mut e);return}
+ if n==0x22 {
+  // Holding a direction counts as pressing it again after a while.
+  let now=b1(e,0x228)
+  if now==0 || now!=e.cd.bios.held {e.cd.bios.held=now;e.cd.bios.wait=20;return}
+  if e.cd.bios.wait>0 {e.cd.bios.wait-=1} else {e.cd.bios.wait=4;bPut(mut e,0x22d,b1(e,0x22d)|now)}
+  return
+ }
+ if n==0x23 {
+  let v=(b1(e,0x242)&0x8f)|((a&7)<<4)
+  bPut(mut e,0x242,v)
+  e.vdc.regs[9]=v
+  return
+ }
+ if n==0x24 {
+  let v=(b1(e,0x242)&0xf0)|(a&15)
+  bPut(mut e,0x242,v)
+  e.vdc.regs[9]=v
+  return
+ }
+ if n==0x25 {
+  let ok=screenShape(mut e,a,e.cpu.x,e.cpu.y)
+  carryPc(mut e,!ok)
+  return
+ }
+ if n==0x26 || n==0x27 || n==0x28 {
+  let cols=(e.vdc.regs[9]>>4)&3
+  let k=if n==0x26 {a&3} else if n==0x28 {0} else if cols==0 {1} else if cols==1 {2} else {3}
+  let v=(b1(e,0xf4)&0xe7)|(k<<3)
+  bPut(mut e,0xf4,v)
+  e.vdc.regs[5]=(e.vdc.regs[5]&255)|(v<<8)
+  return
+ }
+ if n==0x29 {
+  // The picture interrupt has to be on for this.
+  if enterCall(mut e,n) {e.cd.bios.seen=b1(e,0x241);shadow(mut e,8,0)}
+  // Without the card's own interrupt program, only the time is left to go by.
+  if b1(e,0x241)==e.cd.bios.seen && e.ticks<e.cd.bios.since+720000 && (e.cpu.p&4)==0 {waitCall(mut e);return}
+  if (e.cpu.p&4)!=0 && e.ticks<e.cd.bios.since+358000 && !e.vdc.irq {waitCall(mut e);return}
+  endCall(mut e,0)
+  return
+ }
+ if n==0x2a {shadow(mut e,4,0);return}
+ if n==0x2b {shadow(mut e,0,4);return}
+ if n==0x2c {shadow(mut e,8,0);return}
+ if n==0x2d {shadow(mut e,0,8);return}
+ if n==0x2e {shadow(mut e,128,0);return}
+ if n==0x2f {shadow(mut e,0,128);return}
+ if n==0x30 {shadow(mut e,64,0);return}
+ if n==0x31 {shadow(mut e,0,64);return}
+ if n==0x32 {shadow(mut e,192,0);return}
+ if n==0x33 {shadow(mut e,0,192);return}
+ if n==0x34 {bPut(mut e,0x243,a);e.vdc.regs[15]=a;return}
+ if n==0x35 {e.vdc.regs[19]=b2(e,0x214);e.vdc.fetch=true;return}
+ if n==0x36 {
+  let at=b2(e,0x214)
+  for i in 0..256 {if at+i<32768 {e.vdc.ram[at+i]=0}}
+  bPut(mut e,0x216,0)
+  let v=b1(e,0xf4)&0xe7
+  bPut(mut e,0xf4,v)
+  e.vdc.regs[5]=(e.vdc.regs[5]&255)|(v<<8)
+  return
+ }
+ if n==0x37 {
+  let i=b1(e,0x216)&63
+  let at=b2(e,0x214)+i*4
+  for k in 0..4 {let v=b2(e,0x217+k*2);if at+k<32768 {e.vdc.ram[at+k]=v.to_u16()}}
+  bPut(mut e,0x216,i+1)
+  return
+ }
+ if n==0x38 {e.vdc.regs[6]=(a|(e.cpu.x<<8))&1023;return}
+ if n==0x39 || n==0x3a {
+  let r:u64=if n==0x39 {1} else {0}
+  vdcWrite(mut e.vdc,0,r)
+  vdcWrite(mut e.vdc,2,a)
+  vdcWrite(mut e.vdc,3,e.cpu.x)
+  vdcWrite(mut e.vdc,0,2)
+  bPut(mut e,0xf7,2)
+  return
+ }
+ if n==0x3b {
+  let list:Vec<u64> = [b2(e,BX),b2(e,DX),b2(e,CX)]
+  for i in 0..3 {
+   vdcWrite(mut e.vdc,0,16+i)
+   vdcWrite(mut e.vdc,2,list[i]&255)
+   vdcWrite(mut e.vdc,3,list[i]>>8)
+  }
+  bPut(mut e,0xf7,18)
+  if e.vdc.moving>0 {pceDue(mut e)}
+  return
+ }
+ if n==0x3c {
+  carryPc(mut e,a>99)
+  if a<=99 {say8(mut e,bcd(a));carryPc(mut e,false)}
+  return
+ }
+ if n==0x3d {
+  let bad=(a&15)>9 || a>0x99
+  if !bad {say8(mut e,unbcd(a))}
+  carryPc(mut e,bad)
+  return
+ }
+ if n==0x3e {
+  let v=(b2(e,0x249)*0x6255+b1(e,0x24b)+0x3619)&65535
+  bPut2(mut e,0x249,v)
+  bPut(mut e,0x24b,b1(e,0x24b)+1)
+  say8(mut e,v>>8)
+  return
+ }
+ if n==0x4a {e.cpu.x=3;say8(mut e,0x68);carryPc(mut e,false);return}
+ if n==0x4c {colorCommand(mut e);return}
+ e.cd.bios.unknown=n
+}
+// Works out the edges of a picture so that it sits in the middle.
+priv fn screenShape(mut e:Pce,clock:u64,wide:u64,tall:u64)->bool {
+ let k=clock&3
+ let whole:u64=if k==0 {42} else if k==1 {56} else {85}
+ let w=if wide==0 {32} else {wide}
+ if w+6>whole {return false}
+ let h=if tall==0 || tall>30 {30} else {tall}
+ let sync:u64=if k==0 {2} else if k==1 {3} else {5}
+ // The left part begins where a television shows its first dot.
+ let spare=whole-w-sync-1
+ let left=spare/2
+ if left>0 {left-=1}
+ let right=if spare>left+2 {spare-left-2} else {0}
+ e.vdc.regs[10]=sync|(left<<8)
+ e.vdc.regs[11]=(w-1)|(right<<8)
+ e.vdc.regs[12]=2|((15+(30-h)*4)<<8)
+ e.vdc.regs[13]=h*8-1
+ e.vdc.regs[14]=4
+ bPut(mut e,0x245,w-1)
+ bPut(mut e,0x246,h*8-1)
+ let v=(b1(e,0x244)&0xfc)|k
+ bPut(mut e,0x244,v)
+ e.vce.control=v
+ true
+}
+
+// Sums, for processors without them.
+priv fn neg8(v:u64)->i64 {if v>127 {v.to_i64()-256} else {v.to_i64()}}
+priv fn neg16(v:u64)->i64 {if v>32767 {v.to_i64()-65536} else {v.to_i64()}}
+priv fn mathsCall(mut e:Pce,n:u64) {
+ let a=b2(e,AX)
+ let b=b2(e,BX)
+ let al=a&255
+ let bl=b&255
+ if n==0x3f {bPut2(mut e,CX,al*bl);return}
+ if n==0x40 {bPut2(mut e,CX,(neg8(al)*neg8(bl)+65536).to_u64()&65535);return}
+ if n==0x41 || n==0x4f {
+  let r=if n==0x41 {a*b} else {(neg16(a)*neg16(b)+4294967296).to_u64()&0xffffffff}
+  bPut2(mut e,CX,r&65535)
+  bPut2(mut e,DX,r>>16)
+  return
+ }
+ if n==0x42 {
+  if b==0 {carryPc(mut e,true);return}
+  let q=neg16(a)/neg16(b)
+  bPut2(mut e,CX,(q+65536).to_u64()&65535)
+  bPut2(mut e,DX,(neg16(a)-q*neg16(b)+65536).to_u64()&65535)
+  carryPc(mut e,false)
+  return
+ }
+ if n==0x43 {
+  if b==0 {carryPc(mut e,true);return}
+  bPut2(mut e,CX,a/b)
+  bPut2(mut e,DX,a%b)
+  carryPc(mut e,false)
+  return
+ }
+ if n==0x44 {let r=std.f64.sqrt(a.to_f64()).to_u64();bPut(mut e,CX,r);say8(mut e,r);return}
+ if n==0x45 || n==0x46 {
+  let t=e.cpu.a.to_f64()*0.017453292519943295
+  let v=if n==0x45 {std.f64.sin(t)} else {std.f64.cos(t)}
+  let r=((if v<0.0 {0.0-v} else {v})*256.0+0.5).to_u64()
+  carryPc(mut e,r>255)
+  let c=e.cpu.p&1
+  say8(mut e,r&255)
+  e.cpu.p=(e.cpu.p&0xfe)|c
+  return
+ }
+ if n==0x47 {say8(mut e,(std.f64.atan2(e.cpu.a.to_f64()/64.0,1.0)*57.29577951308232+0.5).to_u64());return}
+ if n==0x50 {
+  if bl==0 {carryPc(mut e,true);return}
+  bPut(mut e,CX,al/bl)
+  bPut(mut e,DX,al%bl)
+  carryPc(mut e,false)
+  return
+ }
+ e.cd.bios.unknown=n
+}
+
+// Starting a disc. Its second sector says what to load and where to begin.
+priv fn cleanStart(mut e:Pce) {
+ for i in 0..8192 {if i<0x200 || i>0x20b {e.ram[i]=0}}
+ let nothing=0xe100u64+22+15+6
+ for i in 0..6 {bPut2(mut e,0x200+i*2,if i<4 {nothing} else {nothing+7})}
+ for i in 0..32768 {e.vdc.ram[i]=0}
+ // Some programs write with the letters the card leaves behind.
+ let font=letters()
+ for i in 0..768 {let v=font[i].to_u16();let w=v|(v<<8);let at=0x2200+i/8*16+i%8;e.vdc.ram[at]=w;e.vdc.ram[at+8]=w}
+ for i in 0..256 {e.vdc.list[i]=0}
+ for i in 0..512 {e.vce.colors[i]=0}
+ e.mpr[0]=255
+ e.mpr[1]=0xf8
+ for i in 2..7 {e.mpr[i]=126+i}
+ e.masked=0
+ e.running=false
+ e.rang=false
+ e.cpu.s=255
+ bPut(mut e,0x244,4)
+ bPut(mut e,0x227,1)
+ bPut2(mut e,0x214,0x7f00)
+ bPut(mut e,0x242,0x10)
+ e.vdc.regs[9]=0x10
+ e.vdc.regs[7]=0
+ e.vdc.regs[8]=0
+ e.vdc.regs[15]=0x10
+ bPut(mut e,0x243,0x10)
+ e.vdc.regs[19]=0x7f00
+ let _=screenShape(mut e,0,32,30)
+ bPut2(mut e,0xf3,8)
+ e.vdc.regs[5]=8
+ for i in 0..6 {wsgWrite(mut e.psg,0,i);wsgWrite(mut e.psg,4,0)}
+ wsgWrite(mut e.psg,1,255)
+ quietSamples(mut e)
+ e.cd.mask=0
+ e.cd.fade=0
+ e.cd.bios.music=freshTune()
+ bPut(mut e,0xe7,2)
+}
+priv fn head(e:Pce,i:u64)->u64 {b1(e,0x1000+i)}
+priv fn head3(e:Pce,i:u64)->u64 {(head(e,i)<<16)|(head(e,i+1)<<8)|head(e,i+2)}
+priv fn stuck(mut e:Pce,why:str) {e.cd.bios.trouble=why.clone();e.cd.bios.phase=9}
+priv fn gameAt(e:Pce)->u64 {b1(e,0x276)|(b1(e,0x275)<<8)|(b1(e,0x274)<<16)}
+priv fn startUp(mut e:Pce) {
+ pceSpend(mut e,60)
+ let p=e.cd.bios.phase
+ if p==9 {waitCall(mut e);return}
+ if p==1 {
+  let at=dataStart(e.fixed.disc)
+  if e.cd.bios.call!=0x66 {
+   if at<0 {if showOver(e) {stuck(mut e,if e.fixed.disc.tracks.len()==0 {"No disc"} else {""})};waitCall(mut e);return}
+   cleanStart(mut e)
+   setBase(mut e,0x274,at.to_u64())
+   setBase(mut e,0x277,at.to_u64())
+   e.cd.bios.call=0x66
+   beginRead(mut e,at.to_u64(),2,0,0x2800,4096)
+  }
+  let r=stepRead(mut e)
+  if r==0 {waitCall(mut e);return}
+  e.cd.bios.call=0
+  if r==2 || !gameHead(e.ram.slice(0x1000,0x1800)) {
+   if !showOver(e) {return}
+   stuck(mut e,"Not a PC Engine disc")
+   return
+  }
+  e.cd.bios.phase=2
+  return
+ }
+ if p==2 {
+  // The show plays to its end before anything of the game appears.
+  if !showOver(e) {waitCall(mut e);return}
+  e.cd.bios.phase=3
+  e.cd.bios.stage=0
+  let mode=if head(e,13)==0 {0x60} else {head(e,13)}
+  bPut(mut e,0,mode)
+  return
+ }
+ if p==3 {
+  // A picture for the wait: colours, map and shapes.
+  if (b1(e,0)&1)==0 || head(e,17)==0 || head(e,17)>33 {e.cd.bios.phase=4;return}
+  let from=gameAt(e)+head3(e,14)
+  if e.cd.bios.call!=0x67 {
+   e.cd.bios.call=0x67
+   let s=e.cd.bios.stage
+   if s==0 {beginRead(mut e,from,1,0,0x3800,512)}
+   else if s==1 {beginRead(mut e,from+1,1,0xff,0,2048)}
+   else {beginRead(mut e,from+2,head(e,17),0xff,(head(e,18)|(head(e,19)<<8))*2,head(e,17)*2048)}
+  }
+  let r=stepRead(mut e)
+  if r==0 {waitCall(mut e);return}
+  e.cd.bios.call=0
+  if r==1 && e.cd.bios.stage==0 {
+   for i in 0..256 {
+    e.vce.colors[i]=(b2(e,0x1800+i*2)&511).to_u16()
+    e.vce.colors[256+i]=(b2(e,0x1900+i*2)&511).to_u16()
+   }
+  }
+  e.cd.bios.stage+=1
+  if r==2 {bPut(mut e,0,b1(e,0)&254);e.cd.bios.phase=4}
+  if e.cd.bios.stage==3 {e.cd.bios.phase=4}
+  return
+ }
+ if p==4 {
+  let n=head(e,23)
+  if (b1(e,0)&2)!=0 && n>0 && n<33 {
+   if e.cd.bios.call!=0x68 {
+    e.cd.bios.call=0x68
+    readCommand(mut e,gameAt(e)+head3(e,20),n)
+    e.cd.wr=0
+    e.cd.dma=1
+   }
+   if e.cd.phase!=3 && e.cd.phase!=0 {waitCall(mut e);return}
+   busFree(mut e.cd)
+   e.cd.bios.call=0
+   if (b1(e,0)&64)==0 {
+    e.cd.bios.loopAt=0
+    e.cd.bios.loopLen=if n==32 {65535} else {n*2048}
+    e.cd.bios.again=(b1(e,0)&128)!=0
+    playSamples(mut e,0,e.cd.bios.loopLen,head(e,24))
+   }
+  }
+  if (b1(e,0)&0x21)==1 {bPut(mut e,0xf3,b1(e,0xf3)|128);e.vdc.regs[5]=b2(e,0xf3)}
+  for i in 0..5 {e.mpr[2+i]=(head(e,8+i)+128)&255}
+  for i in 0..8 {let v=head(e,i);bPut(mut e,1+i,v)}
+  e.cd.bios.phase=5
+  return
+ }
+ if e.cd.bios.call!=0x69 {
+  let n=head(e,3)
+  if n==0 {beginPc(mut e,(head(e,6)|(head(e,7)<<8))+0x3000);return}
+  let to=head(e,4)|(head(e,5)<<8)
+  // The program may cover this place, so keep where it begins.
+  e.cd.bios.entry=head(e,6)|(head(e,7)<<8)
+  e.cd.bios.call=0x69
+  beginRead(mut e,gameAt(e)+head3(e,0),n,1,to,n*2048)
+ }
+ let r=stepRead(mut e)
+ if r==0 {waitCall(mut e);return}
+ e.cd.bios.call=0
+ if r==2 {stuck(mut e,"The disc could not be read");return}
+ beginPc(mut e,e.cd.bios.entry)
+}
+priv fn beginPc(mut e:Pce,at:u64) {
+ e.cd.bios.phase=0
+ e.cd.bios.call=0
+ e.cpu.s=255
+ e.cpu.p&=0xfb
+ e.cpu.pc=at&65535
+}
+// The second sector of a game names the console it is for.
+pub fn gameHead(b:Vec<u8>)->bool {
+ let want=std.bytes.of_str("PC Engine CD-ROM SYSTEM")
+ if b.len()<96 {return false}
+ for i in 0..want.len() {if b[32+i]!=want[i] {return false}}
+ true
+}

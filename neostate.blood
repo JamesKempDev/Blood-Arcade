@@ -1,0 +1,52 @@
+namespace orbit
+
+// Detach all cartridge regions and sound lookup tables before cloning.
+pub fn neoPoint(mut g:Mega)->Mega {
+ let board=std.mem.replace(mut g.fixed,MegaParts{})
+ let sound=std.mem.replace(mut g.side.fixed,SegaParts{})
+ let point=g.clone()
+ g.fixed=move board;g.side.fixed=move sound
+ point
+}
+pub fn installNeo(mut now:Mega,move s:Mega) {
+ let board=std.mem.replace(mut now.fixed,MegaParts{})
+ let sound=std.mem.replace(mut now.side.fixed,SegaParts{})
+ now=move s
+ now.fixed=move board;now.side.fixed=move sound
+ now.side.fixed.pcm.clear()
+ // States from before the watchdog say nothing about it.
+ now.neo.fed=now.ticks
+ now.changed=true
+}
+pub fn validNeo(now:Mega,s:Mega)->bool {
+ if !s.neo.on || s.neo.arcade!=now.neo.arcade || s.name!=now.name || s.neo.identity!=now.neo.identity {return false}
+ if s.side.board!=9 || s.cpu.r.len()!=16 || s.side.cpu.r.len()!=8 || s.side.cpu.other.len()!=8 || s.side.banks.len()!=4 {return false}
+ if s.size!=0 || s.ram.len()!=65536 || s.sram.len()!=71713 || s.side.ram.len()!=2048 || s.neo.vram.len()!=34816 {return false}
+ if s.neo.palette.len()!=8192 || s.neo.colors>4096 || s.neo.pixels.len()!=71680 || s.side.ym.regs.len()!=512 || s.side.ym.voices.len()!=7 || s.side.ym.tones.len()!=3 {return false}
+ s.side.fm.ops.len()==24 && s.side.fm.voices.len()==6 && s.side.fm.extra.len()==6 && s.fixed.cart.program.is_empty() && s.side.fixed.rom.is_empty()
+}
+pub fn saveNeo(mut s:Mega,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+ let point=neoPoint(mut s)
+ std.sys.Fs.write("${s.name}.$ext",std.bytes.of_str(sealed(std.json.encode(point))))?
+}
+pub fn recallNeo(mut s:Mega,ext:str)->bool needs {std.sys.Fs} {
+ let data=unsealed(std.sys.Fs.read_text("${s.name}.$ext") ?? "")
+ let .Ok(state)=(try std.json.decode<Mega>(data)) else {return false}
+ if !validNeo(s,state) {return false}
+ installNeo(mut s,move state)
+ true
+}
+pub fn restoreNeo(mut s:Mega,path:str)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ if std.sys.Fs.exists("$path.sav")? {
+  let data=std.sys.Fs.read("$path.sav")?
+  if data.len()!=s.sram.len() {return false}
+  s.sram=move data
+ }
+ s.name=path.clone()
+ true
+}
+pub fn persistNeo(mut s:Mega) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if !s.changed || s.name.is_empty() {return}
+ std.sys.Fs.write_atomic("${s.name}.sav",s.sram)?
+ s.changed=false
+}

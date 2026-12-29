@@ -1,0 +1,164 @@
+namespace orbit
+
+// YM2610 ports and sample voices. Reuse Blood Arcade's OPN operators
+// and timers, clocked by the arcade board instead of the Mega Drive.
+@derive(Copy,std.Json)
+pub struct NgSample {
+ on:bool=false,start:u64=0,stop:u64=0,at:u64=0,phase:u64=0,level:i64=0,step:i64=0
+}
+@derive(std.Json)
+pub struct NeoSound {
+ regs:Vec<u64> = [],voices:Vec<NgSample> = [],addr:u64=0,other:u64=0,done:u64=0,
+ enabled:bool=false,pending:bool=false,command:u64=0,reply:u64=0,split:u64=0,
+ clock:u64=0,tones:Vec<u64> = [],noise:u64=1,noiseTime:u64=0,env:u64=0
+}
+priv fn neoSoundStart(mut s:Sega) {
+ startZ80(mut s.cpu);s.cpu.sp=65535
+ s.ram=Vec.filled<u8>(2048,0);s.banks=[30,14,6,2]
+ startFm(mut s.fm);s.fixed.fm=fmTables()
+ s.ym.regs=Vec.filled<u64>(512,0);s.ym.regs[7]=63
+ s.ym.tones=[0,0,0]
+ for _ in 0..7 {s.ym.voices.push(NgSample{})}
+}
+priv fn neoZRead(s:Sega,a:u64)->u64 {
+ if a>=0xf800 {return s.ram[a&2047].to_u64()}
+ let at=a
+ if a>=0x8000 {
+  let i=if a<0xc000 {3u64} else if a<0xe000 {2} else if a<0xf000 {1} else {0}
+  let size=2048u64<<i
+  at=s.banks[i]*size+(a&(size-1))
+ }
+ s.fixed.rom[at%s.fixed.rom.len()].to_u64()
+}
+priv fn neoIn(mut s:Sega,p:u64)->u64 {
+ let port=p&255
+ if port>=8 && port<=11 {s.banks[port-8]=(p>>8)&255;return 0}
+ if port==0 {s.ym.pending=false;return s.ym.command}
+ if port==4 {return s.fm.flags}
+ if port==5 {return s.ym.regs[s.ym.addr]}
+ if port==6 {return s.ym.done}
+ 0
+}
+priv fn ngKey(mut y:NeoSound,i:u64,on:bool) {
+ let start:u64=0
+ let stop:u64=0
+ if i==6 {
+  start=y.split+256*(y.regs[0x12]+256*y.regs[0x13])
+  stop=y.split+256*(1+y.regs[0x14]+256*y.regs[0x15])
+ } else {
+  start=256*(y.regs[0x110+i]+256*y.regs[0x118+i])
+  stop=256*(1+y.regs[0x120+i]+256*y.regs[0x128+i])
+ }
+ y.voices[i]=NgSample{on:on,start:start*2,at:start*2,stop:stop*2,step:if i==6 {127} else {0}}
+ y.done&=255^(if i==6 {128u64} else {1<<i})
+}
+priv fn neoOut(mut s:Sega,p:u64,v:u64) {
+ let port=p&255
+ if port==0 {s.ym.command=0;s.ym.pending=false;return}
+ if port==8 {s.ym.enabled=true;if s.ym.pending {s.cpu.nmi=true};return}
+ if port==24 {s.ym.enabled=false;return}
+ if port==12 {s.ym.reply=v;return}
+ if port==4 {s.ym.addr=v;return}
+ if port==6 {s.ym.other=v;return}
+ if port!=5 && port!=7 {return}
+ let part=if port==5 {0u64} else {1}
+ let reg=if part==0 {s.ym.addr} else {s.ym.other}
+ let index=reg+256*part
+ s.ym.regs[index]=v
+ if index==0x100 {
+  for i in 0..6 {if (v&(1<<i))!=0 {ngKey(mut s.ym,i,v<128)}}
+ } else if index==16 {ngKey(mut s.ym,6,(v&129)==128)}
+ else if index==28 {s.ym.done&=255^v}
+ else if index==13 {s.ym.env=0}
+ else if reg>=0x30 || part==0 && reg>=0x22 && reg<=0x28 {
+  fmAddress(mut s.fm,part,reg);fmWrite(mut s.fm,v)
+ }
+}
+priv fn ngDecode(mut voice:NgSample,n:u64,delta:bool) {
+ let mag=(n&7).to_i64()
+ let sign=if n>=8 {0i64-1} else {1i64}
+ if delta {
+  voice.level+=sign*(2*mag+1)*voice.step/8
+  voice.level=clip16(voice.level)
+  let scale=match mag {4=>307i64,5=>409,6=>512,7=>614,_=>230}
+  let next=voice.step*scale/256
+  voice.step=if next>24576 {24576} else if next<127 {127} else {next}
+ } else {
+  let step=16i64
+  for _ in 0..voice.step.to_u64() {step=step*11/10}
+  let next=voice.level+sign*((2*mag+1)*step/8)
+  voice.level=((next+2048)&4095)-2048
+  let change=if mag<4 {0i64-1} else {(mag-3)*2}
+  voice.step+=change
+  if voice.step<0 {voice.step=0} else if voice.step>48 {voice.step=48}
+ }
+}
+priv fn ngPlay(mut y:NeoSound,samples:Vec<u8>,i:u64)->i64 {
+ if !y.voices[i].on {return 0}
+ let delta=i==6
+ let rate=if delta {y.regs[25]+256*y.regs[26]} else {65536u64}
+ let threshold=if delta {144u64*32768*65536} else {432u64*32768*65536}
+ y.voices[i].phase+=8000000*rate
+ while y.voices[i].phase>=threshold {
+  y.voices[i].phase-=threshold
+  if y.voices[i].at>=y.voices[i].stop && delta && (y.regs[16]&16)!=0 {y.voices[i].at=y.voices[i].start}
+  let at=y.voices[i].at
+  if at>=y.voices[i].stop || at/2>=samples.len() {
+   y.voices[i].on=false;y.done|=if delta {128} else {1<<i}
+   return 0
+  }
+  let n=(samples[at/2].to_u64()>>(if (at&1)==0 {4u64} else {0}))&15
+  ngDecode(mut y.voices[i],n,delta)
+  y.voices[i].at+=1
+ }
+ if delta {y.voices[i].level*y.regs[27].to_i64()/512}
+ else {y.voices[i].level*(y.regs[257]&63).to_i64()*(y.regs[264+i]&31).to_i64()/512}
+}
+priv fn ngSsg(mut y:NeoSound)->i64 {
+ let period=(y.regs[6]&31)+1
+ y.noiseTime+=125000
+ while y.noiseTime>=32768*period {
+  y.noiseTime-=32768*period
+  y.noise=(y.noise>>1)|(((y.noise^(y.noise>>3))&1)<<16)
+ }
+ y.env+=125000
+ let steps=y.env/(32768*(1+y.regs[11]+y.regs[12]*256))
+ let shape=y.regs[13]
+ let out:i64=0
+ for i in 0..3 {
+  let setting=y.regs[8+i]
+  let vol=setting&15
+  if (setting&16)!=0 {
+   let rising=((shape&4)!=0)!=((shape&2)!=0 && (steps&16)!=0)
+   vol=if rising {steps&15} else {15-(steps&15)}
+   if steps>=16 && (shape&9)!=8 {vol=if (shape&8)!=0 && ((shape&4)!=0)!=((shape&2)!=0) {15} else {0}}
+  }
+  let tone=y.regs[2*i]+256*(y.regs[2*i+1]&15)
+  let cycle=32768*(if tone==0 {1u64} else {tone})
+  y.tones[i]=(y.tones[i]+125000)%cycle
+  let high=(y.regs[7]&(1<<i))!=0 || y.tones[i]<cycle/2
+  let open=(y.regs[7]&(8<<i))!=0 || (y.noise&1)!=0
+  out+=(vol*vol).to_i64()*(if high && open {9i64} else {0-9})
+ }
+ out
+}
+priv fn neoAudio(mut s:Sega,n:u64) {
+ fmRun(mut s.fm,s.fixed.fm,n*14)
+ s.ym.clock+=n*32768
+ while s.ym.clock>=4000000 {
+  s.ym.clock-=4000000
+  let base=ngSsg(mut s.ym)
+  let count=if s.fm.taken==0 {1i64} else {s.fm.taken}
+  let l=base+s.fm.left/count
+  let r=base+s.fm.right/count
+  s.fm.left=0;s.fm.right=0;s.fm.taken=0
+  for i in 0..7 {
+   let v=ngPlay(mut s.ym,s.fixed.samples,i)
+   let pan=s.ym.regs[if i==6 {17} else {264+i}]
+   if (pan&128)!=0 {l+=v}
+   if (pan&64)!=0 {r+=v}
+  }
+  s.fixed.pcm.push(clip16(l).to_i16())
+  s.fixed.pcm.push(clip16(r).to_i16())
+ }
+}

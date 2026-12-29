@@ -1,0 +1,342 @@
+namespace orbit
+
+// No cartridge image, host audio queue or drawing scratch in snapshots.
+@derive(std.Json)
+pub struct GaParts {
+ rom:Vec<u8> = [],pcm:Vec<i16> = [],top:Vec<u64> = [],under:Vec<u64> = [],windows:Vec<u8> = []
+}
+@derive(std.Json)
+pub struct Gba {
+ rtc:GaRtc=GaRtc{},fixed:GaParts=GaParts{},pixels:Vec<u32> = [],name:str="",identity:str="",
+ r:Vec<u64> = [],bank:Vec<u64> = [],sps:Vec<u64> = [],ps:u64=31,
+ ram:Vec<u8> = [],fast:Vec<u8> = [],vram:Vec<u8> = [],pal:Vec<u8> = [],obj:Vec<u8> = [],io:Vec<u8> = [],
+ save:Vec<u8> = [],changed:bool=false,flash:u64=0,page:u64=0,serial:bool=false,
+ bits:Vec<u8> = [],bitAt:u64=0,bitBase:u64=0,
+ cost:u64=0,late:u64=0,audioTime:u64=0,pad:u64=0,halt:bool=false,waiting:u64=0,
+ dma:Vec<u64> = [],busy:bool=false,timers:Vec<u64> = [],clocks:Vec<u64> = [],
+ fifo:Vec<u8> = [],head:Vec<u64> = [],count:Vec<u64> = [],sample:Vec<i64> = [],
+ phase:Vec<u64> = [],volume:Vec<u64> = [],length:Vec<u64> = [],noise:u64=32767,
+ affine:Vec<u64> = [],unknown:u64=0
+}
+priv fn gaHeader(rom:Vec<u8>)->bool {
+ if rom.len()<192 || rom.len()>33554432 || rom[178]!=150 {return false}
+ let sum:u64=25
+ for i in 160..190 {sum+=rom[i].to_u64()}
+ (sum&255)==0
+}
+pub fn gbaFits(rom:Vec<u8>)->bool {
+ if rom.len()<192 || rom.len()>33554432 {return false}
+ // Homebrew may omit the fixed byte and complement. Accept ARM entry branches.
+ rom[178]==0x96 || (rom[3]&254)==0xea || rom[3]==0xe5
+}
+priv fn gaTag(data:Vec<u8>,at:u64,t:str)->bool {
+ if at+t.len()>data.len() {return false}
+ for i in 0..t.len() {if data[at+i]!=t.byte(i) {return false}}
+ true
+}
+pub fn loadGba(mut g:Gba,rom:Vec<u8>)->bool {
+ if !gbaFits(rom) {return false}
+ g=Gba{}
+ g.fixed.rom=rom.clone()
+ g.identity=slot(rom)
+ g.name=g.identity.clone()
+ g.fixed.top=Vec.filled<u64>(240,0)
+ g.fixed.under=Vec.filled<u64>(240,0)
+ g.fixed.windows=Vec.filled<u8>(240,0)
+ g.pixels=Vec.filled<u32>(38400,0xff000000)
+ g.r=Vec.filled<u64>(16,0);g.bank=Vec.filled<u64>(17,0);g.sps=Vec.filled<u64>(6,0)
+ g.ram=Vec.filled<u8>(262144,0);g.fast=Vec.filled<u8>(32768,0)
+ g.vram=Vec.filled<u8>(98304,0);g.pal=Vec.filled<u8>(1024,0)
+ g.io=Vec.filled<u8>(1024,0);g.obj=Vec.filled<u8>(1024,0)
+ g.dma=Vec.filled<u64>(8,0);g.timers=Vec.filled<u64>(4,0);g.clocks=Vec.filled<u64>(4,0)
+ g.fifo=Vec.filled<u8>(64,0);g.head=[0,0];g.count=[0,0];g.sample=[0,0]
+ g.phase=[0,0,0,0];g.volume=[0,0,0,0];g.length=[0,0,0,0];g.affine=[0,0,0,0]
+ let size:u64=32768
+ for i in 0..rom.len() {
+  if rom[i]==70 {
+   if gaTag(rom,i,"FLASH1M_V") {size=131072;break}
+   if gaTag(rom,i,"FLASH_V") || gaTag(rom,i,"FLASH512_V") {size=65536;break}
+  }
+  if rom[i]==69 && gaTag(rom,i,"EEPROM_V") {g.serial=true;size=8192;break}
+ }
+ g.save=Vec.filled<u8>(size,255)
+ gaBoot(mut g)
+ true
+}
+priv fn gaGet(v:Vec<u8>,a:u64,w:u64)->u64 {
+ let x=v[a].to_u64()
+ if w>=2 {x|=v[a+1].to_u64()<<8}
+ if w==4 {x|=(v[a+2].to_u64()<<16)|(v[a+3].to_u64()<<24)}
+ x
+}
+priv fn gaSet(mut v:Vec<u8>,a:u64,w:u64,x:u64) {
+ v[a]=(x&255).to_u8()
+ if w>=2 {v[a+1]=((x>>8)&255).to_u8()}
+ if w==4 {v[a+2]=((x>>16)&255).to_u8();v[a+3]=((x>>24)&255).to_u8()}
+}
+priv fn gaIo(g:Gba,a:u64)->u64 {gaGet(g.io,a,2)}
+priv fn gaRaise(mut g:Gba,v:u64) {let p=gaIo(g,514)|v;gaSet(mut g.io,514,2,p)}
+priv fn gaVideo(a:u64)->u64 {let x=a&131071;if x>=98304 {x-32768} else {x}}
+priv fn gaSerial(g:Gba,a:u64)->bool {g.serial && a>>24==13 && (g.fixed.rom.len()<=16777216 || (a&0xffffff)>=0xffff00)}
+priv fn gaRead(mut g:Gba,addr:u64,w:u64)->u64 {
+ let a=addr&(0x100000000-w)
+ let area=a>>24
+ g.cost+=1
+ if area>=8 && area<=13 {
+  g.cost+=if w==4 {3} else {1}
+  if g.rtc.enabled && a>=0x080000c4 && a<=0x080000c8 {
+   if a==0x080000c8 {return 1}
+   if a==0x080000c6 {return g.rtc.direction}
+   return (g.rtc.pins&g.rtc.direction)|(g.rtc.line&(15^g.rtc.direction))
+  }
+  if gaSerial(g,a) {
+   if g.bitAt>=68 {return 1}
+   let i=g.bitAt
+   g.bitAt+=1
+   if i<4 {return 0}
+   return (g.save[(g.bitBase+(i-4)/8)&8191].to_u64()>>(7-((i-4)&7)))&1
+  }
+  let off=a&0x1ffffff
+  if off+w<=g.fixed.rom.len() {return gaGet(g.fixed.rom,off,w)}
+  let v=(a>>1)&65535
+  return if w==4 {v|(((v+1)&65535)<<16)} else if w==1 {(v>>(8*(a&1)))&255} else {v}
+ }
+ match area {
+  2=>{g.cost+=if w==4 {5} else {2};gaGet(g.ram,a&262143,w)},
+  3=>gaGet(g.fast,a&32767,w),
+  4=>{
+   let port=a&1023
+   if port>=256 && port<272 && (port&2)==0 {
+    let v=g.timers[(port-256)/4]
+    if w==4 {return v|(gaIo(g,port+2)<<16)}
+    if w==1 {return (v>>(8*(port&1)))&255}
+    return v
+   }
+   gaGet(g.io,port,w)
+  },
+  5=>gaGet(g.pal,a&1023,w),6=>gaGet(g.vram,gaVideo(a),w),7=>gaGet(g.obj,a&1023,w),
+  14 | 15=>{
+   let off=addr&65535
+   let v=g.save[(off+g.page)%g.save.len()].to_u64()
+   if g.flash==3 && off<2 {v=if g.save.len()==131072 {if off==0 {98} else {19}} else if off==0 {50} else {27}}
+   if w==4 {v*0x1010101} else if w==2 {v*257} else {v}
+  },
+  _=>0
+ }
+}
+priv fn gaSaveByte(mut g:Gba,a:u64,v:u64) {
+ let at=(a+g.page)%g.save.len()
+ if g.serial {return}
+ if g.save.len()==32768 || g.flash==4 {
+  g.save[at]=v.to_u8();g.changed=true;g.flash=0;return
+ }
+ if v==240 {g.flash=0;return}
+ match g.flash {
+  0 | 5=>{if a==0x5555 && v==170 {g.flash+=1}},
+  1 | 6=>{if a==0x2aaa && v==85 {g.flash+=1} else {g.flash=0}},
+  2=>{g.flash=match v {144=>3,160=>4,128=>5,176=>8,_=>0}},
+  7=>{
+   if v==16 || v==48 {
+    let start=if v==16 {0u64} else {at&0x1f000}
+    let size=if v==16 {g.save.len()} else {4096}
+    for i in 0..size {g.save[start+i]=255}
+    g.changed=true
+   }
+   g.flash=0
+  },
+  8=>{if g.save.len()==131072 {g.page=(v&1)*65536};g.flash=0},
+  _=>{}
+ }
+}
+// EEPROM packets end at the DMA boundary. The long variant sends 14 address bits.
+priv fn gaPacket(mut g:Gba) {
+ let n=g.bits.len()
+ if n==9 || n==17 || n==73 || n==81 {
+  let stop=if n==9 || n==73 {8u64} else {16}
+  let a:u64=0
+  for i in 2..stop {a=2*a+g.bits[i].to_u64()}
+  g.bitBase=(a&1023)*8
+  if n<20 {g.bitAt=0}
+  else {
+   for i in 0..8 {
+    let v:u64=0
+    for j in 0..8 {v=2*v+g.bits[stop+i*8+j].to_u64()}
+    g.save[g.bitBase+i]=v.to_u8()
+   }
+   g.changed=true;g.bitAt=68
+  }
+ }
+ g.bits.clear()
+}
+priv fn gaWrite(mut g:Gba,addr:u64,width:u64,value:u64) {
+ let a=addr&(0x100000000-width)
+ let area=a>>24
+ let w=width
+ let v=value
+ g.cost+=1
+ if w==1 && (area==5 || area==6) {
+  if area==6 && gaVideo(a)>=(if (g.io[0]&7)>=3 {81920} else {65536}) {return}
+  w=2;v=(v&255)*257
+ }
+ match area {
+  2=>{g.cost+=if w==4 {5} else {2};gaSet(mut g.ram,a&262143,w,v)},
+  3=>gaSet(mut g.fast,a&32767,w,v),
+  4=>{if a<0x4000400 {for i in 0..w {gaPort(mut g,(a&1023)+i,(v>>(8*i))&255)}}},
+  5=>gaSet(mut g.pal,a&1022,w,v),
+  6=>gaSet(mut g.vram,gaVideo(a)&131070,w,v),
+  7=>{if w!=1 {gaSet(mut g.obj,a&1023,w,v)}},
+  8=>{if a>=0x080000c4 && a<=0x080000c8 && w>=2 {gaGpio(mut g.rtc,a&255,v)}},
+  13=>{if gaSerial(g,a) && g.bits.len()<81 {g.bits.push((v&1).to_u8())}},
+  14 | 15=>gaSaveByte(mut g,addr&65535,(v>>(8*(addr&(w-1))))&255),
+  _=>{}
+ }
+}
+
+priv fn gaPort(mut g:Gba,a:u64,v:u64) {
+ let old=g.io[a].to_u64()
+ if a==6 || a==7 || a==304 || a==305 {return}
+ if a==514 || a==515 {g.io[a]=(old&(255^v)).to_u8();return}
+ if a==4 {g.io[4]=((old&7)|(v&248)).to_u8();return}
+ if a==769 {g.halt=true;return}
+ g.io[a]=v.to_u8()
+ if a>=40 && a<64 && (a&8)!=0 {
+  let index=((a-40)/16)*2+((a>>2)&1)
+  g.affine[index]=gaGet(g.io,a&60,4)&0xfffffff
+ }
+ if a>=96 && a<168 {gaAudioPort(mut g,a,v)}
+ if a>=187 && a<=223 && (a-187)%12==0 && v>=128 && old<128 {
+  let i=(a-187)/12
+  g.dma[i*2]=gaGet(g.io,a-11,4)&(if i==0 {0x7ffffffu64} else {0xfffffff})
+  g.dma[i*2+1]=gaGet(g.io,a-7,4)&(if i==3 {0xfffffffu64} else {0x7ffffff})
+  if (v&48)==0 && !g.busy {gaDma(mut g,i)}
+ }
+ if a>=258 && a<=270 && (a&3)==2 && v>=128 && old<128 {
+  let i=(a-258)/4
+  g.timers[i]=gaIo(g,a-2);g.clocks[i]=0
+ }
+}
+@overflow(wrap)
+priv fn gaDma(mut g:Gba,i:u64) {
+ let at=176+i*12
+ let c=gaIo(g,at+10)
+ let sound=(c&0x3000)==0x3000 && (i==1 || i==2)
+ let w=if sound || (c&1024)!=0 {4u64} else {2}
+ let n=gaIo(g,at+8)&(if i==3 {65535u64} else {16383})
+ if n==0 {n=if i==3 {65536} else {16384}}
+ if sound {n=4}
+ let from=(c>>7)&3
+ let to=if sound {2u64} else {(c>>5)&3}
+ let a=g.dma[2*i]
+ let b=g.dma[2*i+1]
+ g.busy=true
+ for _ in 0..n {
+  let v=gaRead(mut g,a,w)
+  gaWrite(mut g,b,w,v)
+  if from!=2 {a=(if from==1 {a-w} else {a+w})&A32}
+  if to!=2 {b=(if to==1 {b-w} else {b+w})&A32}
+ }
+ g.busy=false
+ if !g.bits.is_empty() {gaPacket(mut g)}
+ g.dma[2*i]=a
+ if to!=3 {g.dma[2*i+1]=b}
+ if (c&512)==0 || (c&0x3000)==0 {g.io[at+11]&=127}
+ if (c&16384)!=0 {gaRaise(mut g,256<<i)}
+}
+priv fn gaTrigger(mut g:Gba,when:u64,dest:u64) {
+ for i in 0..4 {
+  let v=g.io[187+i*12].to_u64()
+  if (v&176)==128+16*when && (when!=3 || (i==1 || i==2) && g.dma[2*i+1]==dest) {gaDma(mut g,i)}
+ }
+}
+priv fn gaTimers(mut g:Gba,t:u64) {
+ let hits:u64=0
+ for i in 0..4 {
+  let c=g.io[258+4*i].to_u64()
+  if c<128 {hits=0;continue}
+  let ticks=hits
+  if (c&4)==0 || i==0 {
+   let div=match c&3 {0=>1u64,1=>64,2=>256,_=>1024}
+   let total=g.clocks[i]+t
+   ticks=total/div;g.clocks[i]=total%div
+  }
+  hits=0
+  let value=g.timers[i]+ticks
+  if value>=65536 {
+   let reload=gaIo(g,256+4*i)
+   hits=1+(value-65536)/(65536-reload)
+   value=reload+(value-65536)%(65536-reload)
+   if (c&64)!=0 {gaRaise(mut g,8<<i)}
+   if i<2 && g.io[132]>=128 {
+    for j in 0..2 {
+     let control=(g.io[131].to_u64()>>(4*j))&7
+     if control>>2!=i || (control&3)==0 {continue}
+     for _ in 0..hits {
+      if g.count[j]>0 {
+       let v=g.fifo[j*32+g.head[j]].to_i64()
+       g.sample[j]=if v>=128 {v-256} else {v}
+       g.head[j]=(g.head[j]+1)&31;g.count[j]-=1
+      }
+      if g.count[j]<=16 {gaTrigger(mut g,3,0x40000a0+4*j)}
+     }
+    }
+   }
+  }
+  g.timers[i]=value
+ }
+}
+priv fn gaStep(mut g:Gba) {
+ let pc=g.r[15]
+ if pc==0x130 && (g.ps&31)==18 {gaReturn(mut g);g.cost+=3;return}
+ if (g.ps&32)!=0 {
+  let op=gaRead(mut g,pc,2)
+  g.r[15]=(pc+2)&A32
+  gaThumb(mut g,op)
+ } else {
+  let op=gaRead(mut g,pc,4)
+  g.r[15]=(pc+4)&A32
+  gaArm(mut g,op)
+ }
+}
+priv fn gaRun(mut g:Gba,duration:u64) {
+ let left=duration
+ while left>0 {
+  let slice=if left>32 {32u64} else {left}
+  left-=slice
+  if g.late<slice {
+   g.cost+=g.late
+   let pending=gaIo(g,512)&gaIo(g,514)
+   if pending!=0 {
+    g.halt=false
+    if (g.ps&128)==0 && (g.io[520]&1)!=0 {gaIrq(mut g,pending)}
+   }
+   while g.cost<slice && !g.halt {gaStep(mut g)}
+   if g.cost<slice {g.cost=slice}
+   g.late=g.cost-slice;g.cost=0
+  } else {g.late-=slice}
+  gaTimers(mut g,slice)
+  g.audioTime+=slice
+  if (g.audioTime&511)<slice {gaMix(mut g)}
+ }
+}
+pub fn gbaFrame(mut g:Gba) {
+ g.fixed.pcm.clear()
+ // Right, Left, Up, Down have the same order in the player and KEYINPUT.
+ let buttons=((g.pad&15)<<4)|((g.pad>>4)&15)|((g.pad&1024)>>1)|((g.pad&2048)>>3)
+ gaSet(mut g.io,304,2,1023^buttons)
+ let ctl=gaIo(g,306)
+ if (ctl&16384)!=0 && (if (ctl&32768)!=0 {(buttons&ctl)==(ctl&1023)} else {(buttons&ctl)!=0}) {gaRaise(mut g,4096)}
+ for i in 0..4 {g.affine[i]=gaGet(g.io,40+16*(i/2)+4*(i&1),4)&0xfffffff}
+ for y in 0..228 {
+  g.io[6]=y.to_u8()
+  g.io[4]&=248
+  if y>=160 && y<227 {g.io[4]|=1}
+  if y==g.io[5].to_u64() {g.io[4]|=4;if (g.io[4]&32)!=0 {gaRaise(mut g,4)}}
+  if y==160 {if (g.io[4]&8)!=0 {gaRaise(mut g,1)};gaTrigger(mut g,1,0)}
+  gaRun(mut g,960)
+  if y<160 {gaLine(mut g,y)}
+  g.io[4]|=2
+  if (g.io[4]&16)!=0 {gaRaise(mut g,2)}
+  if y<160 {gaTrigger(mut g,2,0)}
+  gaRun(mut g,272)
+ }
+}

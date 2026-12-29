@@ -28,7 +28,7 @@ pub fn pceColor(c:u32)->u32 {
  let b=c&7
  0xff000000|((r*255/7)<<16)|((g*255/7)<<8)|(b*255/7)
 }
-priv fn raise(mut v:Vdc,bit:u64) {v.stat|=bit;v.irq=true}
+fn raise(mut v:Vdc,bit:u64) {v.stat|=bit;v.irq=true}
 priv fn strideOf(v:Vdc)->u64 {let k=(v.regs[5]>>11)&3;if k==0 {1} else if k==1 {32} else if k==2 {64} else {128}}
 priv fn refill(mut v:Vdc) {
  let a=v.regs[1]
@@ -272,6 +272,7 @@ priv fn linePhase(mut e:Pce,now:u64) {
   e.phase=0
   e.start+=LINE_TICKS
   e.line+=1
+  if e.cd.there {pcdLine(mut e)}
   if e.line>=linesOf(e) {
    if !e.vdc.seen {pceRest(mut e,now)}
    e.vdc.seen=false
@@ -307,16 +308,19 @@ priv fn pceDue(mut e:Pce) {
 // One call runs to the end of the visible picture.
 pub fn pceFrame(mut e:Pce) {
  e.fixed.pcm.clear()
+ e.cd.mixed=0
  e.done=false
  let stop=e.ticks+800000
  while !e.done && e.ticks<stop {
   if !e.cpu.off {
    if e.rang && (e.masked&4)==0 {hucInterrupt(mut e,0xfffa)}
    else if e.vdc.irq && (e.masked&2)==0 {hucInterrupt(mut e,0xfff8)}
+   else if e.cd.there && (e.masked&1)==0 && pcdAsks(e.cd) {hucInterrupt(mut e,0xfff6)}
   }
   stepHuc(mut e)
  }
  wsgRun(mut e.psg,e.ticks,mut e.fixed.pcm)
+ if e.cd.there {mixDisc(mut e)}
  paintPce(mut e)
 }
 // The picture takes the width of its widest line. Narrower ones are centred.

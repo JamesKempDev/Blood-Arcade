@@ -92,6 +92,17 @@ pub fn openDisc(name:str)->Option<Disc> needs {std.sys.Fs} {
  let .Some(d)=move made else {return .None}
  let out=move d
  out.vault=move v
+ let at=dataStart(out)
+ if at>=0 {
+  fillDisc(mut out,at)
+  let k=out.view((at+1).to_u64())
+  let i=out.view(at.to_u64())
+  if k!=65535 && i!=65535 && gameHead(out.near.slice(k+16,k+2064)) {
+   out.pce=true
+   out.head=out.near.slice(i+16,i+2064)
+   for v in out.near.slice(k+16,k+2064) {out.head.push(v)}
+  }
+ }
  fillDisc(mut out,0)
  out.key=discMark(out)
  .Some(out)

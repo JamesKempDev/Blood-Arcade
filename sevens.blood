@@ -26,7 +26,7 @@ priv fn sevenGames(s:Seven)->Vec<u64> {
  let out=Vec.new<u64>()
  for i in 0..s.files.len() {
   let n=s.files[i].size
-  if n>=8192 && n<=8388608 && gameEnding(s.files[i].name.lower()) && !fileOf(s.files[i].name).starts_with(".") {out.push(i)}
+  if (if s.files[i].name.lower().ends_with(".neo") {n>=4096 && n<=134217728} else if s.files[i].name.lower().ends_with(".gba") {n>=192 && n<=33554432} else {n>=8192 && n<=8388608}) && gameEnding(s.files[i].name.lower()) && !fileOf(s.files[i].name).starts_with(".") {out.push(i)}
  }
  out
 }
@@ -116,7 +116,7 @@ priv fn learnDiscs(mut a:App,archive:str,s:Seven,now:u64) needs {std.sys.Fs} {
   if openDisc("Games/$archive>$n") is .Some(d) {
    k.key=d.key.clone()
    k.meta=discMeta(d)
-   if psDisc(d.near) {k.system="PlayStation"}
+   k.system=discKind(d)
   }
   learn(mut a,move k)
  }
