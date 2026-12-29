@@ -323,7 +323,7 @@ priv fn toned(v:f64)->u8 {
 }
 priv fn startTune(mut g:Mega) {
  startPcm(mut g.cd.wave)
- g.cd.wave.ticks=g.cd.ticks
+ waveAlign(mut g.cd.wave,g.cd.ticks)
  for i in 0..64 {
   let t=i.to_f64()/64.0
   let a=t*6.2832

@@ -571,7 +571,7 @@ priv fn loadDisc(mut g:Mega) {
  for i in 0..0x80000 {g.cd.prg[i]=0}
  for i in 0..0x40000 {g.cd.word[i]=0}
  startPcm(mut g.cd.wave)
- g.cd.wave.ticks=g.cd.ticks
+ waveAlign(mut g.cd.wave,g.cd.ticks)
  g.cd.saved=saved
  for i in 0x32..128 {g.cd.regs[i]=0}
  g.cd.drawing=false

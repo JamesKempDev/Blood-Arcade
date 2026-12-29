@@ -92,12 +92,13 @@ test "Mega-CD checkpoints replay exactly and damaged ones are refused" {
  assert s.mega.disc.tracks.len()==1 && s.mega.cd.bios.quick
  for _ in 0..60 {megaFrame(mut s.mega)}
  assert s.mega.ticks==at && s.mega.cd.cpu.pc==sub && slot(s.mega.cd.prg)==ram
- for j in 0..14 {
+ for j in 0..18 {
   let bad=point.clone()
   match j {
    0 => {bad.cd.prg.clear()}, 1 => {bad.cd.word.push(0)}, 2 => {bad.cd.saved.clear()}, 3 => {bad.cd.regs.clear()}, 4 => {bad.cd.data.clear()},
    5 => {bad.cd.place=0-5}, 6 => {bad.cd.bank=9}, 7 => {bad.cd.cpu.pc=0x1ffffffff}, 8 => {bad.cd.ticks+=100000000}, 9 => {bad.cd.head.clear()},
-   10 => {bad.cd.bios.bars=[1]}, 11 => {bad.cd.own=false}, 12 => {bad.cd.there=false}, _ => {bad.cd.wave.ram.clear()}
+   10 => {bad.cd.bios.bars=[1]}, 11 => {bad.cd.own=false}, 12 => {bad.cd.there=false},
+   13 => {bad.side.tape=[1]}, 14 => {bad.side.tapePlace=1<<63}, 15 => {bad.cd.tones=[1]}, 16 => {bad.cd.wave.made=[1]}, _ => {bad.cd.wave.ram.clear()}
   }
   assert !validMega(s.mega,bad)
  }
@@ -212,4 +213,53 @@ test "Mega-CD messages reach their places once and games start with interrupts o
  g.cd.regs[15]=1
  routine(mut g,49)
  assert g.cd.regs[17]==0x55 && g.cd.regs[21]==0 && g.ram[0xfdde]==2 && g.ram[0xfde1]==0
+}
+// Triangles rise and fall by the same amount in every sample, so a lost,
+// repeated or held sample shows up at once.
+priv fn smooth(pcm:Vec<i64>)->bool {
+ let steps=Vec.new<i64>()
+ let sum:i64=0
+ for i in 1..pcm.len() {let v=(pcm[i]-pcm[i-1]).abs();steps.push(v);sum+=v}
+ let mean=sum/steps.len().to_i64()
+ let slow:u64=0
+ for v in steps {if v*4>mean*5+16 {return false};if v*4<mean*3 {slow+=1}}
+ mean>40 && slow*12<steps.len()
+}
+test "Mega-CD music and samples reach the speakers without seams" {
+ let b=Vec.new<u8>()
+ for i in 0..588*200 {
+  let at=(i%100).to_i64()
+  let v=(if at<50 {at*400-10000} else {30000-at*400}+65536)&65535
+  for _ in 0..2 {b.push((v&255).to_u8());b.push((v>>8).to_u8())}
+ }
+ let d=Disc{tracks:[Track{}],last:200,files:[DiscFile{path:"tone",size:b.len()}]}
+ d.key="tone"
+ let s=Session{}
+ assert bootDisc(mut s,[],d)
+ s.mega.cd.bios.quick=true
+ advance(mut s,0,0,600)
+ playTrack(mut s.mega,1,1)
+ for turn in 0..2 {
+  if turn==1 {
+   // One voice of the sample chip, with the sound processor held in reset.
+   s.mega.cd.state=0
+   s.mega.cd.audible=false
+   for k in 0..256 {
+    let v=if k<128 {k.to_i64()-64} else {191-k.to_i64()}
+    s.mega.cd.wave.ram[k]=(if v>=0 {v|128} else {0-v}).to_u8()
+   }
+   for k in 256..300 {s.mega.cd.wave.ram[k]=255}
+   s.mega.cd.wave.on=true
+   s.mega.cd.wave.quiet=254
+   s.mega.cd.wave.voices[0]=WaveVoice{level:255,pan:255,step:0x2000,again:0,start:0,at:0}
+  }
+  let left=Vec.new<i64>()
+  for i in 0..130 {
+   s.mega.reset=turn==1
+   if wantDisc(s.mega.disc,s.mega.cd.place) is .Some(r) {feedDisc(mut s.mega.disc,r,b.slice(r.from,r.from+r.bytes))}
+   advance(mut s,0,0,1)
+   if i>=90 {for k in 0..s.mega.side.fixed.pcm.len()/2 {left.push(s.mega.side.fixed.pcm[k*2].to_i64())}}
+  }
+  assert smooth(left)
+ }
 }

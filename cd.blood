@@ -15,7 +15,7 @@ pub struct Cd {
  // The chip that decodes sectors.
  which:u64=0, count:u64=0, from:u64=0, write:u64=0, block:u64=0, head:Vec<u64> = [], flags:u64=0xff, fresh:bool=false, control:u64=0, second:u64=0, ask:u64=0,
  // The drive: what it does, where it is and what it was last asked.
- state:u64=0, after:u64=0, wait:u64=0, place:i64=0, report:u64=0, scan:i64=0, ended:bool=false, heardAt:u64=0, audible:bool=false, volume:u64=1024, goal:u64=1024, slide:u64=0,
+ state:u64=0, after:u64=0, wait:u64=0, place:i64=0, report:u64=0, scan:i64=0, ended:bool=false, heardAt:u64=0, toneAt:u64=0, toneL:i64=0, toneR:i64=0, tones:Vec<i64> = [], audible:bool=false, volume:u64=1024, goal:u64=1024, slide:u64=0,
  wave:Pcm=Pcm{}, bios:Bios=Bios{},
  ratio:bool=false, fast:bool=false, open:bool=false, shut:u64=0, mark:str=""
 }
@@ -444,7 +444,7 @@ priv fn driveReport(mut g:Mega) {
  g.cd.regs[0x41]=((sum^15)&15).to_u8()
 }
 // Seventy-five times a second the drive moves on by one sector.
-priv fn driveStep(mut g:Mega) {
+priv fn driveStep(mut g:Mega,now:u64) {
  let audible=false
  // A new disc went in, and the tray takes two seconds to close.
  if g.cd.shut>0 {
@@ -473,7 +473,8 @@ priv fn driveStep(mut g:Mega) {
   if g.cd.place>=g.disc.last {g.cd.place=g.disc.last-1;g.cd.state=4}
  }
  g.cd.audible=audible
- g.cd.heardAt=g.ticks
+ // Counted from when the sector was due, so that music has no seams.
+ g.cd.heardAt=now
  // Volume moves towards what our own start-up program was asked for.
  if g.cd.volume!=g.cd.goal && g.cd.slide>0 {
   let by=g.cd.slide
@@ -488,8 +489,10 @@ priv fn cdEvents(mut g:Mega) {
  while g.ticks>=g.cd.discAt {
   // Quicker reading only applies to data. Music keeps its speed.
   let quick=g.cd.fast && dataHere(g) && g.cd.state<=2
+  let now=g.cd.discAt
+  discTone(mut g,now)
   g.cd.discAt+=if quick {SECTOR/4} else {SECTOR}
-  driveStep(mut g)
+  driveStep(mut g,now)
  }
  if g.cd.timerAt!=0 && g.ticks>=g.cd.timerAt {
   g.cd.timerAt+=(g.cd.regs[0x31].to_u64()+1)*384
@@ -521,19 +524,58 @@ pub fn cdCatch(mut g:Mega) {
   cdEvents(mut g)
  }
  swapCpu(mut g)
+ if g.cd.wave.ticks%WAVE_STEP!=0 {waveAlign(mut g.cd.wave,g.cd.ticks)}
  waveCatch(mut g.cd.wave,g.cd.ticks)
- let l=g.cd.wave.left
- let r=g.cd.wave.right
- if g.cd.audible {
-  let i=(g.cd.ticks-g.cd.heardAt)*588/SECTOR
-  let d=g.disc.view((if g.cd.place>0 {g.cd.place-1} else {0}).to_u64())
-  if d!=65535 && i<588 {
-   l+=discLevel(g.disc.near,d+i*4,g.cd.volume)
-   r+=discLevel(g.disc.near,d+i*4+2,g.cd.volume)
+ let now=g.cd.ticks
+ discTone(mut g,now)
+ // Both sources now end at the same step. Put their sum on the tape.
+ let pairs=g.cd.wave.made.len()/2
+ if pairs==0 {return}
+ let first=g.cd.wave.ticks/WAVE_STEP-pairs
+ if g.side.tapeAt+g.side.tape.len()/2!=first || g.side.tape.len()>8192 {g.side.tape.clear();g.side.tapeAt=first}
+ let skip=pairs-if g.cd.tones.len()/2<pairs {g.cd.tones.len()/2} else {pairs}
+ let from=g.cd.tones.len()-(pairs-skip)*2
+ for i in 0..pairs*2 {g.side.tape.push(g.cd.wave.made[i]+if i>=skip*2 {g.cd.tones[from+i-skip*2]} else {0})}
+ g.cd.wave.made.clear()
+ g.cd.tones.clear()
+ g.side.taped=true
+ g.side.tapePal=g.cd.ratio
+}
+// Adds up the music between two moments. The disc has 588 samples in each
+// sector, and each step of the sample chip gets the mean over its length.
+priv fn discTone(mut g:Mega,until:u64) {
+ if g.cd.toneAt>until || g.cd.toneAt+1000000<until {g.cd.toneAt=until;g.cd.toneL=0;g.cd.toneR=0;g.cd.tones.clear()}
+ let at=g.cd.toneAt
+ let d=if g.cd.audible {g.disc.view((if g.cd.place>0 {g.cd.place-1} else {0}).to_u64())} else {65535}
+ let l=g.cd.toneL
+ let r=g.cd.toneR
+ while at<until {
+  let step=(at/WAVE_STEP+1)*WAVE_STEP
+  let end=if step<until {step} else {until}
+  if d!=65535 && at>=g.cd.heardAt {
+   let a=(at-g.cd.heardAt)*588
+   let b=(end-g.cd.heardAt)*588
+   while a<b {
+    let i=a/SECTOR
+    if i>=588 {break}
+    let to=if (i+1)*SECTOR<b {(i+1)*SECTOR} else {b}
+    let part=(to-a).to_i64()
+    l+=discLevel(g.disc.near,d+i*4,g.cd.volume)*part
+    r+=discLevel(g.disc.near,d+i*4+2,g.cd.volume)*part
+    a=to
+   }
+  }
+  at=end
+  if at==step {
+   g.cd.tones.push(l/225792)
+   g.cd.tones.push(r/225792)
+   l=0
+   r=0
   }
  }
- g.side.extraL=l
- g.side.extraR=r
+ g.cd.toneAt=at
+ g.cd.toneL=l
+ g.cd.toneR=r
 }
 priv fn discLevel(d:Vec<u8>,at:u64,volume:u64)->i64 {
  let v=(d[at].to_i64()|(d[at+1].to_i64()<<8))
@@ -566,7 +608,7 @@ pub fn validCd(now:Mega,g:Mega)->bool {
  if c.own!=now.cd.own || c.size!=0 || c.prg.len()!=0x80000 || c.word.len()!=0x40000 || c.saved.len()!=8192 || c.regs.len()!=128 || c.data.len()!=0x4000 || !within(c.dataRegs,16,255) ||
  !within(c.head,4,255) || c.stage>7 || (c.stage==2 && c.bios.bars.len()!=9) || c.waiting>127 || c.bank>3 || c.hook>65535 || c.which>15 || c.count>4096 || c.from>65535 || c.write>65535 || c.block>65535 || c.flags>255 || c.control>255 || c.second>255 || c.ask>255 ||
  c.state>15 || c.after>15 || c.wait>10000 || c.place<0 || c.place>450000 || c.report>4095 || c.scan>100 || c.scan<0-100 || c.volume>2047 || c.goal>2047 || c.slide>1024 || c.shut>1000 ||
- c.ticks>far+1000000 || c.discAt>c.ticks+1000000 || c.discAt+1000000<c.ticks || c.heardAt>c.ticks || c.heardAt+2000000<c.ticks || c.timerAt>c.ticks+1000000 || c.drawEnd>c.ticks+100000000 || c.watchAt>c.ticks+1000000 {return false}
+ c.ticks>far+1000000 || c.discAt>c.ticks+1000000 || c.discAt+1000000<c.ticks || c.heardAt>c.ticks || c.heardAt+2000000<c.ticks || c.tones.len()>4096 || c.tones.len()%2!=0 || c.toneL.abs()>100000000000 || c.toneR.abs()>100000000000 || c.timerAt>c.ticks+1000000 || c.drawEnd>c.ticks+100000000 || c.watchAt>c.ticks+1000000 {return false}
  let p=c.cpu
  if !within(p.r,16,0xffffffff) || p.spare>0xffffffff || p.pc>0xffffffff || p.high>255 || p.f>31 || p.lost>0xffffffff || p.op>65535 || p.at>0xffffffff {return false}
  // A game that ran for hours keeps a fixed ratio between the two clocks.

@@ -345,13 +345,49 @@ priv fn megaSound(mut s:Sega,n:u64) {
   s.fm.right=0
   s.fm.taken=0
  }
- // Sound from an add-on, held between its own samples.
- if s.extraL!=0 || s.extraR!=0 || s.restL!=0 || s.restR!=0 {
-  s.restL+=(s.extraL*512-s.restL)/512
-  s.restR+=(s.extraR*512-s.restR)/512
+ // One call can cover several samples while the processor is held.
+ for i in 0..(now-before)/2 {
+  if s.taped {hearTape(mut s,(now-before)/2-1-i)}
+  // Sound from an add-on, held between its own samples.
+  if s.extraL!=0 || s.extraR!=0 || s.restL!=0 || s.restR!=0 {
+   s.restL+=(s.extraL*512-s.restL)/512
+   s.restR+=(s.extraR*512-s.restR)/512
+  }
+  let at=before+i*2
+  s.fixed.pcm[at]=mixed(s.fixed.pcm[at],s.fm.lastL+s.extraL-s.restL/512)
+  s.fixed.pcm[at+1]=mixed(s.fixed.pcm[at+1],s.fm.lastR+s.extraR-s.restR/512)
  }
- s.fixed.pcm[now-2]=mixed(s.fixed.pcm[now-2],s.fm.lastL+s.extraL-s.restL/512)
- s.fixed.pcm[now-1]=mixed(s.fixed.pcm[now-1],s.fm.lastR+s.extraR-s.restR/512)
+}
+// Moves along the tape by one output sample and reads between its samples. The
+// place follows this processor's clock very gently, because a sudden step
+// would be heard as a click.
+priv fn hearTape(mut s:Sega,behind:u64) {
+ let up:u64=if s.tapePal {15*125} else {15*44}
+ let down:u64=if s.tapePal {7*76*384} else {7*27*384}
+ let time=s.ticks-behind*(s.clock/32768)
+ // Eight pairs late, so that the next one is always there.
+ let due=(time*up/down)*65536+(time*up%down)*65536/down
+ let goal=if due>524288 {due-524288} else {0}
+ let step=s.clock*up*2/down
+ let place=s.tapePlace+step
+ if place>goal+0x400000 || place+0x400000<goal {place=goal} else if place>goal {place-=(place-goal)/1024} else {place+=(goal-place)/1024}
+ s.tapePlace=place
+ let count=s.tape.len()/2
+ let i=place/65536
+ if count<2 || i<s.tapeAt || i+1>=s.tapeAt+count {return}
+ let k=(i-s.tapeAt)*2
+ let f=(place%65536).to_i64()
+ s.extraL=(s.tape[k]*(65536-f)+s.tape[k+2]*f)/65536
+ s.extraR=(s.tape[k+1]*(65536-f)+s.tape[k+3]*f)/65536
+}
+// Drops what has been heard, once for each picture.
+priv fn trimTape(mut s:Sega) {
+ let i=s.tapePlace/65536
+ if i<=s.tapeAt+64 {return}
+ let n=i-s.tapeAt-64
+ if n*2>=s.tape.len() {return}
+ s.tape=s.tape.slice(n*2,s.tape.len())
+ s.tapeAt+=n
 }
 priv fn mixed(a:i16,b:i64)->i16 {
  let v=(a.to_i64()+b)/2
@@ -361,16 +397,36 @@ priv fn mixed(a:i16,b:i64)->i16 {
 // Brings the sound half up to the present.
 priv fn megaCatch(mut g:Mega) {
  if g.svp.on {runSvp(mut g.svp,g.side.fixed.rom,g.ticks*3)}
- if g.mars.there {marsCatch(mut g)}
+ if g.mars.there {
+  // A long transfer stops only the main processor. Go through it in small
+  // steps, so that the sound between its ends is not lost.
+  let now=g.ticks
+  let at=g.side.ticks*15/7
+  while at+256<now {
+   at+=128
+   g.ticks=at
+   marsCatch(mut g)
+   runZ80(mut g)
+  }
+  g.ticks=now
+  marsCatch(mut g)
+ }
  if g.cd.there {cdCatch(mut g)}
+ runZ80(mut g)
+}
+priv fn runZ80(mut g:Mega) {
  let goal=g.ticks*7/15
  if g.side.ticks>=goal {return}
- if g.held || g.reset {let n=goal-g.side.ticks;spend(mut g.side,n);return}
+ if g.held || g.reset {
+  while g.side.ticks<goal {let n=goal-g.side.ticks;spend(mut g.side,if n>64 {64} else {n})}
+  return
+ }
  while g.side.ticks<goal {stepZ80(mut g.side)}
 }
 // One call runs to the end of the visible picture.
 pub fn megaFrame(mut g:Mega) {
  g.side.fixed.pcm.clear()
+ trimTape(mut g.side)
  g.done=false
  let stop=g.ticks+400000
  while !g.done && g.ticks<stop {

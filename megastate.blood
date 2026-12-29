@@ -44,6 +44,8 @@ pub fn validMega(now:Mega,g:Mega)->bool {
  let s=g.side
  let goal=g.ticks*7/15
  if s.board!=8 || s.ram.len()!=8192 || s.window>511 || s.ticks>goal+1000 || s.ticks+400000<goal {return false}
+ if s.tape.len()>16384 || s.tape.len()%2!=0 || s.tapeAt>1000000000000 || s.tapePlace>100000000000000000 {return false}
+ for x in s.tape {if x.abs()>1000000 {return false}}
  validMars(now,g) && validCd(now,g) && validSvp(now.svp,g.svp) && (!g.svp.on || (g.svp.ticks<=g.ticks*3+1000 && g.svp.ticks+2000000>=g.ticks*3)) && validZ80(s.cpu) && validPsg(s.psg) && validFm(s.fm)
 }
 pub fn installMega(mut now:Mega,move g:Mega) {

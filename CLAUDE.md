@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and Mega-CD. The current release is **0.9.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X and Mega-CD. The current release is **0.9.3**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading and 0.9.2 Mega-CD message fixes. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes and 0.9.3 sound fixes. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123 and 0.9.2 124, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124 and 0.9.3 126, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -199,6 +199,15 @@ Session owns a handheld Machine, an Nes, a Sega and a Mega. Its kind (Core) says
 - Call 0x344 (trade in routine.blood) sends the messages once and copies the replies to FDF0 each time the second processor flips bit 1 of its flags. FDDF keeps those flags, and bit 1 of FDDE says that new replies arrived. This was worked out from how the game's code uses them.
 - The game then ran for 9,000 frames on Linux with scripted buttons: opening, title, character select and the first stage, with music, speech and disc loading. Sound was only checked for level, not heard. Nothing from the game is in the repo.
 - To debug such a stop, the .resume file is JSON with all processor and memory state.
+
+### 0.9.3 sound
+
+- The user heard a lot of crackling. There were three causes: no reserve of sound in the Windows output, CD music read at uneven moments, and samples lost while the main processor was held by a transfer.
+- stream.blood keeps about four pictures of sound waiting (CUSHION), so sound is about 65 ms behind the picture. After starting or running dry it sends silence first. Each block is stretched or shortened by at most three samples to follow the sound card's clock. A whole block is only dropped when the queue is full.
+- cd.blood sums the sample chip (wave.made) and the music (discTone) for every 384-cycle step of the Mega-CD clock and puts the pairs on g.side.tape. hearTape in mega.blood reads that tape at the output rate, eight pairs late, between its samples. Do not read the latest sample directly again.
+- A sector's music counts from when the sector was due (now in driveStep), not from when the emulator got to it.
+- The Wine check used PulseAudio with a null sink and parec on its monitor. In ten seconds of a sine from an audio CD, 0.9.2 had about 750 ms of silence and 3,800 clicks. 0.9.3 had none of either, and the noise went from 8 dB to about 43 dB below the tone.
+- Snapshots from 0.9.2 and earlier still load.
 
 ## Local data and releases
 

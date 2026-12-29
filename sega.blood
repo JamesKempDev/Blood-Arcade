@@ -12,7 +12,10 @@ pub struct Sega {
  battery:bool=false, changed:bool=false, name:str="",
  // Board 8 is the sound half of a Mega Drive, which adds FM and a window into
  // the cartridge.
- fm:Fm=Fm{}, window:u64=0, ring:bool=false, extraL:i64=0, extraR:i64=0, restL:i64=0, restR:i64=0
+ fm:Fm=Fm{}, window:u64=0, ring:bool=false, extraL:i64=0, extraR:i64=0, restL:i64=0, restR:i64=0,
+ // Mega-CD sound on its way to the mixer: pairs of samples, the number of the
+ // first pair, and the place being heard in 1/65536 of a pair.
+ tape:Vec<i64> = [], tapeAt:u64=0, tapePlace:u64=0, taped:bool=false, tapePal:bool=false
 }
 // Left out of snapshots, like the NES parts.
 @derive(std.Json)
