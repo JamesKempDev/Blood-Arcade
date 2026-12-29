@@ -2,9 +2,9 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine and PlayStation. The current release is **0.12.0**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine and PlayStation. The current release is **0.12.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
-The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support and 0.12.0 PlayStation. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
+The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation and 0.12.1 a Drive page fix. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
 ## User priorities
 
@@ -23,7 +23,7 @@ blood lint
 blood build --release -o "Blood Arcade.exe"
 ```
 
-The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145 and 0.12.0 150, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
+The 0.5.2 release passed 39 workspace tests, check and lint on Windows. The 0.8.0 work has 111 tests. 110 passed on Linux along with check and lint. The 0.9.0 work has 119 tests and the 0.9.1 work 123, 0.9.2 124, 0.9.3 126, 0.10.0 144, 0.11.0 145, 0.12.0 150 and 0.12.1 152, with the same exception. The OAuth PKCE test needs Windows libraries to link, so run the suite once on Windows. The Windows SDK XInput import library emitted a DllMain linker warning on successful builds. Check the exit status. Blood discovers source recursively, so keep temporary .blood files outside the repo or use a separate test copy. An ignored subdirectory can still affect compilation.
 
 The optional Mooneye runner in timing.blood returns without running ROMs when its suite directory is absent. Follow README.md for the expected directory. Verify a fresh work/timing/results.txt before reporting external results. Earlier testing passed 60 DMG and 53 CGB cases, applicable Blargg instruction, memory and interrupt timing checks, and a pixel comparison against the CGB Acid2 reference. This is selected coverage, not proof of full cycle accuracy.
 
@@ -261,6 +261,11 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce and a Psx. Its ki
 - Checked on Linux: 1,100 3D maths results and the processor vectors matched real-console data, and five of the ps1-tests pictures matched exactly. Lines differed in 64 pixels. Timer 0 sync modes, the texture-disable bit and running code in I/O space still differ. Fifteen PSn00bSDK examples looked right. None of these are bundled.
 - 3D scenes took 3 to 7 ms a picture on the build machine. Drawing is done by the processor at the original resolution.
 - No commercial game and no original BIOS was tested. Vibration is not written (pads keep the motor values in small and large). A test disc can be made in Blood with stationImage in psxtest.blood.
+
+### 0.12.1 Drive page fix
+
+- In 0.12.0 every way into the signed-in Drive page crashed, because its button positions were lists with nine entries for ten systems. driveSpots in drive.blood now holds one entry per system, and a test compares it with SYSTEMS.
+- The page only draws its buttons with a token. To test it without an account, set a.cloud.token and a.cloud.tried after readPin in a separate copy.
 
 ## Local data and releases
 

@@ -214,18 +214,17 @@ priv fn cloudPanel(mut c:Cloud,p:Pen,x:i32,w:i32,h:i32,key:u64,edge:u32)->i32 ne
  label(d,x+108,105,18,0xd6d6e4,clip(directory,46))
  if btn(p,x+w-137,97,137,"Refresh",false) || (edge&PAD_R3)!=0 {browse(mut c,false)}
  box(d,x,150,w,106,16,0x1d1d2a)
- let platforms:Vec<str> = ["Game Boy","GB Color","NES","Master System","Game Gear","Mega Drive","32X","Mega-CD","PCE","PS1"]
- let lefts:Vec<i32> = [13,173,333,13,199,365,453,533,575]
- let sizes:Vec<i32> = [150,150,110,176,156,158,112,150,116]
- for j in 0..SYSTEMS {
-  let left=x+lefts[j]
+ let spots=driveSpots()
+ for j in 0..spots.len() {
+  let spot=spots[j]
+  let left=x+spot.left
   let active=here(c,j)
-  let platform=platforms[j]
+  let platform=spot.name
   let action=if active {"Unlink"} else if linked(c,j) {"Set for"} else {"Link"}
   // X belongs to Game Boy, or to a Sega system when its section led here.
   let mine=if j>2 {c.target==j.to_i32()} else {j>0 || c.target<3}
   let press=mine && (edge&(if j==1 {PAD_Y} else if j==2 {PAD_L3} else {PAD_X}))!=0
-  if btn(p,left,if j<3 || j==6 || j==8 {160} else {208},sizes[j],"$action $platform",active) || press {
+  if btn(p,left,spot.top,spot.wide,"$action $platform",active) || press {
    if !(try togglePin(mut c,j)).is_ok() {c.note="Could not update shortcut."}
   }
  }
@@ -344,7 +343,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
     if j==6 {toggleDemos(mut a)}
    }
   }
-  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.12.0      Windows x64")
+  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.12.1      Windows x64")
   return -1
  }
  if a.details {
@@ -799,7 +798,7 @@ priv fn run() needs {Win,Gl,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoEr
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.12.0  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.12.1  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
