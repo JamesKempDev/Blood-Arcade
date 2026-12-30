@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.7 for Windows x64
+# Blood Arcade 0.21.7.8 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -167,6 +167,8 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 2. Start with the defaults. Arrows control the D-pad, WASD the stick, X and Z the A and B buttons, Shift the Z trigger, Enter Start and Q / E the shoulders. The number keys 1–4 are C Up, Down, Left and Right. **F6** remaps them. On a controller use the left stick or D-pad, A, B, Start and the left trigger for Z.
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. The EEPROM size is chosen for you, but can be changed. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
+
+**0.21.7.8 the graphics processor at its own speed**. With **Exact graphics** (F4) on, the Nintendo 64's signal processor now takes the time the real chip takes: it starts a plain and a vector instruction together where the console does, and waits where the console waits. Before, it was too slow in every game, which showed in busy rooms such as the main menu of Conker's Bad Fur Day. The mode also costs the PC less.
 
 **0.21.7.7 more exact, and faster**. **Exact graphics** (F4) now also rebuilds edges and colours in the picture output as the console does, and follows its noise, dithering, colour keys, film colours, texture memory, detail textures, perspective and drawing time. Jagged lines and stray dots where shapes meet are gone. The drawing uses several processor cores, which brings this mode close to the speed of the usual one. Some games still need up to half as much time again.
 

@@ -1,7 +1,7 @@
 namespace orbit
 @derive(std.Json)
 pub struct UltraSp {
- pc:u64=0,next:u64=4,r:Vec<u64> = [],v:Vec<u64> = [],acc:Vec<i64> = [],
+ pc:u64=0,next:u64=4,r:Vec<u64> = [],v:Vec<i32> = [],acc:Vec<i64> = [],
  carry:u64=0,cond:u64=0,extra:u64=0,div:u64=0,high:u64=0,long:bool=false,invalid:u64=0
 }
 priv fn spTransfer(mut s:Ultra,v:u64,read:bool) {
@@ -18,6 +18,7 @@ priv fn spTransfer(mut s:Ultra,v:u64,read:bool) {
   ram+=skips
   local=(local&4096)|((local+n)&4095)
  }
+ if read && (local&4096)!=0 {s.plan=[]}
  s.io[0]=local;s.io[1]=ram&0xffffff;s.io[2]=4088;s.io[3]=4088
 }
 priv fn spStatus(mut s:Ultra,old:u64,v:u64) {
@@ -51,208 +52,6 @@ priv fn spLane(e:u64,i:u64)->u64 {
 }
 priv fn spClamp(v:i64)->u64 {if v>32767 {32767} else if v<0-32768 {32768} else {(v&65535).to_u64()}}
 priv fn spUnsigned(v:i64)->u64 {if v>65535 {65535} else if v<0 {0} else {v.to_u64()}}
-// One multiplication on all eight lanes. part and add are constants where
-// this is called, so each use becomes a short loop of its own.
-@inline
-@overflow(wrap)
-priv fn spMultiply(mut acc:[i64],x:[i64;8],y:[i64;8],part:u64,add:bool)->[u64;8] {
- let out=[0u64;8]
- for i in 0..8 {
-  let u=(x[i]<<48)>>48
-  let v=(y[i]<<48)>>48
-  let prod=if part==0 {u*v*2+if add {0} else {32768}} else if part==4 {x[i]*y[i]>>16} else if part==5 {u*y[i]} else if part==6 {x[i]*v} else {u*v*65536}
-  let value=if add {((acc[i]+prod)<<16)>>16} else {prod}
-  acc[i]=value
-  let high=value>>16
-  let r=if part==4 || part==6 {if !add {value} else if high>32767 {65535} else if high<0-32768 {0} else {value}} else if high>32767 {32767} else if high<0-32768 {0-32768} else {high}
-  out[i]=(r&65535).to_u64()
- }
- out
-}
-@overflow(wrap)
-priv fn spMath(mut p:UltraSp,op:u64) {
- let kind=op&63
- if kind>45 || kind<16 && (kind&7)>0 && (kind&7)<4 || kind>21 && kind<32 && kind!=29 || kind==18 {spMathAll(mut p,op);return}
- let e=(op>>21)&15
- let t=((op>>16)&31)*8
- let a=((op>>11)&31)*8
- let dest=((op>>6)&31)*8
- let x=[0i64;8]
- let y=[0i64;8]
- let first=p.v.view_of()[a..a+8]
- for i in 0..8 {x[i]=first[i].to_i64()}
- let second=p.v.view_of()[t..t+8]
- if e<2 {for i in 0..8 {y[i]=second[i].to_i64()}}
- else if e>=8 {let one=second[e&7].to_i64();for i in 0..8 {y[i]=one}}
- else {for i in 0..8 {y[i]=second[spLane(e,i)&7].to_i64()}}
- if kind>15 && kind<40 {spPick(mut p,kind,e,x,y,dest);return}
- let acc=[0i64;8]
- let old=p.acc.view_of()[0..8]
- for i in 0..8 {acc[i]=old[i]}
- let out=[0u64;8]
- if kind>=40 {
-  let flip=if (kind&1)!=0 {65535i64} else {0}
-  for i in 0..8 {
-   let r=(if kind<42 {x[i]&y[i]} else if kind<44 {x[i]|y[i]} else {x[i]^y[i]})^flip
-   out[i]=r.to_u64();acc[i]=(acc[i]&(0-65536))|r
-  }
- } else {
-  out=match kind {
-   0 => spMultiply(mut acc,x,y,0,false)
-   4 => spMultiply(mut acc,x,y,4,false)
-   5 => spMultiply(mut acc,x,y,5,false)
-   6 => spMultiply(mut acc,x,y,6,false)
-   7 => spMultiply(mut acc,x,y,7,false)
-   8 => spMultiply(mut acc,x,y,0,true)
-   12 => spMultiply(mut acc,x,y,4,true)
-   13 => spMultiply(mut acc,x,y,5,true)
-   14 => spMultiply(mut acc,x,y,6,true)
-   _ => spMultiply(mut acc,x,y,7,true)
-  }
- }
- let to=p.v.items.slice_mut(dest,dest+8)
- for i in 0..8 {to[i]=out[i]}
- let back=p.acc.items.slice_mut(0,8)
- for i in 0..8 {back[i]=acc[i]}
-}
-// Sums, comparisons and choices on all eight lanes, one loop for each kind.
-// x and y are plain 16-bit numbers.
-@overflow(wrap)
-priv fn spPick(mut p:UltraSp,kind:u64,e:u64,x:[i64;8],y:[i64;8],dest:u64) {
- let out=[0i64;8]
- let low=[0i64;8]
- let carry:u64=0
- let cond:u64=0
- let extra:u64=0
- let c=p.carry
- let was=p.cond
- match kind {
-  16 => {
-   for i in 0..8 {
-    let sum=((x[i]<<48)>>48)+((y[i]<<48)>>48)+((c>>i)&1).to_i64()
-    low[i]=sum&65535
-    out[i]=(if sum>32767 {32767} else if sum<0-32768 {0-32768} else {sum})&65535
-   }
-   p.carry=0
-  }
-  17 => {
-   for i in 0..8 {
-    let sum=((x[i]<<48)>>48)-((y[i]<<48)>>48)-((c>>i)&1).to_i64()
-    low[i]=sum&65535
-    out[i]=(if sum>32767 {32767} else if sum<0-32768 {0-32768} else {sum})&65535
-   }
-   p.carry=0
-  }
-  19 => {
-   for i in 0..8 {
-    let v=if x[i]==0 {0} else if x[i]>=32768 {0-((y[i]<<48)>>48)} else {y[i]}
-    low[i]=v&65535
-    out[i]=if v==32768 && x[i]>=32768 {32767} else {v&65535}
-   }
-  }
-  20 => {
-   for i in 0..8 {let sum=x[i]+y[i];out[i]=sum&65535;carry|=(sum>>16).to_u64()<<i}
-   low=out;p.carry=carry
-  }
-  21 => {
-   for i in 0..8 {
-    let gap=x[i]-y[i]
-    out[i]=gap&65535;carry|=((gap>>16)&1).to_u64()<<i
-    if gap!=0 {carry|=256<<i}
-   }
-   low=out;p.carry=carry
-  }
-  29 => {
-   if e>=8 && e<=10 {
-    let shift=((10-e)*16).to_i64()
-    for i in 0..8 {out[i]=(p.acc[i]>>shift)&65535}
-   }
-   let to=p.v.items.slice_mut(dest,dest+8)
-   for i in 0..8 {to[i]=out[i].to_u64()}
-   return
-  }
-  39 => {
-   for i in 0..8 {out[i]=if ((was>>i)&1)!=0 {x[i]} else {y[i]}}
-   low=out;p.carry=0
-  }
-  36 => {
-   for i in 0..8 {
-    let ge=(was>>(8+i))&1
-    let le=(was>>i)&1
-    let differ=((c>>(8+i))&1)!=0
-    if ((c>>i)&1)!=0 {
-     if !differ {
-      let sum=x[i]+y[i]
-      let zero=(sum&65535)==0
-      le=if ((p.extra>>i)&1)!=0 {if zero || sum<65536 {1} else {0}} else if zero && sum<65536 {1} else {0}
-     }
-     out[i]=if le!=0 {(0-y[i])&65535} else {x[i]}
-    } else {
-     if !differ {ge=if x[i]>=y[i] {1} else {0}}
-     out[i]=if ge!=0 {y[i]} else {x[i]}
-    }
-    cond|=(le<<i)|(ge<<(8+i))
-   }
-   low=out;p.carry=0;p.cond=cond;p.extra=0
-  }
-  37 => {
-   for i in 0..8 {
-    let u=(x[i]<<48)>>48
-    let v=(y[i]<<48)>>48
-    let below=if v<0 {1u64} else {0}
-    let odd=x[i]!=(y[i]^65535)
-    if (u^v)<0 {
-     let sum=u+v
-     let le=if sum<=0 {1u64} else {0}
-     out[i]=if le!=0 {(0-y[i])&65535} else {x[i]}
-     carry|=1<<i
-     if sum!=0 && odd {carry|=256<<i}
-     if sum==0-1 {extra|=1<<i}
-     cond|=(le<<i)|(below<<(8+i))
-    } else {
-     let ge=if u>=v {1u64} else {0}
-     out[i]=if ge!=0 {y[i]} else {x[i]}
-     if u!=v && odd {carry|=256<<i}
-     cond|=(below<<i)|(ge<<(8+i))
-    }
-   }
-   low=out;p.carry=carry;p.cond=cond;p.extra=extra
-  }
-  38 => {
-   for i in 0..8 {
-    let u=(x[i]<<48)>>48
-    let v=(y[i]<<48)>>48
-    let below=if v<0 {1u64} else {0}
-    if (u^v)<0 {
-     let le=if u+v+1<=0 {1u64} else {0}
-     out[i]=if le!=0 {y[i]^65535} else {x[i]}
-     cond|=(le<<i)|(below<<(8+i))
-    } else {
-     let ge=if u>=v {1u64} else {0}
-     out[i]=if ge!=0 {y[i]} else {x[i]}
-     cond|=(below<<i)|(ge<<(8+i))
-    }
-   }
-   low=out;p.carry=0;p.cond=cond;p.extra=0
-  }
-  _ => {
-   // Less, equal, not equal, at least. Lanes alike go by the flags.
-   for i in 0..8 {
-    let u=(x[i]<<48)>>48
-    let v=(y[i]<<48)>>48
-    let high=((c>>(8+i))&1)!=0
-    let tie=u==v && high && ((c>>i)&1)!=0
-    let yes=if kind==32 {u<v || tie} else if kind==33 {u==v && !high} else if kind==34 {u!=v || high} else {u>=v && !tie}
-    if yes {cond|=1<<i;out[i]=x[i]} else {out[i]=y[i]}
-   }
-   low=out;p.carry=0;p.cond=cond
-  }
- }
- let to=p.v.items.slice_mut(dest,dest+8)
- for i in 0..8 {to[i]=out[i].to_u64()}
- let back=p.acc.items.slice_mut(0,8)
- for i in 0..8 {back[i]=(back[i]&(0-65536))|low[i]}
-}
 // Every vector instruction, one lane after the other. Reserved ones give
 // zero and leave the plain sum in the accumulator, as the console does.
 @overflow(wrap)
@@ -269,8 +68,8 @@ priv fn spMathAll(mut p:UltraSp,op:u64) {
  let extra:u64=0
  let out=[0u64,0,0,0,0,0,0,0]
  for i in 0..8 {
-  let x=p.v[a+i]
-  let y=p.v[t+spLane(e,i)]
+  let x=p.v[a+i].to_u64()
+  let y=p.v[t+spLane(e,i)].to_u64()
   let u=wide16(x)
   let v=wide16(y)
   let bit=(p.carry>>i)&1
@@ -358,7 +157,7 @@ priv fn spMathAll(mut p:UltraSp,op:u64) {
  if f==16 || f==17 || f==20 || f==21 || f>=32 && f<=39 {p.carry=carry}
  if f>=32 && f<=38 {p.cond=cond}
  if f>=36 && f<=38 {p.extra=extra}
- for i in 0..8 {p.v[dest+i]=out[i]}
+ for i in 0..8 {p.v[dest+i]=out[i].to_i32()}
 }
 // The two tables of the console, worked out from what they stand for.
 @overflow(wrap)
@@ -375,34 +174,37 @@ priv fn spRoot(index:u64)->u64 {
 // halves: the high one is kept until the low one follows.
 @overflow(wrap)
 priv fn spDivide(mut p:UltraSp,f:u64,e:u64,t:u64,lane:u64,dest:u64) {
- let source=p.v[t+(e&7)]
+ let source=p.v[t+(e&7)].to_u64()
  let given=[0u64;8]
- for i in 0..8 {given[i]=p.v[t+spLane(e,i)]}
- let value=given[lane]
- if f==50 || f==54 {value=(p.div>>16)&65535;p.high=source;p.long=true}
- else if f!=51 {
-  let n=if (f&1)!=0 && p.long {((p.high<<48)|(source<<32)).to_i64()>>32} else {wide16(source)}
-  let sign:u64=if n<0 {0xffffffff} else {0}
-  let size=(if n<0 {if n>0-32768 {0-n} else {0-1-n}} else {n}).to_u64()
-  if n==0 {p.div=0x7fffffff}
-  else if n==0-32768 {p.div=0xffff0000}
-  else {
-   let shift:u64=0
-   while ((size<<shift)&0x80000000)==0 {shift+=1}
-   let index=((size<<shift)&0x7fc00000)>>22
-   let part=if f>=52 {spRoot((index&510)|(shift&1))} else {spInverse(index)}
-   p.div=(((65536|part)<<14)>>(if f>=52 {(31-shift)>>1} else {31-shift}))^sign
-  }
-  value=p.div&65535;p.long=false
- }
+ for i in 0..8 {given[i]=p.v[t+spLane(e,i)].to_u64()}
+ let value=spOne(mut p,f,source,given[lane])
  for i in 0..8 {p.acc[i]=(p.acc[i]&(0-65536))|given[i].to_i64()}
- p.v[dest+lane]=value
+ p.v[dest+lane]=value.to_i32()
 }
-priv fn spHalf(p:UltraSp,reg:u64,at:u64)->u64 {(p.v[reg+((at&15)>>1)]>>((1-(at&1))*8))&255}
+// What such an instruction leaves in its lane. plain is what a move gives.
+@overflow(wrap)
+priv fn spOne(mut p:UltraSp,f:u64,source:u64,plain:u64)->u64 {
+ if f==51 {return plain}
+ if f==50 || f==54 {p.high=source;p.long=true;return (p.div>>16)&65535}
+ let n=if (f&1)!=0 && p.long {((p.high<<48)|(source<<32)).to_i64()>>32} else {wide16(source)}
+ let sign:u64=if n<0 {0xffffffff} else {0}
+ let size=(if n<0 {if n>0-32768 {0-n} else {0-1-n}} else {n}).to_u64()
+ if n==0 {p.div=0x7fffffff}
+ else if n==0-32768 {p.div=0xffff0000}
+ else {
+  let shift=std.u64.leading_zeros(size)-32
+  let index=((size<<shift)&0x7fc00000)>>22
+  let part=if f>=52 {spRoot((index&510)|(shift&1))} else {spInverse(index)}
+  p.div=(((65536|part)<<14)>>(if f>=52 {(31-shift)>>1} else {31-shift}))^sign
+ }
+ p.long=false
+ p.div&65535
+}
+priv fn spHalf(p:UltraSp,reg:u64,at:u64)->u64 {(p.v[reg+((at&15)>>1)].to_u64()>>((1-(at&1))*8))&255}
 priv fn spKeep(mut p:UltraSp,reg:u64,at:u64,v:u64) {
  let k=reg+((at&15)>>1)
  let shift=(1-(at&1))*8
- p.v[k]=(p.v[k]&(65535^(255<<shift)))|((v&255)<<shift)
+ p.v[k]=((p.v[k].to_u64()&(65535^(255<<shift)))|((v&255)<<shift)).to_i32()
 }
 @overflow(wrap)
 priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
@@ -416,8 +218,8 @@ priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
  if elem==0 && (kind==3 && (addr&3)==0 && addr<4089 || kind==4 && (addr&15)==0) {
   let words=if kind==3 {2u64} else {4}
   let at=addr>>2
-  if write {for j in 0..words {s.sp[at+j]=((s.rsp.v[reg+2*j]<<16)|(s.rsp.v[reg+2*j+1]&65535)).to_u32()}}
-  else {for j in 0..words {let v=s.sp[at+j].to_u64();s.rsp.v[reg+2*j]=v>>16;s.rsp.v[reg+2*j+1]=v&65535}}
+  if write {for j in 0..words {s.sp[at+j]=((s.rsp.v[reg+2*j].to_u64()<<16)|s.rsp.v[reg+2*j+1].to_u64()).to_u32()}}
+  else {for j in 0..words {let v=s.sp[at+j].to_u64();s.rsp.v[reg+2*j]=(v>>16).to_i32();s.rsp.v[reg+2*j+1]=(v&65535).to_i32()}}
   return
  }
  // Even places move half words, as most programs do.
@@ -430,8 +232,8 @@ priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
    let lane=(from>>1)+j
    let shift=(2-(at&2))*8
    let word=s.sp[at>>2].to_u64()
-   if write {s.sp[at>>2]=((word&(0xffffffff^(65535<<shift)))|((s.rsp.v[reg+(lane&7)]&65535)<<shift)).to_u32()}
-   else if lane<8 {s.rsp.v[reg+lane]=(word>>shift)&65535}
+   if write {s.sp[at>>2]=((word&(0xffffffff^(65535<<shift)))|(s.rsp.v[reg+(lane&7)].to_u64()<<shift)).to_u32()}
+   else if lane<8 {s.rsp.v[reg+lane]=((word>>shift)&65535).to_i32()}
   }
   return
  }
@@ -451,16 +253,16 @@ priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
    if write {
     let at=elem+j
     let whole=((at&15)<8)==(kind==6)
-    let v=s.rsp.v[reg+(at&7)]>>(if whole {8} else {7})
+    let v=s.rsp.v[reg+(at&7)].to_u64()>>(if whole {8} else {7})
     spPut(mut s,addr+j,v)
-   } else {s.rsp.v[reg+j]=spByte(s,row+((turn+16-elem+j)&15))<<(if kind==6 {8} else {7})}
+   } else {s.rsp.v[reg+j]=(spByte(s,row+((turn+16-elem+j)&15))<<(if kind==6 {8} else {7})).to_i32()}
   }
  } else if kind==8 {
   for j in 0..8 {
    if write {
     let v=(spHalf(s.rsp,reg,elem+j*2)<<1)|(spHalf(s.rsp,reg,elem+j*2+1)>>7)
     spPut(mut s,row+((turn+j*2)&15),v)
-   } else {s.rsp.v[reg+j]=spByte(s,row+((turn+16-elem+j*2)&15))<<7}
+   } else {s.rsp.v[reg+j]=(spByte(s,row+((turn+16-elem+j*2)&15))<<7).to_i32()}
   }
  } else if kind==9 {
   if write {
@@ -468,7 +270,7 @@ priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
    let from:u64=if elem==0 || elem==15 {0x0123} else if elem==1 {0x6745} else if elem==4 {0x1230} else if elem==5 {0x7456} else if elem==8 {0x4567} else if elem==11 {0x3012} else if elem==12 {0x5674} else {0x8888}
    for j in 0..4 {
     let lane=(from>>((3-j)*4))&15
-    let v=if lane<8 {s.rsp.v[reg+lane]>>7} else {0u64}
+    let v=if lane<8 {s.rsp.v[reg+lane].to_u64()>>7} else {0u64}
     spPut(mut s,row+((turn+j*4)&15),v)
    }
   } else {
@@ -543,7 +345,7 @@ priv fn spStep(mut s:Ultra) {
   let at=h>>1
   if a>=16 {
    if f==18 || f>=22 && f<=28 || f==30 || f==31 || f==46 || f==47 || f>=56 && f!=63 {s.rsp.invalid=op}
-   spMath(mut s.rsp,op);return
+   spMathAll(mut s.rsp,op);return
   }
   if a==0 {v=low32(wide16(spHalf(s.rsp,d*8,at)*256+spHalf(s.rsp,d*8,at+1)))}
   else if a==4 {

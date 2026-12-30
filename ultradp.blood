@@ -209,11 +209,50 @@ priv fn vWeave(mut s:Ultra,at:u64,row:u64)->u64 {
  s.low=(base&0xfffffffc)|note
  base
 }
+// The finished picture as it is taken from memory.
+priv struct VShow {
+ on:bool=false,exact:bool=false,edgeAA:bool=false,laced:bool=false,europe:bool=false,windowed:bool=false,
+ fmt:u64=0,base:u64=0,pitch:u64=0,outW:u64=0,outH:u64=0,
+ yscale:u64=0,yoff:u64=0,visOut:u64=0,padTop:u64=0,padEnd:u64=0,restore:bool=false,stray:bool=false
+}
+// The line of the memory behind a line of the picture.
+priv fn vSource(v:VShow,y:u64)->u64 {
+ if v.laced {y} else if v.europe {(v.yoff>>10)+y} else if v.windowed {
+  let ly=if v.visOut<v.outH {y-v.padTop} else {y*v.visOut/v.outH}
+  (v.yoff+ly*240*v.yscale/v.outH)>>10
+ } else {y}
+}
 priv fn ultraVideo(mut s:Ultra) {
+ let v=vOpen(mut s)
+ if !v.on {return}
+ if v.exact {vPlace(mut s,v.padTop*v.outW,vRows(s.ram,s.hidden,v,v.padTop,v.padEnd))}
+ vClose(mut s,v)
+}
+// The same with a crew: each worker takes a strip of an exact picture.
+priv fn ultraVideoCrew(mut s:Ultra) needs {std.tasks.Tasks} {
+ let v=vOpen(mut s)
+ if !v.on {return}
+ if v.exact {
+  let n=std.tasks.Tasks.width()
+  if n>6 {n=6}
+  if n<1 {n=1}
+  let tall=v.padEnd-v.padTop
+  let lots:Vec<u64> = []
+  for i in 0..n {lots.push(i)}
+  let all=std.tasks.par_map(lots,|k| vRows(s.ram,s.hidden,v,v.padTop+tall*k/n,v.padTop+tall*(k+1)/n))
+  let at=v.padTop*v.outW
+  for part in all {vPlace(mut s,at,part);at+=part.len()}
+ }
+ vClose(mut s,v)
+}
+priv fn vPlace(mut s:Ultra,at:u64,part:Vec<u32>) {
+ for i in 0..part.len() {s.pixels[at+i]=part[i]}
+}
+priv fn vOpen(mut s:Ultra)->VShow {
  let fmt=s.io[128]&3
  let base=s.io[129]&0xffffff
  let pitch=s.io[130]&4095
- if fmt<2 || pitch==0 {return}
+ if fmt<2 || pitch==0 {return VShow{}}
  let vstart=(s.io[138]>>16)&1023
  let vend=s.io[138]&1023
  let yscale=s.io[141]&4095
@@ -243,42 +282,44 @@ priv fn ultraVideo(mut s:Ultra) {
  // Games make the picture no dots wide while there is nothing to show.
  if ((s.io[137]>>16)&1023)>=(s.io[137]&1023) {
   for i in 0..s.pixels.len() {s.pixels[i]=0xff000000}
-  return
+  return VShow{}
  }
  let vis=if windowed {(vend-vstart)/2} else {240}
  let visOut=if windowed && !europe && !laced {vis*outH/240} else {outH}
  let padTop=if windowed && visOut<outH {(outH-visOut)/2} else {0}
  let padEnd=if windowed && visOut<outH {padTop+visOut} else {outH}
  let exact=s.exact && ((s.io[128]>>8)&3)<2
- let marks=if exact {Vec.filled<u8>(outW*outH,7)} else {Vec.new<u8>()}
  let edgeAA=!exact && fmt==2 && ((s.io[128]>>8)&3)<2 && (s.io[128]&0x10010)!=0
+ VShow{on:true,exact,edgeAA,laced,europe,windowed,fmt,base,pitch,outW,outH,yscale,yoff,visOut,padTop,padEnd,
+  restore:fmt==2 && (s.io[128]&0x10000)!=0,stray:(s.io[128]&16)!=0}
+}
+priv fn vClose(mut s:Ultra,show:VShow) {
+ let exact=show.exact
+ let edgeAA=show.edgeAA
+ let fmt=show.fmt
+ let pitch=show.pitch
+ let outW=show.outW
+ let outH=show.outH
+ let padTop=show.padTop
+ let padEnd=show.padEnd
  let edges=if edgeAA {Vec.filled<u8>(outW*outH,0)} else {Vec.new<u8>()}
  for y in 0..outH {
   if y<padTop || y>=padEnd {
    for x in 0..outW {s.pixels[y*outW+x]=0xff000000}
    continue
   }
-  let srcY=if laced {y} else if europe {(yoff>>10)+y} else if windowed {
-   let ly=if visOut<outH {y-padTop} else {y*visOut/outH}
-   (yoff+ly*240*yscale/outH)>>10
-  } else {y}
-  let row=srcY*pitch
+  if exact {continue}
+  let row=vSource(show,y)*pitch
   for x in 0..outW {
    let index=row+(if pitch==outW {x} else {x*pitch/outW})
-   let rgb=if fmt==3 {
-    let v=uram(s,base+index*4)
-    if exact {marks[y*outW+x]=((v>>5)&7).to_u8()}
-    v>>8
-   } else {
-    let h=uhalf(s,base+index*2)
-    if exact {marks[y*outW+x]=(((h&1)<<2)|(if s.hidden.is_empty() {3*(h&1)} else {xExtra(s,base+index*2,h)})).to_u8()}
+   let rgb=if fmt==3 {uram(s,show.base+index*4)>>8} else {
+    let h=uhalf(s,show.base+index*2)
     if edgeAA && (h&1)==0 {edges[y*outW+x]=1}
     rgbUltra(h)
    }
    s.pixels[y*outW+x]=(0xff000000|rgb).to_u32()
   }
  }
- if exact {vExact(mut s,marks,padTop,padEnd,fmt==2 && (s.io[128]&0x10000)!=0,(s.io[128]&16)!=0)}
  // VI dither filter smooths adjacent 5-bit dithered steps while keeping edges sharp.
  if !exact && fmt==2 && (s.io[128]&0x10000)!=0 {
   let copy=s.pixels.clone()

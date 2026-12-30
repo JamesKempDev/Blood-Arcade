@@ -1,126 +1,520 @@
 namespace orbit
 
-// The quick way through a program of the signal processor. The plain
-// registers and the program counter stay in local variables. Ports and
-// anything unusual go through spStep, which remains the one complete
-// description. Returns how many instructions ran: up to n, or fewer if one
-// of them reached a port, as that may start a transfer or stop the program.
+// The quick way through a program of the signal processor. The program is
+// looked at once as it is loaded (spPlan), which gives every instruction a
+// number to branch on and the time it takes. The registers stay in local
+// variables. Ports and anything unusual go through spStep, which remains
+// the one complete description of what an instruction does.
+
+// Time. The processor starts one plain and one vector instruction in each
+// of its 62.5 million steps a second if they do not touch the same
+// registers, and waits for results that are not ready. This follows the
+// page on its pipeline at n64brew.dev. Three units are one step, and four
+// units one tick of the main processor's Count.
+priv const SP_STEP:u64=3
+@derive(Copy)
+priv struct SpUse {
+ // Plain registers in the low half, vector registers in the high one.
+ reads:u64=0,writes:u64=0,
+ // Vector flags, read or written, and a register that only seems used.
+ flags:u64=0,odd:u64=0,
+ vector:bool=false,load:bool=false,store:bool=false,jumps:bool=false,always:bool=false,late:u64=1
+}
 @overflow(wrap)
+priv fn spUse(op:u64)->SpUse {
+ let kind=op>>26
+ let a=(op>>21)&31
+ let t=(op>>16)&31
+ let d=(op>>11)&31
+ let f=op&63
+ let u=SpUse{}
+ if kind==0 {
+  if f==8 || f==9 {u.reads=1<<a;u.jumps=true;u.always=true;if f==9 {u.writes=1<<d}}
+  else if f==13 {}
+  else {u.reads=(1<<t)|(if f>3 {1<<a} else {0});u.writes=1<<d}
+ } else if kind==1 {u.reads=1<<a;u.jumps=true;if t>=16 {u.writes=1<<31}}
+ else if kind==2 || kind==3 {u.jumps=true;u.always=true;if kind==3 {u.writes=1<<31}}
+ else if kind<8 {u.reads=(1<<a)|(if kind<6 {1<<t} else {0});u.jumps=true}
+ else if kind<16 {u.reads=1<<a;u.writes=1<<t}
+ else if kind==16 {
+  u.load=true;u.store=true
+  if a==4 {u.reads=1<<t} else {u.writes=1<<t;u.late=3}
+ } else if kind==18 && a>=16 {
+  let vt=0x100000000<<t
+  let vs=0x100000000<<d
+  let vd=0x100000000<<((op>>6)&31)
+  u.vector=true;u.late=4
+  if f==55 || f==63 {u.odd=vs}
+  else if f>=48 && f<=54 {u.reads=vt;u.odd=vs;u.writes=vd}
+  else if f==29 {u.writes=vd}
+  else {u.reads=vs|vt;u.writes=vd}
+  if f==16 || f==17 || f==20 || f==21 {u.flags=1}
+  else if f>=32 && f<=35 || f==39 {u.flags=3}
+  else if f>=36 && f<=38 {u.flags=7}
+ } else if kind==18 {
+  let v=0x100000000<<d
+  u.load=true;u.store=true
+  if a==0 {u.reads=v;u.writes=1<<t;u.late=3}
+  else if a==2 {u.writes=1<<t;u.flags=1<<(if (d&3)>2 {2} else {d&3});u.late=3}
+  else if a==4 {u.reads=1<<t;u.writes=v;u.late=4}
+  else {u.reads=1<<t;u.flags=1<<(if (d&3)>2 {2} else {d&3})}
+ } else if kind==50 || kind==58 {
+  let v=if d==11 {0xff00000000<<(t&24)} else {0x100000000<<t}
+  u.reads=1<<a
+  if kind==50 {u.writes=v;u.load=true;u.late=4} else {u.reads|=v;u.store=true}
+ } else if kind>=40 {u.reads=(1<<a)|(1<<t);u.store=true}
+ else {u.reads=1<<a;u.writes=1<<t;u.load=true;u.late=3}
+ // Register 0 never makes anyone wait.
+ u.reads&=0xfffffffffffffffe;u.writes&=0xfffffffffffffffe
+ u
+}
+// The number to branch on. 0 is for everything that goes through spStep.
+priv fn spKind(op:u64)->u64 {
+ let kind=op>>26
+ let f=op&63
+ let a=(op>>21)&31
+ if kind==0 {
+  return match f {0 => 1,2 => 2,3 => 3,4 => 4,6 => 5,7 => 6,8 => 7,9 => 8,32 => 9,33 => 9,34 => 10,35 => 10,36 => 11,37 => 12,38 => 13,39 => 14,42 => 15,43 => 16,_ => 0}
+ }
+ if kind==18 {
+  if a>=16 {
+   if f>=4 && f<=8 || f==9 || f<2 || f>=12 && f<=17 || f>=19 && f<=21 || f==29 || f>=32 && f<=45 || f>=48 && f<=55 {return 64+f}
+   return 0
+  }
+  if a==2 {return 44}
+  if (op&128)==0 && a==0 {return 31}
+  if (op&128)==0 && a==4 {return 32}
+  return 0
+ }
+ // Asking a port changes nothing, apart from the semaphore.
+ if kind==16 && a==0 && ((op>>11)&31)!=7 {return 43}
+ match kind {1 => 17,2 => 18,3 => 19,4 => 20,5 => 21,6 => 22,7 => 23,8 => 24,9 => 24,10 => 25,11 => 26,12 => 27,13 => 28,14 => 29,15 => 30,32 => 33,33 => 34,35 => 35,36 => 36,37 => 37,39 => 35,40 => 38,41 => 39,43 => 40,50 => 41,58 => 42,_ => 0}
+}
+// Goes through the loaded program from top to bottom and notes for every
+// instruction its number, and the steps from the start of the one before
+// it to its own start. 0 means that both start together.
+@overflow(wrap)
+priv fn spPlan(mut s:Ultra) {
+ if s.plan.len()!=1024 {s.plan=Vec.filled<u16>(1024,0)}
+ let ready=[0u64;64]
+ let now:u64=16
+ let was=SpUse{}
+ // Loads that started one and two steps ago.
+ let loads:u64=0
+ let paired=true
+ let slot=false
+ for i in 0..1024 {
+  let op=s.sp[1024+i].to_u64()
+  let u=spUse(op)
+  let from=now
+  let wait=now
+  let left=u.reads
+  for _ in 0..8 {
+   if left==0 {break}
+   let r=std.u64.trailing_zeros(left)
+   if ready[r]>wait {wait=ready[r]}
+   left&=left-1
+  }
+  let clash=((u.reads|u.writes|u.odd)&was.writes)!=0 || (u.flags&was.flags)!=0
+  let free=!paired && !slot && !was.jumps && u.vector!=was.vector && !clash
+  let at=if free && wait==now {now} else if wait>now {wait} else {now+1}
+  // A store waits a step if a load began exactly two steps before it.
+  if u.store && at-from<3 && ((loads>>(2-(at-from)))&1)!=0 {at+=1}
+  let gap=at-from
+  if gap>0 {loads=(loads<<gap)&15}
+  // loads: bit 0 is the present step, bit 1 the one before.
+  if u.load {loads|=1}
+  paired=gap==0
+  now=at
+  let put=u.writes
+  for _ in 0..8 {
+   if put==0 {break}
+   ready[std.u64.trailing_zeros(put)]=now+u.late
+   put&=put-1
+  }
+  s.plan[i]=(spKind(op)|(gap<<8)).to_u16()
+  slot=was.jumps
+  if slot && was.always {
+   // Nothing falls through to here.
+   loads=0;for r in 0..64 {ready[r]=0}
+  }
+  // The place after a branch is never paired, on either side.
+  was=u
+ }
+}
+// Runs for n ticks of Count, or fewer if a port was reached, as that may
+// start a transfer or stop the program. Returns the ticks that went by.
+// What does not divide evenly is kept in s.time.skew.
 priv fn spRun(mut s:Ultra,n:u64)->u64 {
+ let skew=s.time.skew
+ let all=(4*n).to_i64()+skew
+ if all<=0 {s.time.skew=all;return n}
+ let r=spGo(mut s,all.to_u64(),0xffffffff)
+ let used=r.used
+ if !r.port {s.time.skew=all-used;return n}
+ let ran:i64=(used-skew+3)/4
+ if ran<1 {ran=1}
+ if ran>n.to_i64() {ran=n.to_i64()}
+ s.time.skew=skew+4*ran-used
+ ran.to_u64()
+}
+@derive(Copy)
+priv struct SpRan {used:i64=0,count:u64=0,port:bool=false}
+// Eight lanes in one register of the PC. A flag is 0 or all ones.
+priv fn sp8(v:i32)->simd<i32,8> {std.simd.i32x8.splat(v)}
+@inline
+priv fn spYes(m:simd<bool,8>)->simd<i32,8> {std.simd.i32x8.select(m,sp8(0-1),sp8(0))}
+@inline
+priv fn spIf(flag:simd<i32,8>,a:simd<i32,8>,b:simd<i32,8>)->simd<i32,8> {std.simd.i32x8.select(flag!=sp8(0),a,b)}
+// Kept apart, or the compiler works it out after every instruction.
+@inline(never)
+priv fn spBits(low:simd<i32,8>,high:simd<i32,8>)->u64 {
+ std.simd.boolx8.bitmask(low!=sp8(0)).to_u64()|(std.simd.boolx8.bitmask(high!=sp8(0)).to_u64()<<8)
+}
+priv fn spLanes(v:u64)->simd<i32,8> {
+ let out=[0i32;8]
+ for i in 0..8 {if ((v>>i)&1)!=0 {out[i]=0-1}}
+ std.simd.i32x8.from_array(out)
+}
+@inline
+priv fn spLimit(top:simd<i32,8>)->simd<i32,8> {std.simd.i32x8.max(std.simd.i32x8.min(top,sp8(32767)),sp8(0-32768))&sp8(65535)}
+@inline
+priv fn spUpper(top:simd<i32,8>)->simd<i32,8> {std.simd.i32x8.select(top>sp8(32767),sp8(65535),std.simd.i32x8.max(top,sp8(0)))}
+@inline
+priv fn spLowest(top:simd<i32,8>,low:simd<i32,8>)->simd<i32,8> {
+ std.simd.i32x8.select(top>sp8(32767),sp8(65535),std.simd.i32x8.select(top<sp8(0-32768),sp8(0),low))
+}
+// The accumulator is held in two parts: its upper 32 bits with their sign,
+// and the lowest 16. The flags are a 0 or 1 for each lane. units is the time
+// to run, most a number of instructions.
+@overflow(wrap)
+priv fn spGo(mut s:Ultra,units:u64,most:u64)->SpRan {
+ if s.plan.len()!=1024 {spPlan(mut s)}
+ let end=units.to_i64()
+ let used:i64=0
+ let count:u64=0
+ let port=false
  let r=[0u64;32]
- let kept=s.rsp.r.view_of()[0..32]
- for i in 0..32 {r[i]=kept[i]}
- let pc=s.rsp.pc
- let next=s.rsp.next
- let k:u64=0
- while k<n {
-  let at=pc&4092
-  let op=s.sp[1024+(at>>2)].to_u64()
-  let kind=op>>26
-  let later=(next+4)&4095
-  let x=r[(op>>21)&31]
-  let t=(op>>16)&31
-  let y=r[t]
-  let imm=op&65535
-  let wide=((imm<<48).to_i64()>>48).to_u64()&0xffffffff
-  let addr=(x+wide)&4095
-  let dest=t
-  let v:u64=0
+ let top=sp8(0)
+ let low=sp8(0)
+ let carry=sp8(0)
+ let differ=sp8(0)
+ let less=sp8(0)
+ let more=sp8(0)
+ let zero=sp8(0)
+ let full=sp8(65535)
+ let by=sp8(16)
+ let half=std.simd.i32x8.from_array([0i32,1,2,3,4,5,6,7])<sp8(4)
+ while used<end && count<most && !port {
+  // In: everything into local variables.
+  let mem=std.mem.replace(mut s.sp,[])
+  let plan=std.mem.replace(mut s.plan,[])
+  let steps=plan.view_of()[0..1024]
+  let kept=s.rsp.r.view_of()[0..32]
+  for i in 0..32 {r[i]=kept[i]}
+  let v=std.mem.replace(mut s.rsp.v,[])
+  let upper=[0i32;8]
+  let lower=[0i32;8]
+  for i in 0..8 {let a=s.rsp.acc[i];upper[i]=(a>>16).to_i32();lower[i]=(a&65535).to_i32()}
+  top=std.simd.i32x8.from_array(upper);low=std.simd.i32x8.from_array(lower)
+  carry=spLanes(s.rsp.carry);differ=spLanes(s.rsp.carry>>8)
+  less=spLanes(s.rsp.cond);more=spLanes(s.rsp.cond>>8)
+  let pc=s.rsp.pc
+  let next=s.rsp.next
   let slow=false
-  match kind {
-   0 => {
-    let f=op&63
-    dest=(op>>11)&31
-    match f {
-     0 => {v=y<<((op>>6)&31)}
-     2 => {v=y>>((op>>6)&31)}
-     3 => {v=uasr(ux(y),(op>>6)&31)}
-     4 => {v=y<<(x&31)}
-     6 => {v=y>>(x&31)}
-     7 => {v=uasr(ux(y),x&31)}
-     8 => {later=x&4092;dest=0}
-     9 => {later=x&4092;v=(at+8)&4095}
-     32 => {v=x+y}
-     33 => {v=x+y}
-     34 => {v=x-y}
-     35 => {v=x-y}
-     36 => {v=x&y}
-     37 => {v=x|y}
-     38 => {v=x^y}
-     39 => {v=(x|y)^0xffffffff}
-     42 => {v=if (x^0x80000000)<(y^0x80000000) {1} else {0}}
-     43 => {v=if x<y {1} else {0}}
-     _ => {slow=true}
+  while used<end && count<most {
+   let at=pc&4092
+   let op=mem[1024+(at>>2)].to_u64()
+   let mark=steps[at>>2].to_u64()
+   let kind=mark&255
+   let later=(next+4)&4095
+   if kind>=64 {
+    let t=((op>>16)&31)*8
+    let a=((op>>11)&31)*8
+    let dest=((op>>6)&31)*8
+    let e=(op>>21)&15
+    let x=std.simd.i32x8.load_slice(v,a)
+    // One lane for all or for each half, without a branch: which of the
+    // two a program uses next is hard to guess for the PC.
+    let y=if e<2 {std.simd.i32x8.load_slice(v,t)}
+    else if e>7 {sp8(v[t+(e&7)])}
+    else if e>3 {std.simd.i32x8.select(half,sp8(v[t+(e&3)]),sp8(v[t+4+(e&3)]))}
+    else {let k=t+(e&1);std.simd.i32x8.from_array([v[k],v[k],v[k+2],v[k+2],v[k+4],v[k+4],v[k+6],v[k+6]])}
+    let u=(x<<by)>>by
+    let w=(y<<by)>>by
+    let out=zero
+    let keep=true
+    match kind {
+     64 => {let p=u*w;let l=((p&sp8(32767))<<sp8(1))+sp8(32768);top=(p>>sp8(15))+(l>>by);low=l&full;out=spLimit(top)}
+     65 => {let p=u*w;let l=((p&sp8(32767))<<sp8(1))+sp8(32768);top=(p>>sp8(15))+(l>>by);low=l&full;out=spUpper(top)}
+     68 => {low=((x*y)>>by)&full;top=zero;out=low}
+     69 => {let p=u*y;top=p>>by;low=p&full;out=spLimit(top)}
+     70 => {let p=x*w;top=p>>by;low=p&full;out=low}
+     71 => {top=u*w;low=zero;out=spLimit(top)}
+     72 => {let p=u*w;let l=((p&sp8(32767))<<sp8(1))+low;top=top+(p>>sp8(15))+(l>>by);low=l&full;out=spLimit(top)}
+     73 => {let p=u*w;let l=((p&sp8(32767))<<sp8(1))+low;top=top+(p>>sp8(15))+(l>>by);low=l&full;out=spUpper(top)}
+     76 => {let l=(((x*y)>>by)&full)+low;top=top+(l>>by);low=l&full;out=spLowest(top,low)}
+     77 => {let p=u*y;let l=(p&full)+low;top=top+(p>>by)+(l>>by);low=l&full;out=spLimit(top)}
+     78 => {let p=x*w;let l=(p&full)+low;top=top+(p>>by)+(l>>by);low=l&full;out=spLowest(top,low)}
+     79 => {top=top+u*w;out=spLimit(top)}
+     80 => {let sum=u+w-carry;low=sum&full;out=spLimit(sum);carry=zero;differ=zero}
+     81 => {let sum=u-w+carry;low=sum&full;out=spLimit(sum);carry=zero;differ=zero}
+     83 => {
+      let z=std.simd.i32x8.select(x==zero,zero,std.simd.i32x8.select(u<zero,zero-w,w))
+      low=z&full;out=std.simd.i32x8.min(z,sp8(32767))&full
+     }
+     84 => {let z=x+y;low=z&full;carry=spYes(z>full);differ=zero;out=low}
+     85 => {let z=x-y;low=z&full;carry=spYes(z<zero);differ=spYes(z!=zero);out=low}
+     93 => {if e==8 {out=(top>>by)&full} else if e==9 {out=top&full} else if e==10 {out=low}}
+     96 => {less=spYes(u<w)|(spYes(u==w)&carry&differ);low=spIf(less,x,y);out=low;carry=zero;differ=zero;more=zero}
+     97 => {less=spIf(differ,zero,spYes(u==w));low=spIf(less,x,y);out=low;carry=zero;differ=zero;more=zero}
+     98 => {less=spYes(u!=w)|differ;low=spIf(less,x,y);out=low;carry=zero;differ=zero;more=zero}
+     99 => {less=spYes(u>w)|spIf(carry&differ,zero,spYes(u==w));low=spIf(less,x,y);out=low;carry=zero;differ=zero;more=zero}
+     100 => {
+      let sum=x+y
+      let none=spYes((sum&full)==zero)
+      let small=spYes(sum<sp8(65536))
+      let le=spIf(spLanes(s.rsp.extra),none|small,none&small)
+      let ge=spYes(x>=y)
+      // Lanes that differed in the high half have decided already.
+      less=spIf(carry,spIf(differ,less,le),less)
+      more=spIf(carry,more,spIf(differ,more,ge))
+      low=spIf(carry,spIf(less,(zero-y)&full,x),spIf(more,y,x))
+      out=low;carry=zero;differ=zero;s.rsp.extra=0
+     }
+     101 => {
+      let below=spYes(w<zero)
+      let sum=u+w
+      let flip=spYes((u^w)<zero)
+      less=spIf(flip,spYes(sum<=zero),below)
+      more=spIf(flip,below,spYes(u>=w))
+      low=spIf(flip,spIf(less,(zero-y)&full,x),spIf(more,y,x))
+      carry=flip
+      differ=spYes(x!=(y^full))&spIf(flip,spYes(sum!=zero),spYes(u!=w))
+      out=low;s.rsp.extra=spBits(flip&spYes(sum==sp8(0-1)),zero)
+     }
+     102 => {
+      let below=spYes(w<zero)
+      let flip=spYes((u^w)<zero)
+      less=spIf(flip,spYes(u+w<zero),below)
+      more=spIf(flip,below,spYes(u>=w))
+      low=spIf(flip,spIf(less,y^full,x),spIf(more,y,x))
+      out=low;carry=zero;differ=zero;s.rsp.extra=0
+     }
+     103 => {low=spIf(less,x,y);out=low;carry=zero;differ=zero}
+     104 => {low=x&y;out=low}
+     105 => {low=(x&y)^full;out=low}
+     106 => {low=x|y;out=low}
+     107 => {low=(x|y)^full;out=low}
+     108 => {low=x^y;out=low}
+     109 => {low=(x^y)^full;out=low}
+     119 => {keep=false}
+     _ => {
+      // One lane: reciprocals, roots and moves.
+      let lane=(op>>11)&7
+      let one=spOne(mut s.rsp,kind-64,v[t+(e&7)].to_u64(),v[t+(spLane(e,lane)&7)].to_u64())
+      low=y;v[dest+lane]=one.to_i32();keep=false
+     }
     }
+    if keep {std.simd.i32x8.store_slice(out,mut v,dest)}
+    used+=((mark>>8)*SP_STEP).to_i64();count+=1
+    pc=next;next=later
+    continue
    }
-   1 => {
-    if ((x>>31)==0)==((t&1)!=0) {later=(at+4+wide*4)&4095}
-    if t>=16 {dest=31;v=(at+8)&4095} else {dest=0}
-   }
-   2 => {later=(op<<2)&4095;dest=0}
-   3 => {later=(op<<2)&4095;dest=31;v=(at+8)&4095}
-   4 => {if x==y {later=(at+4+wide*4)&4095};dest=0}
-   5 => {if x!=y {later=(at+4+wide*4)&4095};dest=0}
-   6 => {if x==0 || x>=0x80000000 {later=(at+4+wide*4)&4095};dest=0}
-   7 => {if x!=0 && x<0x80000000 {later=(at+4+wide*4)&4095};dest=0}
-   8 => {v=x+wide}
-   9 => {v=x+wide}
-   10 => {v=if (x^0x80000000)<(wide^0x80000000) {1} else {0}}
-   11 => {v=if x<wide {1} else {0}}
-   12 => {v=x&imm}
-   13 => {v=x|imm}
-   14 => {v=x^imm}
-   15 => {v=imm<<16}
-   18 => {
-    if (op&0x2000000)!=0 {
-     let f=op&63
-     if f==18 || f>=22 && f<=28 || f==30 || f==31 || f==46 || f==47 || f>=56 && f!=63 {s.rsp.invalid=op}
-     spMath(mut s.rsp,op);dest=0
-    } else {
-     let way=(op>>21)&31
-     let reg=((op>>11)&31)*8
-     let byte=(op>>7)&15
-     if way==0 && (byte&1)==0 {v=low32(wide16(s.rsp.v[reg+(byte>>1)]))}
-     else if way==4 && (byte&1)==0 {s.rsp.v[reg+(byte>>1)]=y&65535;dest=0}
-     else {slow=true}
+   let x=r[(op>>21)&31]
+   let t=(op>>16)&31
+   let y=r[t]
+   let imm=op&65535
+   let wide=((imm<<48).to_i64()>>48).to_u64()&0xffffffff
+   let addr=(x+wide)&4095
+   let dest=t
+   let z:u64=0
+   let jump=false
+   match kind {
+    1 => {dest=(op>>11)&31;z=y<<((op>>6)&31)}
+    2 => {dest=(op>>11)&31;z=y>>((op>>6)&31)}
+    3 => {dest=(op>>11)&31;z=uasr(ux(y),(op>>6)&31)}
+    4 => {dest=(op>>11)&31;z=y<<(x&31)}
+    5 => {dest=(op>>11)&31;z=y>>(x&31)}
+    6 => {dest=(op>>11)&31;z=uasr(ux(y),x&31)}
+    7 => {jump=true;later=x&4092;dest=0}
+    8 => {jump=true;later=x&4092;dest=(op>>11)&31;z=(at+8)&4095}
+    9 => {dest=(op>>11)&31;z=x+y}
+    10 => {dest=(op>>11)&31;z=x-y}
+    11 => {dest=(op>>11)&31;z=x&y}
+    12 => {dest=(op>>11)&31;z=x|y}
+    13 => {dest=(op>>11)&31;z=x^y}
+    14 => {dest=(op>>11)&31;z=(x|y)^0xffffffff}
+    15 => {dest=(op>>11)&31;z=if (x^0x80000000)<(y^0x80000000) {1} else {0}}
+    16 => {dest=(op>>11)&31;z=if x<y {1} else {0}}
+    17 => {
+     jump=((x>>31)==0)==((t&1)!=0)
+     if t>=16 {dest=31;z=(at+8)&4095} else {dest=0}
     }
+    18 => {jump=true;later=(op<<2)&4095;dest=0}
+    19 => {jump=true;later=(op<<2)&4095;dest=31;z=(at+8)&4095}
+    20 => {jump=x==y;dest=0}
+    21 => {jump=x!=y;dest=0}
+    22 => {jump=x==0 || x>=0x80000000;dest=0}
+    23 => {jump=x!=0 && x<0x80000000;dest=0}
+    24 => {z=x+wide}
+    25 => {z=if (x^0x80000000)<(wide^0x80000000) {1} else {0}}
+    26 => {z=if x<wide {1} else {0}}
+    27 => {z=x&imm}
+    28 => {z=x|imm}
+    29 => {z=x^imm}
+    30 => {z=imm<<16}
+    31 => {z=v[((op>>11)&31)*8+((op>>8)&7)].to_u64();if z>32767 {z|=0xffff0000}}
+    32 => {v[((op>>11)&31)*8+((op>>8)&7)]=(y&65535).to_i32();dest=0}
+    33 => {z=memByte(mem,addr);if z>127 {z|=0xffffff00}}
+    34 => {z=memHalf(mem,addr);if z>32767 {z|=0xffff0000}}
+    35 => {if (addr&3)==0 {z=mem[(addr>>2)&1023].to_u64()} else {slow=true}}
+    36 => {z=memByte(mem,addr)}
+    37 => {z=memHalf(mem,addr)}
+    38 => {memPut(mut mem,addr,y);dest=0}
+    39 => {memPut(mut mem,addr,y>>8);memPut(mut mem,addr+1,y);dest=0}
+    40 => {if (addr&3)==0 {mem[(addr>>2)&1023]=(y&0xffffffff).to_u32()} else {slow=true};dest=0}
+    41 => {slow=!spLoad(mem,mut v,op,x);dest=0}
+    42 => {slow=!spSave(mut mem,v,op,x);dest=0}
+    43 => {let d=(op>>11)&31;z=uread(s,if d<8 {0x4040000+4*d} else {0x4100000+4*(d-8)})}
+    44 => {
+     let d=(op>>11)&3
+     z=if d==0 {spBits(carry,differ)} else if d==1 {spBits(less,more)} else {s.rsp.extra}
+     if d<2 && z>32767 {z|=0xffff0000}
+    }
+    _ => {slow=true}
    }
-   32 => {v=spByte(s,addr);if v>127 {v|=0xffffff00}}
-   33 => {v=spWord16(s,addr);if v>32767 {v|=0xffff0000}}
-   35 => {if (addr&3)==0 {v=s.sp[addr>>2].to_u64()} else {slow=true}}
-   36 => {v=spByte(s,addr)}
-   37 => {v=spWord16(s,addr)}
-   39 => {if (addr&3)==0 {v=s.sp[addr>>2].to_u64()} else {slow=true}}
-   40 => {spPut(mut s,addr,y);dest=0}
-   41 => {spPut(mut s,addr,y>>8);spPut(mut s,addr+1,y);dest=0}
-   43 => {if (addr&3)==0 {s.sp[addr>>2]=(y&0xffffffff).to_u32()} else {slow=true};dest=0}
-   50 => {spVectorMemory(mut s,op,x,false);dest=0}
-   58 => {spVectorMemory(mut s,op,x,true);dest=0}
-   _ => {slow=true}
-  }
-  k+=1
-  if !slow {
-   if dest!=0 {r[dest]=v&0xffffffff}
+   if slow {break}
+   if dest!=0 {r[dest]=z&0xffffffff}
+   used+=((mark>>8)*SP_STEP).to_i64();count+=1
+   if jump {
+    // Branches count from their own place, plain jumps name theirs.
+    if kind>=17 && kind!=18 && kind!=19 {later=(at+4+wide*4)&4095}
+    // One step is lost, and what comes next starts in a step of its own.
+    used+=(2*SP_STEP).to_i64()-((steps[(later&4092)>>2].to_u64()>>8)*SP_STEP).to_i64()
+   }
    pc=next;next=later
-   continue
   }
+  // Out again.
   s.rsp.pc=pc;s.rsp.next=next
   let out=s.rsp.r.items.slice_mut(0,32)
   for i in 0..32 {out[i]=r[i]}
-  spStep(mut s)
-  // Ports and stops concern the rest of the console, so it takes over.
-  if kind==16 || kind==0 {return k}
-  let again=s.rsp.r.view_of()[0..32]
-  for i in 0..32 {r[i]=again[i]}
-  pc=s.rsp.pc;next=s.rsp.next
+  s.rsp.v=move v
+  upper=std.simd.i32x8.to_array(top);lower=std.simd.i32x8.to_array(low)
+  for i in 0..8 {s.rsp.acc[i]=(upper[i].to_i64()<<16)|lower[i].to_i64()}
+  s.rsp.carry=spBits(carry,differ);s.rsp.cond=spBits(less,more)
+  let here=(pc&4092)>>2
+  let op=mem[1024+here].to_u64()
+  if slow {used+=((plan[here].to_u64()>>8)*SP_STEP).to_i64();count+=1}
+  s.sp=move mem
+  s.plan=move plan
+  if slow {
+   spStep(mut s)
+   // Ports and stops concern the rest of the console, so it takes over.
+   port=(op>>26)==16 || (op>>26)==0
+  }
  }
- s.rsp.pc=pc;s.rsp.next=next
- let last=s.rsp.r.items.slice_mut(0,32)
- for i in 0..32 {last[i]=r[i]}
- k
+ SpRan{used:used,count:count,port:port}
 }
 @inline
 @overflow(wrap)
-priv fn spWord16(s:Ultra,a:u64)->u64 {
- if (a&1)==0 {(s.sp[(a>>2)&1023].to_u64()>>((2-(a&2))*8))&65535} else {spByte(s,a)*256+spByte(s,a+1)}
+priv fn memByte(m:Vec<u32>,a:u64)->u64 {(m[(a>>2)&1023].to_u64()>>((3-(a&3))*8))&255}
+@inline
+@overflow(wrap)
+priv fn memHalf(m:Vec<u32>,a:u64)->u64 {
+ if (a&1)==0 {(m[(a>>2)&1023].to_u64()>>((2-(a&2))*8))&65535} else {memByte(m,a)*256+memByte(m,a+1)}
+}
+@inline
+@overflow(wrap)
+priv fn memPut(mut m:Vec<u32>,a:u64,v:u64) {
+ let i=(a>>2)&1023
+ let n=(3-(a&3))*8
+ m[i]=((m[i].to_u64()&(0xffffffff^(255<<n)))|((v&255)<<n)).to_u32()
+}
+// The usual transfers of vector registers. The others answer false.
+@inline
+@overflow(wrap)
+priv fn spLoad(m:Vec<u32>,mut v:Vec<i32>,op:u64,base:u64)->bool {
+ let kind=(op>>11)&31
+ let elem=(op>>7)&15
+ let reg=((op>>16)&31)*8
+ let offset=if (op&64)!=0 {(op&127)-128} else {op&63}
+ if kind==4 || kind==3 || kind==5 {
+  let addr=(base+offset*(if kind==3 {8u64} else {16}))&4095
+  if elem==0 && (addr&(if kind==3 {3u64} else {15}))==0 && kind!=5 && addr<4089 {
+   let at=addr>>2
+   let a=m[at&1023];let b=m[(at+1)&1023]
+   v[reg]=(a>>16).to_i32();v[reg+1]=(a&65535).to_i32();v[reg+2]=(b>>16).to_i32();v[reg+3]=(b&65535).to_i32()
+   if kind==4 {
+    let c=m[(at+2)&1023];let d=m[(at+3)&1023]
+    v[reg+4]=(c>>16).to_i32();v[reg+5]=(c&65535).to_i32();v[reg+6]=(d>>16).to_i32();v[reg+7]=(d&65535).to_i32()
+   }
+   return true
+  }
+ }
+ if kind>0 && kind<=5 {
+  let addr=(base+offset*(if kind<4 {1u64<<kind} else {16}))&4095
+  if ((addr|elem)&1)!=0 {return false}
+  let bytes=if kind==4 {16-(addr&15)} else if kind==5 {addr&15} else {1u64<<kind}
+  let from=if kind==5 {elem+16-bytes} else {elem}
+  let start=if kind==5 {addr&4080} else {addr}
+  for j in 0..bytes/2 {
+   let lane=(from>>1)+j
+   if lane<8 {v[reg+lane]=memHalf(m,start+2*j).to_i32()}
+  }
+  return true
+ }
+ if kind==6 || kind==7 {
+  // Bytes, as a colour or a corner's direction has them.
+  let addr=(base+offset*8)&4095
+  let row=addr&4088
+  let turn=(addr&7)+16-elem
+  let shift=if kind==6 {8u64} else {7}
+  for j in 0..8 {v[reg+j]=(memByte(m,row+((turn+j)&15))<<shift).to_i32()}
+  return true
+ }
+ false
+}
+@inline
+@overflow(wrap)
+priv fn spSave(mut m:Vec<u32>,v:Vec<i32>,op:u64,base:u64)->bool {
+ let kind=(op>>11)&31
+ let elem=(op>>7)&15
+ let reg=((op>>16)&31)*8
+ let offset=if (op&64)!=0 {(op&127)-128} else {op&63}
+ if elem==0 && (kind==3 || kind==4) {
+  let addr=(base+offset*(if kind==3 {8u64} else {16}))&4095
+  if (addr&(if kind==3 {3u64} else {15}))==0 && addr<4089 {
+   for j in 0..(if kind==3 {2u64} else {4}) {m[((addr>>2)+j)&1023]=((v[reg+2*j]<<16)|v[reg+2*j+1]).to_u32()}
+   return true
+  }
+ }
+ if kind==0 {
+  let addr=(base+offset)&4095
+  memPut(mut m,addr,(v[reg+(elem>>1)]>>((1-(elem&1))*8).to_i32()).to_u64())
+  return true
+ }
+ if kind<=5 {
+  let addr=(base+offset*(if kind<4 {1u64<<kind} else {16}))&4095
+  if ((addr|elem)&1)!=0 {return false}
+  let bytes=if kind==4 {16-(addr&15)} else if kind==5 {addr&15} else {1u64<<kind}
+  let from=if kind==5 {elem+16-bytes} else {elem}
+  let start=if kind==5 {addr&4080} else {addr}
+  for j in 0..bytes/2 {
+   let at=(start+2*j)&4095
+   let shift=(2-(at&2))*8
+   let i=(at>>2)&1023
+   m[i]=((m[i].to_u64()&(0xffffffff^(65535<<shift)))|(v[reg+(((from>>1)+j)&7)].to_u64()<<shift)).to_u32()
+  }
+  return true
+ }
+ if kind==6 || kind==7 {
+  let addr=(base+offset*8)&4095
+  for j in 0..8 {
+   let at=elem+j
+   memPut(mut m,addr+j,(v[reg+(at&7)]>>(if ((at&15)<8)==(kind==6) {8} else {7})).to_u64())
+  }
+  return true
+ }
+ false
 }

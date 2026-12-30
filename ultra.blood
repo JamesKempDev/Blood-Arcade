@@ -5,7 +5,7 @@ namespace orbit
 @derive(std.Json)
 pub struct Ultra {
  rom:Vec<u8> = [],name:str="",identity:str="",ram:Vec<u32> = [],packed:Vec<u32> = [],
- store:UltraStore=UltraStore{},save:Vec<u8> = [],dirty:bool=false,sp:Vec<u32> = [],pif:Vec<u8> = [],
+ store:UltraStore=UltraStore{},save:Vec<u8> = [],dirty:bool=false,sp:Vec<u32> = [],plan:Vec<u16> = [],pif:Vec<u8> = [],
  tlb:Vec<u64> = [],r:Vec<u64> = [],cp:Vec<u64> = [],fp:Vec<u64> = [],fcr:u64=0,lo:u64=0,hi:u64=0,
  pc:u64=0,next:u64=0,delay:bool=false,bad:bool=false,opcode:u64=0,
  ticks:u64=0,line:u64=0,frame:u64=0,irq:u64=0,mask:u64=0,pal:bool=false,
@@ -75,7 +75,7 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  s.ram=Vec.filled<u32>(2097152,0)
  s.sp=Vec.filled<u32>(2048,0);s.io=Vec.filled<u64>(256,0)
  s.tlb=Vec.filled<u64>(128,0)
- s.rsp.r=Vec.filled<u64>(32,0);s.rsp.v=Vec.filled<u64>(256,0);s.rsp.acc=Vec.filled<i64>(8,0)
+ s.rsp.r=Vec.filled<u64>(32,0);s.rsp.v=Vec.filled<i32>(256,0);s.rsp.acc=Vec.filled<i64>(8,0)
  s.r=Vec.filled<u64>(32,0);s.fp=Vec.filled<u64>(32,0);s.cp=Vec.filled<u64>(32,0)
  s.pif=Vec.filled<u8>(64,0);s.save=Vec.filled<u8>(U_SAVE,255);s.store.latch=Vec.filled<u8>(128,255)
  s.pixels=Vec.filled<u32>(320*240,0xff000000)
@@ -186,7 +186,7 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  let a=addr&0x1ffffffc
  let v=value&0xffffffff
  if a<8388608 {upoke(mut s,a,v);return}
- if a>=0x4000000 && a<0x4002000 {s.sp[(a>>2)&2047]=v.to_u32();return}
+ if a>=0x4000000 && a<0x4002000 {s.sp[(a>>2)&2047]=v.to_u32();if a>=0x4001000 {s.plan=[]};return}
  if a==0x4080000 {s.rsp.pc=v&4092;s.rsp.next=(s.rsp.pc+4)&4095;return}
  if a>=0x1fc007c0 && a<0x1fc00800 {
   for i in 0..4 {s.pif[(a&63)+i]=((v>>(24-8*i))&255).to_u8()}
@@ -272,14 +272,18 @@ priv fn ultraFrame(mut s:Ultra) {
  let f=uBegin(mut s)
  while ultraSome(mut s,mut f) {xFlush(mut s)}
  xFlush(mut s)
- uFinish(mut s,f.fetch)
+ uGive(mut s,f.fetch)
+ ultraVideo(mut s)
+ uFinish(mut s)
 }
 // The same with several workers for exact graphics.
 priv fn ultraFrameCrew(mut s:Ultra) needs {std.tasks.Tasks} {
  let f=uBegin(mut s)
  while ultraSome(mut s,mut f) {xFlushCrew(mut s)}
  xFlushCrew(mut s)
- uFinish(mut s,f.fetch)
+ uGive(mut s,f.fetch)
+ ultraVideoCrew(mut s)
+ uFinish(mut s)
 }
 priv struct UPlace {fetch:UFetch,line:u64=0,done:u64=0}
 priv fn uBegin(mut s:Ultra)->UPlace {
@@ -342,9 +346,8 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
  }
  false
 }
-priv fn uFinish(mut s:Ultra,fetch:UFetch) {
- uGive(mut s,fetch)
- ultraVideo(mut s)
+// The sound of a finished picture.
+priv fn uFinish(mut s:Ultra) {
  s.pcm.clear()
  let rate=if s.pal {50u64} else {60}
  let samples=((s.frame+1)*32768/rate-s.frame*32768/rate)*2

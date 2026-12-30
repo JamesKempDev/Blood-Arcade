@@ -10,22 +10,54 @@ priv fn vThin(c:u32)->u64 {
  let v=c.to_u64()
  ((v&0xf80000)<<1)|((v&0xf800)>>1)|((v&0xf8)>>3)
 }
+// Some lines of the picture, read and repaired. The result does not depend
+// on how the picture is shared out.
+priv fn vRows(ram:Vec<u32>,hidden:Vec<u8>,v:VShow,from:u64,to:u64)->Vec<u32> {
+ if to<=from {return Vec.new<u32>()}
+ let w=v.outW
+ // The repairs look one line up and down.
+ let low=if from>v.padTop {from-1} else {from}
+ let high=if to<v.padEnd {to+1} else {to}
+ let was=Vec.filled<u32>((high-low)*w,0xff000000)
+ let marks=Vec.filled<u8>((high-low)*w,7)
+ let known=!hidden.is_empty()
+ for y in low..high {
+  let row=vSource(v,y)*v.pitch
+  let at=(y-low)*w
+  for x in 0..w {
+   let index=row+(if v.pitch==w {x} else {x*v.pitch/w})
+   if v.fmt==3 {
+    let c=ram[((v.base+index*4)>>2)&0x1fffff].to_u64()
+    marks[at+x]=((c>>5)&7).to_u8()
+    was[at+x]=(0xff000000|(c>>8)).to_u32()
+   } else {
+    let a=v.base+index*2
+    let h=(ram[(a>>2)&0x1fffff].to_u64()>>((2-(a&2))*8))&65535
+    marks[at+x]=(((h&1)<<2)|(if known {xBits(hidden,a,h)} else {3*(h&1)})).to_u8()
+    was[at+x]=(0xff000000|rgbUltra(h)).to_u32()
+   }
+  }
+ }
+ vExact(was,marks,w,from-low,to-low,v.restore,v.stray)
+}
+// Lines top to end of a picture. Lines around them are only looked at.
 @overflow(wrap)
-priv fn vExact(mut s:Ultra,marks:Vec<u8>,top:u64,end:u64,restore:bool,stray:bool) {
- let w=s.outW
- let was=s.pixels.clone()
+priv fn vExact(was:Vec<u32>,marks:Vec<u8>,w:u64,top:u64,end:u64,restore:bool,stray:bool)->Vec<u32> {
+ let rows=was.len()/w
+ let first=top*w
+ let made=was.slice(first,end*w)
  let thin:Vec<u64> = []
  if restore {
   thin=Vec.filled<u64>(was.len(),0)
-  for i in top*w..end*w {thin[i]=vThin(was[i])}
+  for i in 0..was.len() {thin[i]=vThin(was[i])}
  }
  for y in top..end {
   let row=y*w
-  let up=if y>top {row-w} else {row}
-  let down=if y+1<end {row+w} else {row}
+  let up=if y>0 {row-w} else {row}
+  let down=if y+1<rows {row+w} else {row}
   for x in 0..w {
    let at=row+x
-   if marks[at]<7 {s.pixels[at]=vEdge(was,marks,at,up,down,x,w)}
+   if marks[at]<7 {made[at-first]=vEdge(was,marks,at,up,down,x,w)}
    else if restore && x>0 && x+1<w {
     // Every neighbour that is brighter adds one, every darker one takes one.
     let c=thin[at]
@@ -47,24 +79,25 @@ priv fn vExact(mut s:Ultra,marks:Vec<u8>,top:u64,end:u64,restore:bool,stray:bool
     let out=(c<<3)+more-less
     // Spread 0 to 248 over 0 to 255.
     out+=(out>>5)&0x701c07
-    s.pixels[at]=(0xff000000|((out>>4)&0xff0000)|((out>>2)&0xff00)|(out&255)).to_u32()
+    made[at-first]=(0xff000000|((out>>4)&0xff0000)|((out>>2)&0xff00)|(out&255)).to_u32()
    }
   }
  }
- if !stray {return}
+ if !stray {return made}
  // Beside an edge the middle one of three neighbours counts.
  for y in top..end {
   let row=y*w
-  let before=s.pixels[row]
+  let before=made[row-first]
   for x in 1..w-1 {
    let at=row+x
-   let here=s.pixels[at]
+   let here=made[at-first]
    if marks[at]<7 || marks[at-1]<7 || marks[at+1]<7 {
-    s.pixels[at]=vMiddle(before.to_u64(),here.to_u64(),s.pixels[at+1].to_u64()).to_u32()
+    made[at-first]=vMiddle(before.to_u64(),here.to_u64(),made[at-first+1].to_u64()).to_u32()
    }
    before=here
   }
  }
+ made
 }
 priv fn vMiddle(l:u64,c:u64,r:u64)->u64 {
  let out:u64=0xff000000

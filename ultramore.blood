@@ -201,16 +201,11 @@ test "N64 quick signal processor programs agree with single steps" {
   let a=rawTest()
   for i in 0..1024 {a.sp[i]=(ultraDice(mut seed)&0xffffffff).to_u32();a.sp[1024+i]=spDice(mut seed).to_u32()}
   for i in 1..32 {a.rsp.r[i]=ultraDice(mut seed)&0xffffffff}
-  for i in 0..256 {a.rsp.v[i]=ultraDice(mut seed)&65535}
+  for i in 0..256 {a.rsp.v[i]=(ultraDice(mut seed)&65535).to_i32()}
   let b=a.clone()
   for _ in 0..50 {
-   let left=1+ultraDice(mut seed)%90
-   while left>0 {
-    let ran=spRun(mut a,left)
-    assert ran>0 && ran<=left
-    left-=ran
-    for _ in 0..ran {spStep(mut b)}
-   }
+   let r=spGo(mut a,1+ultraDice(mut seed)%400,0xffffffff)
+   for _ in 0..r.count {spStep(mut b)}
    assert a.rsp.pc==b.rsp.pc && a.rsp.next==b.rsp.next && a.rsp.r==b.rsp.r
    assert a.rsp.v==b.rsp.v && a.rsp.acc==b.rsp.acc && a.rsp.carry==b.rsp.carry && a.rsp.cond==b.rsp.cond
    assert a.sp==b.sp && a.rsp.invalid==b.rsp.invalid && a.rsp.extra==b.rsp.extra
@@ -365,11 +360,11 @@ test "N64 exact picture output rebuilds edges and cut colours" {
  // Bright on the left, dark on the right, and an edge covered by half.
  for y in 0..6 {for x in 0..100 {s.pixels[y*w+x]=0xffffffff}}
  for y in 0..6 {marks[y*w+99]=3}
- vExact(mut s,marks,0,6,false,false)
+ s.pixels=vExact(s.pixels,marks,w,0,6,false,false)
  assert (s.pixels[2*w+99]&255)==128 && s.pixels[2*w+98]==0xffffffff && s.pixels[2*w+100]==0xff000000
  // A pattern of two neighbouring steps becomes the step between them.
  for y in 0..6 {for x in 0..w {s.pixels[y*w+x]=if ((x+y)&1)==0 {0xff848484} else {0xff8c8c8c}}}
- vExact(mut s,Vec.filled<u8>(w*6,7),0,6,true,false)
+ s.pixels=vExact(s.pixels,Vec.filled<u8>(w*6,7),w,0,6,true,false)
  let a=s.pixels[2*w+50]&255
  let b=s.pixels[2*w+51]&255
  assert a==b && a==136
@@ -417,4 +412,74 @@ test "N64 drawing takes time before it reports its end" {
  s.irq=0
  rawRun(mut s,[0xe9000000,0])
  assert (s.irq&32)!=0
+}
+test "N64 signal processor pairs, waits and forgets like its pipeline" {
+ let s=rawTest()
+ let list:Vec<u64> = [
+  0x4a031040,  // v1 = v2 * v3
+  0x24210001,  // beside it: register 1 plus 1
+  0x4a010910,  // v4 = v1 + v1 waits for the product
+  0x8c020000,  // beside it: a load
+  0x00421821,  // waits for the load
+  0xac030000,  // a store one step later
+  0x8c020000,0x24a50001,0xac030000, // a store two steps after a load
+  0x4a031040,0x4a0521c0, // two of a kind do not pair
+  0x10000001,0x4a031040,0x4a0521c0 // a branch does, but not the place after it
+ ]
+ for i in 0..list.len() {uwrite(mut s,0x4001000+4*i,list[i])}
+ assert s.plan.is_empty()
+ spPlan(mut s)
+ let want:Vec<u64> = [1,0,4,0,3,1,1,1,2,0,1,0,1,1]
+ for i in 0..want.len() {assert (s.plan[i]>>8).to_u64()==want[i]}
+ // A new program is looked at again.
+ uwrite(mut s,0x4001004,0)
+ assert s.plan.is_empty()
+}
+test "N64 signal processor time does not depend on how it is cut" {
+ let seed:u64=11
+ let a=rawTest()
+ // Additions of both kinds and a jump back to the start.
+ for i in 0..40 {
+  let r=1+ultraDice(mut seed)%30
+  let v=ultraDice(mut seed)&0x1fffc0
+  uwrite(mut a,0x4001000+4*i,if ultraDice(mut seed)%2==0 {0x24000001|(r<<21)|(r<<16)} else {0x4a000010|v})
+ }
+ uwrite(mut a,0x4001000+160,0x08000000)
+ a.rsp.pc=0;a.rsp.next=4
+ let b=a.clone()
+ assert spRun(mut a,1000)==1000
+ let left:u64=1000
+ while left>0 {
+  let n=1+ultraDice(mut seed)%17
+  if n>left {n=left}
+  assert spRun(mut b,n)==n
+  left-=n
+ }
+ assert a.rsp.pc==b.rsp.pc && a.rsp.r==b.rsp.r && a.rsp.v==b.rsp.v && a.time.skew==b.time.skew
+}
+test "N64 exact picture output does not depend on the number of workers" {
+ let seed:u64=9
+ let a=rawTest()
+ a.exact=true
+ a.hidden=Vec.filled<u8>(4194304,0)
+ for i in 0..0xa000 {upoke(mut a,0x200000+4*i,ultraDice(mut seed)&0xffffffff)}
+ for i in 0..5 {
+  // Both filters, each alone, none, and a picture of 32 bits.
+  a.io[128]=match i {0 => 0x10012,1 => 0x10002,2 => 0x12,3 => 2,_ => 0x13}
+  a.io[129]=0x200000;a.io[130]=if i==4 {160} else {320}
+  let b=a.clone()
+  ultraVideo(mut a)
+  provide {std.tasks.PoolTasks} {ultraVideoCrew(mut b)}
+  assert a.pixels==b.pixels
+  let v=vOpen(mut b)
+  assert v.on && v.exact
+  let at=v.padTop*v.outW
+  for k in 0..7 {
+   let tall=v.padEnd-v.padTop
+   let part=vRows(b.ram,b.hidden,v,v.padTop+tall*k/7,v.padTop+tall*(k+1)/7)
+   vPlace(mut b,at,part);at+=part.len()
+  }
+  vClose(mut b,v)
+  assert a.pixels==b.pixels
+ }
 }

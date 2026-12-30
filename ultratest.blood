@@ -119,7 +119,7 @@ test "N64 signal processor transfers, runs a scalar program and saturates vector
  spStep(mut s);spStep(mut s)
  assert s.rsp.r[4]==42 && (s.io[4]&3)==3 && (s.irq&1)==1
  s.rsp.v[8]=32000;s.rsp.v[16]=2000
- spMath(mut s.rsp,0x4a0208d0)
+ spMathAll(mut s.rsp,0x4a0208d0)
  assert s.rsp.v[24]==32767
 }
 test "standard N64 graphics task transforms vertices, shades a triangle and interrupts" {
@@ -764,7 +764,7 @@ test "N64 RSP LTV, STV, LHV and SHV transpose and stride-2 vector transfers" {
  assert loadUltra(mut s,ultraDemo())
  // Load an 8x8 matrix M[r,c] = (r+1)*256 + (c+1) into v0..v7, transpose via STV + LTV.
  for r in 0..8 {
-  for c in 0..8 {s.rsp.v[r*8+c]=(r+1)*256+(c+1)}
+  for c in 0..8 {s.rsp.v[r*8+c]=((r+1)*256+(c+1)).to_i32()}
  }
  for d in 0..8 {
   let stv:u64=(58<<26)|(1<<21)|(0<<16)|(11<<11)|((d*2)<<7)
@@ -776,7 +776,7 @@ test "N64 RSP LTV, STV, LHV and SHV transpose and stride-2 vector transfers" {
   spVectorMemory(mut s,ltv,0x100+d*16,false)
  }
  for r in 0..8 {
-  for c in 0..8 {assert s.rsp.v[r*8+c]==(c+1)*256+(r+1)}
+  for c in 0..8 {assert s.rsp.v[r*8+c].to_u64()==(c+1)*256+(r+1)}
  }
  // LHV v8[0], 0(r1) -> reads every 2nd byte << 7.
  for i in 0..8 {spPut(mut s,0x200+i*2,i+1)}
@@ -914,7 +914,7 @@ test "N64 vector comparison resolves equal lanes with VCO flags" {
  assert loadUltra(mut s,ultraDemo())
  for f in 32..36 {
   s.rsp.carry=0x301
-  spMath(mut s.rsp,0x4a0208c0+f)
+  spMathAll(mut s.rsp,0x4a0208c0+f)
   assert s.rsp.carry==0
   assert s.rsp.cond==if f==32 {1} else if f==33 {252} else if f==34 {3} else {254}
  }
@@ -1212,14 +1212,21 @@ test "N64 quick processor path agrees with the complete one" {
 }
 test "N64 quick signal processor maths agrees with the complete one" {
  let seed:u64=5
- let p=UltraSp{v:Vec.filled<u64>(256,0),acc:Vec.filled<i64>(8,0)}
- for i in 0..256 {p.v[i]=if i%5==0 {[0u64,1,32767,32768,65535][ultraDice(mut seed)%5]} else {ultraDice(mut seed)&65535}}
- let q=p.clone()
- for _ in 0..20000 {
-  let op=0x4a000000|((ultraDice(mut seed)&0xffff)<<9)|(ultraDice(mut seed)&0x1ff)
-  op=(op&0xffffffc0)|(ultraDice(mut seed)&63)
-  spMath(mut p,op);spMathAll(mut q,op)
-  assert p.acc==q.acc && p.v==q.v && p.carry==q.carry && p.cond==q.cond && p.extra==q.extra
+ let a=rawTest()
+ for i in 0..256 {a.rsp.v[i]=(if i%5==0 {[0u64,1,32767,32768,65535][ultraDice(mut seed)%5]} else {ultraDice(mut seed)&65535}).to_i32()}
+ let b=a.clone()
+ for _ in 0..40 {
+  for i in 0..1024 {
+   let op=0x4a000000|((ultraDice(mut seed)&0xffff)<<9)|(ultraDice(mut seed)&0x1ff)
+   a.sp[1024+i]=((op&0xffffffc0)|(ultraDice(mut seed)&63)).to_u32()
+  }
+  b.sp=a.sp.clone();a.plan=[]
+  a.rsp.pc=0;a.rsp.next=4;b.rsp.pc=0;b.rsp.next=4
+  for _ in 0..512 {
+   let _=spGo(mut a,1000,2)
+   spStep(mut b);spStep(mut b)
+   assert a.rsp.acc==b.rsp.acc && a.rsp.v==b.rsp.v && a.rsp.carry==b.rsp.carry && a.rsp.cond==b.rsp.cond && a.rsp.extra==b.rsp.extra && a.rsp.div==b.rsp.div
+  }
  }
 }
 
@@ -1236,12 +1243,12 @@ test "N64 fast VI polling agrees with the interpreter and still traps unaligned 
  assert a.r[2]==485 && a.r==b.r && a.pc==b.pc && a.cp==b.cp && (a.cp[13]&124)==16
 }
 priv fn spTry(mut p:UltraSp,f:u64,e:u64,x:u64,y:u64)->u64 {
- for i in 0..8 {p.v[i]=x&65535;p.v[8+i]=y&65535}
- spMath(mut p,0x4a000000|(e<<21)|(1<<16)|(2<<6)|f)
- p.v[16]
+ for i in 0..8 {p.v[i]=(x&65535).to_i32();p.v[8+i]=(y&65535).to_i32()}
+ spMathAll(mut p,0x4a000000|(e<<21)|(1<<16)|(2<<6)|f)
+ p.v[16].to_u64()
 }
 test "N64 vector clips follow both halves of a long number" {
- let p=UltraSp{v:Vec.filled<u64>(256,0),acc:Vec.filled<i64>(8,0)}
+ let p=UltraSp{v:Vec.filled<i32>(256,0),acc:Vec.filled<i64>(8,0)}
  // Within the limit the value stays, beyond it the limit takes over.
  assert spTry(mut p,37,0,5,9)==5 && p.cond==0 && p.carry==0xff00 && p.extra==0
  assert spTry(mut p,37,0,12,9)==9 && p.cond==0xff00
@@ -1256,7 +1263,7 @@ test "N64 vector clips follow both halves of a long number" {
  assert spTry(mut p,38,0,2,3)==2 && p.cond==0
 }
 test "N64 vector reciprocals and roots match the console's tables" {
- let p=UltraSp{v:Vec.filled<u64>(256,0),acc:Vec.filled<i64>(8,0)}
+ let p=UltraSp{v:Vec.filled<i32>(256,0),acc:Vec.filled<i64>(8,0)}
  assert spInverse(0)==65535 && spInverse(1)==0xff00 && spInverse(511)==0x0040
  assert spTry(mut p,48,8,1,1)==0xc000 && p.div==0x7fffc000 && !p.long
  let _=spTry(mut p,48,8,0,0)
@@ -1275,18 +1282,18 @@ test "N64 vector reciprocals and roots match the console's tables" {
  assert p.div==0x3fffe000
 }
 test "N64 vector rounding, films and reserved instructions keep their accumulators" {
- let p=UltraSp{v:Vec.filled<u64>(256,0),acc:Vec.filled<i64>(8,0)}
+ let p=UltraSp{v:Vec.filled<i32>(256,0),acc:Vec.filled<i64>(8,0)}
  assert spTry(mut p,1,0,0x8000,0x8000)==65535
  assert spTry(mut p,1,0,0x8000,0x7fff)==0
  assert spTry(mut p,3,0,0xffff,3)==0 && p.acc[0]==28*65536
  assert spTry(mut p,3,0,100,4)==192
  // The number of the source register decides the place of the addend.
  for i in 0..8 {p.acc[i]=0-65536;p.v[8+i]=3}
- spMath(mut p,0x4a000000|(1<<16)|(1<<11)|(2<<6)|10)
+ spMathAll(mut p,0x4a000000|(1<<16)|(1<<11)|(2<<6)|10)
  assert p.acc[0]==2*65536 && p.v[16]==2
- spMath(mut p,0x4a000000|(1<<16)|(2<<6)|10)
+ spMathAll(mut p,0x4a000000|(1<<16)|(2<<6)|10)
  assert p.acc[0]==2*65536
- spMath(mut p,0x4a000000|(1<<16)|(2<<6)|2)
+ spMathAll(mut p,0x4a000000|(1<<16)|(2<<6)|2)
  assert p.acc[0]==2*65536+3
  assert spTry(mut p,26,0,7,8)==0 && (p.acc[0]&65535)==15
  assert spTry(mut p,19,0,0xffff,0x8000)==32767 && (p.acc[0]&65535)==32768
