@@ -49,7 +49,7 @@ priv fn dpTexel(s:Ultra,x:u64,y:u64)->u64 {
  if s.dp.format==3 {return (v/34)*0x24242400+((v/17)&1)*255}
  v*0x01010101
 }
-priv fn dpRect(mut s:Ultra,a:u64,b:u64,c:u64,d:u64,op:u64) {
+priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
  let left=(b>>14)&1023
  let top=(b>>2)&1023
  let add=if (s.dp.other&0x200000)!=0 {1u64} else {0}
@@ -71,13 +71,14 @@ priv fn dpRect(mut s:Ultra,a:u64,b:u64,c:u64,d:u64,op:u64) {
      let p=y*s.dp.width+x
      if s.dp.size==3 {upoke(mut s,s.dp.image+4*p,s.dp.fill)}
      else {uputHalf(mut s,s.dp.image+2*p,s.dp.fill>>((1-(p&1))*16))}
-    } else {dpPixel(mut s,x,y,s.dp.prim)}
+    } else {let color=uBlend(s,x,y,s.dp.prim);dpPixel(mut s,x,y,color)}
    } else {
     let dx=(x-left).to_i64()
     let dy=(y-top).to_i64()
-    let u=((wide16(c>>16)*32+du*(if op==36 {dx} else {dy}))>>10)&1023
-    let v=((wide16(c&65535)*32+dv*(if op==36 {dy} else {dx}))>>10)&1023
-    let color=dpTexel(s,u.to_u64(),v.to_u64())
+    let u=((wide16(c>>16)*32+du*(if op==36 {dx} else {dy}))>>5)
+    let v=((wide16(c&65535)*32+dv*(if op==36 {dy} else {dx}))>>5)
+    let color=uSample(s,g,(b>>24)&7,u,v)
+    if (s.dp.other&0x200000)==0 && g.loaded {color=uCombine(s,g,color,0xffffffff);color=uBlend(s,x,y,color)}
     if (color&255)!=0 {dpPixel(mut s,x,y,color)}
    }
   }
@@ -140,6 +141,7 @@ priv fn dpSetting(mut s:Ultra,op:u64,a:u64,b:u64) {
  else if op!=0 && op!=38 && op!=39 && op!=40 {s.dp.unknown=op}
 }
 priv fn dpList(mut s:Ultra,end:u64) {
+ let g=UDraw{}
  let at=s.io[34]&0xfffff8
  let work:u64=0
  while at<end && work<32768 && !s.bad {
@@ -153,7 +155,7 @@ priv fn dpList(mut s:Ultra,end:u64) {
   if op==54 || op==36 || op==37 {
    let c=dpValue(s,at+8)
    let d=dpValue(s,at+12)
-   dpRect(mut s,a,b,c,d,op)
+   dpRect(mut s,g,a,b,c,d,op)
   } else if op>=8 && op<=15 {dpTriangle(mut s,at,op)}
   else {dpSetting(mut s,op,a,b)}
   at+=n;s.dp.commands+=1;work+=1
@@ -165,7 +167,7 @@ priv fn ultraVideo(mut s:Ultra) {
  let base=s.io[129]&0xffffff
  let pitch=s.io[130]&4095
  if fmt<2 || pitch==0 {return}
- let height=if pitch>=640 && (s.io[128]&64)!=0 {480u64} else {240}
+ let height=if pitch>=640 && (s.io[128]&64)!=0 {480u64} else if pitch>320 && pitch<640 {pitch*3/4} else {240}
  for y in 0..240 {
   let row=(y*height/240)*pitch
   for x in 0..320 {

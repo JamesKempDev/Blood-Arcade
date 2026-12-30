@@ -53,6 +53,7 @@ test "N64 snapshots reinstate sparse RAM, preserve cartridge identity and persis
 test "N64 delay slots, signed arithmetic, doubleword transfers and FP register pairs" {
  let s=Ultra{}
  assert loadUltra(mut s,ultraDemo())
+ s.tlb[2]=7 // Map the low data page for the SD/LD pair.
  let code:Vec<u64> = [0x2408ffff,0x11080002,0x65090002,0x24090077,0xfc080010,0xdc0a0010,0x55080001,0x24090066,0x01095821]
  for i in 0..code.len() {upoke(mut s,1024+i*4,code[i])}
  for _ in 0..7 {ustep(mut s)}
@@ -219,8 +220,92 @@ test "N64 bounds excessive device work and reports the reason" {
  let s=Session{}
  assert bootAs(mut s,ultraDemo(),"Nintendo 64")
  s.ultra.drawWork=32000000
- dpRect(mut s.ultra,0xf6000000|(128<<14)|(120<<2),0,0,0,54)
+ dpRect(mut s.ultra,UDraw{},0xf6000000|(128<<14)|(120<<2),0,0,0,54)
  assert s.ultra.bad
  s.fault=true
  assert health(Vitals{},s)=="Device work limit"
+}
+
+test "N64 TLB refill restarts a missing fetch and preserves wired entries" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.pc=0x70201000;s.next=s.pc+4;s.cp[10]=17
+ ustep(mut s)
+ assert s.pc==0x80000000 && s.cp[14]==0x70201000 && s.cp[13]==8
+ assert s.cp[8]==0x70201000 && s.cp[10]==0x70200011
+ s.cp[6]=2;s.ticks=31;s.cp[3]=(4<<6)|6
+ ucontrol(mut s,0x42000006)
+ assert s.tlb[5]==0 && s.tlb[1]==0
+ ucontrol(mut s,0x42000008)
+ assert s.cp[0]>=2 && s.cp[0]<32
+ upoke(mut s,0x4000,0x24090042)
+ ucontrol(mut s,0x42000018)
+ ustep(mut s)
+ assert s.r[9]==66 && s.pc==0x70201004
+ s.cp[10]=18
+ assert utlb(s,0x70201000,false)==0x100000000
+}
+test "N64 TLB write faults remember the branch and never write through" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.tlb[1]=0x200000;s.tlb[2]=2
+ s.r[8]=0x200000;s.r[9]=99
+ upoke(mut s,0x400,0x10000001);upoke(mut s,0x404,0xad090000)
+ let old=uram(s,0)
+ ustep(mut s);ustep(mut s)
+ assert s.cp[14]==0x80000400 && s.cp[13]==0x80000004 && s.pc==0x80000180
+ assert uram(s,0)==old && s.cp[8]==0x200000
+ assert utlb(s,0x201000,false)==0x100000001
+}
+test "N64 load block survives source changes and signed tile wrapping" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.texture=0x8000
+ upoke(mut s,0x8000,0xf80107c1)
+ g.tiles[7].desc=3
+ g.tiles[0].desc=(2<<19)|3
+ g.tiles[0].width=2;g.tiles[0].flags=0x10
+ uLoadTile(s,mut g,0,0x07001000,true)
+ upoke(mut s,0x8000,0)
+ assert uSample(s,g,0,0,0)==0xff0000ff
+ assert uSample(s,g,0,0-32,0)==0x00ff00ff
+ assert uCoord(64,0,2,0x110)==1 && uCoord(96,0,2,0x110)==0
+ assert uCoord(0-32,0,2,0x210)==0 && uCoord(64,0,2,0x210)==1
+}
+test "N64 ambient and directional light modulate the texture combiner" {
+ let g=uDrawState()
+ g.lightCount=1;g.lights[1]=0x10203000;g.lights[0]=0xf0302000
+ g.dirs[0]=0x00007f00
+ assert uLit(g,0.0,0.0,1.0,255)==0xff5050ff
+ assert uLit(g,0.0,0.0,0.0-1.0,255)==0x102030ff
+ g.mux0=(1<<5)|4;g.mux1=(15<<24)|(7<<6)|(7<<18)|1
+ assert uCombine(Ultra{},g,0x808080ff,0xff0000ff)==0x800000ff
+}
+
+test "N64 thin strips consume their clipped area and allow later commands" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.width=440;s.dp.image=0x200000;s.dp.other=0x300000
+ for i in 0..200 {
+  let y=100+i
+  upoke(mut s,0x8000+8*i,0xf6000000|(439<<14)|(y<<2))
+  upoke(mut s,0x8004+8*i,y<<2)
+ }
+ upoke(mut s,0x8640,0xfa000000);upoke(mut s,0x8644,0x102030ff)
+ upoke(mut s,0x8648,0xb8000000)
+ uDisplay(mut s,0x8000,0)
+ assert s.drawWork==88000 && s.dp.prim==0x102030ff
+}
+test "N64 two cycle combined shade and translucent overlays" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.other=0x100000
+ let g=uDrawState()
+ g.mux0=(31<<15)|(7<<9)|4
+ g.mux1=(15<<24)|(7<<18)|(1<<15)|(1<<9)|(7<<6)
+ assert uCombine(s,g,0x804020ff,0xff00ffff)==0x800020ff
+ s.dp.image=0x8000;s.dp.mode=0x4000;s.dp.size=3
+ upoke(mut s,0x8000,0x0000ffff)
+ assert uBlend(s,0,0,0xff000080)==0x80007fff
 }
