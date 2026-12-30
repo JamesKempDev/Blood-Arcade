@@ -11,7 +11,8 @@ pub struct Ultra {
  ticks:u64=0,line:u64=0,frame:u64=0,irq:u64=0,mask:u64=0,pal:bool=false,
  io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
  pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
- metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{}
+ metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{},
+ time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0
 }
 priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
 priv fn ultraOrder(data:Vec<u8>)->u64 {
@@ -124,9 +125,10 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
   if a==0x4300008 {return s.irq}
   if a==0x430000c {return s.mask}
   if a==0x4400010 {return s.line}
-  if a==0x4500004 {return uAudioRemaining(s)}
+  if a==0x4500004 {return aiRemaining(s)}
   if a==0x4600010 {return (s.io[196]>>32)&1 | ((s.irq&16)>>1)}
-  if a==0x450000c || a==0x4800018 {return 0}
+  if a==0x450000c {return 0x1100000|(if s.time.ai>0 {0x40000000u64} else {0})|(if s.time.aiMore>0 {0x80000001u64} else {0})}
+  if a==0x4800018 {return (if s.time.si>0 {1u64} else {0})|((s.irq&2)<<11)}
   if i<s.io.len() {return s.io[i]}
  }
  if a>=0x1fc007c0 && a<0x1fc00800 {return ngLong(s.pif,a&63)}
@@ -136,41 +138,6 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
 priv fn uClockRate(s:Ultra)->u64 {
  (if s.pal {49656530u64} else {48681812})*65536/((s.io[164]&16383)+1)/32768
 }
-// AI_LEN is in source bytes. The host queue is interleaved at 32768 Hz.
-priv fn uAudioRemaining(s:Ultra)->u64 {
- let pending=s.samples.len()-s.soundAt
- // Two frames are reserved for host playback, outside the AI FIFO.
- let reserve=if s.pal {2624u64} else {2186}
- if pending<=reserve {return 0}
- let size=((pending-reserve)*2*uClockRate(s))>>16
- if size>0x3fff8 {0x3fff8} else {size&0x3fff8}
-}
-priv fn uaudio(mut s:Ultra,n:u64) {
- let addr=s.io[160]&0x7ffff8
- let count=(n&0x3fff8)>>2
- let step=uClockRate(s)
- let pos=s.metrics.phase
- s.metrics.dma+=1
- if s.soundAt!=0 {s.samples=s.samples.slice(s.soundAt,s.samples.len());s.soundAt=0}
- // Drop stale output after restoring a backed-up queue from an old save.
- if s.samples.len()>6144 {
-  s.samples=s.samples.slice(s.samples.len()-3072,s.samples.len())
-  s.metrics.overruns+=1
- }
- while (pos>>16)<count && s.samples.len()<16384 {
-  let i=pos>>16
-  let v=uram(s,addr+4*i)
-  let next=if i+1<count {uram(s,addr+4*i+4)} else {v}
-  let f=(pos&65535).to_i64()
-  let left=wide16(v>>16)*(65536-f)+wide16(next>>16)*f
-  let right=wide16(v&65535)*(65536-f)+wide16(next&65535)*f
-  s.samples.push((left>>16).to_i16());s.samples.push((right>>16).to_i16())
-  pos+=step
- }
- if pos>=count*65536 {s.metrics.phase=pos-count*65536}
- else {s.metrics.overruns+=1;s.metrics.phase=0}
- s.irq|=4
-}
 priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  let a=addr&0x1ffffffc
  let v=value&0xffffffff
@@ -179,7 +146,7 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  if a==0x4080000 {s.rsp.pc=v&4092;s.rsp.next=(s.rsp.pc+4)&4095;return}
  if a>=0x1fc007c0 && a<0x1fc00800 {
   for i in 0..4 {s.pif[(a&63)+i]=((v>>(24-8*i))&255).to_u8()}
-  if (a&63)==60 {joyUltra(mut s);s.irq|=2}
+  if (a&63)==60 {joyUltra(mut s);siStart(mut s,600)}
   return
  }
  if a==0x8010000 {flashCommand(mut s,v);return}
@@ -228,11 +195,14 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
   s.io[196]=0x100000000+32+(count+1)/2
  } else if a==0x4800018 {s.irq&=61}
  else if a==0x4800004 || a==0x4800010 {
+  // A program that does not wait gets its first answer early.
+  if s.time.si>0 {s.irq|=2}
   let p=s.io[224]&0x7ffff8
+  let time:u64=1900
   if a==0x4800010 {for j in 0..64 {s.pif[j]=ubyte(s,p+j).to_u8()}}
-  else {joyUltra(mut s);for j in 0..64 {uput(mut s,p+j,s.pif[j].to_u64())}}
-  s.irq|=2
- } else if a==0x4040008 || a==0x404000c {spTransfer(mut s,v,a==0x4040008)}
+  else {joyUltra(mut s);time=joyTime(s);for j in 0..64 {uput(mut s,p+j,s.pif[j].to_u64())}}
+  siStart(mut s,time)
+ } else if a==0x4040008 || a==0x404000c {spAsk(mut s,v,a==0x4040008)}
  else if a==0x4040010 {spStatus(mut s,old,v)}
  else if a==0x404001c {s.io[i]=0}
  else if a==0x4100000 {s.io[34]=v&0xfffff8}
@@ -269,15 +239,26 @@ priv fn ultraFrame(mut s:Ultra) {
    if s.dpDelay>0 && s.dpDelay<n {n=s.dpDelay}
    let pi=s.io[196]
    if pi>0x100000000 && (pi&0xffffffff)<n {n=pi&0xffffffff}
+   n=uSooner(uSooner(n,s.time.si),s.time.ai)
+   // The signal processor counts its own transfers while it runs.
+   if (s.io[4]&1)!=0 || s.dpDelay>0 {n=uSooner(n,s.time.sp)}
+   let si=s.time.si>0
+   let ai=s.time.ai>0
+   let sp=if s.time.sp>0 {n} else {0}
    if (s.io[4]&1)==0 && s.dpDelay==0 {
     for _ in 0..n {
      spStep(mut s)
+     if s.time.sp>0 {spElapsed(mut s,1)}
+     if sp>0 {sp-=1}
      if (s.io[4]&1)!=0 {break}
     }
    }
    ultraCause(mut s)
    uRun(mut s,mut fetch,n)
    if pi>=0x100000000 {piElapsed(mut s,n)}
+   if si {siElapsed(mut s,n)}
+   if ai {aiElapsed(mut s,n)}
+   if sp>0 {spElapsed(mut s,sp)}
    let distance=(s.cp[11]+4294967296-s.cp[9])&0xffffffff
    if distance>0 && distance<=n {s.cp[13]|=0x8000}
    if s.dpDelay>0 {
@@ -307,5 +288,6 @@ priv fn ultraFrame(mut s:Ultra) {
 @derive(std.Json)
 pub struct UltraMetrics {
  fog:u64=0,clipped:u64=0,filtered:u64=0,embedded:u64=0,skipped:u64=0,last:u64=0,
- audioSp:u64=0,dma:u64=0,phase:u64=0,overruns:u64=0,shortFrames:u64=0
+ audioSp:u64=0,dma:u64=0,phase:u64=0,overruns:u64=0,shortFrames:u64=0,
+ fpTraps:u64=0,fpLast:u64=0,reserved:u64=0,reservedLast:u64=0
 }

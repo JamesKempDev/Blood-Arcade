@@ -12,7 +12,8 @@ priv struct UDraw {
  lights:Vec<u64> = [],dirs:Vec<u64> = [],lightCount:u64=8,mux0:u64=0,mux1:u64=0,
  lookX:u64=0,lookY:u64=0,fog:u64=0,fm:i64=0,fo:i64=0,blend:u64=0,
  primDepth:u64=0,budget:u64=8000000,sz:f64=511.0,cz:f64=511.0,
- texels:Vec<u64> = [],mark:u64=1,look:u64=0
+ texels:Vec<u64> = [],mark:u64=1,look:u64=0,
+ sheet:USheet=USheet{},whole:bool=false,half:u64=0
 }
 priv fn uIdentity()->Vec<f64> {
  [1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
@@ -172,7 +173,7 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,first:UVertex,last:UVertex) {
  g.budget-=cost
  s.drawWork+=cost
  if s.drawWork>32000000 {s.bad=true;return}
- let pipe=uPipe(s,mut g,g.tile,g.tex,false)
+ let pipe=uPipe(s,mut g,g.tile,g.tex,g.whole && (s.dp.other&0x200000)!=0)
  let fogged=(g.geom&0x10000)!=0 && (s.dp.mode&0xc0000000)==0xc0000000
  if fogged {s.metrics.fog+=1}
  if pipe.filter {s.metrics.filtered+=1}
@@ -184,9 +185,11 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,first:UVertex,last:UVertex) {
  // Evaluate coverage, color and texture at sample centers.
  let px=left*16+8
  let py=top*16+8
- let e0=uEdge(b,c,px,py,!pipe.blend)
- let e1=uEdge(c,a,px,py,!pipe.blend)
- let e2=uEdge(a,b,px,py,!pipe.blend)
+ // Sprites end exactly at their edges.
+ let wide=!pipe.blend && !g.whole
+ let e0=uEdge(b,c,px,py,wide)
+ let e1=uEdge(c,a,px,py,wide)
+ let e2=uEdge(a,b,px,py,wide)
  let k=1.0/(area.to_f64()/256.0)
  let f=UFrame{
   bx:(b.x-a.x).to_f64()*0.0625*k,by:(b.y-a.y).to_f64()*0.0625*k,
@@ -324,7 +327,10 @@ priv fn uModifyVertex(mut g:UDraw,a:u64,b:u64)->bool {
  else {return false}
  true
 }
-priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
+// program is the number that uProgram gives. A list may change it halfway.
+priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
+ let sprites=program>4
+ let version=if program==5 {1} else if program==6 {2} else {program}
  let startWork=s.drawWork
  let g=uDrawState()
  let calls:Vec<u64> = []
@@ -340,6 +346,40 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
   let op=a>>24
   let ptr=uPointer(g,b)
   if op==0 {continue}
+  if op==0xe1 || !newer && op==0xb4 {g.half=ptr}
+  if newer && op==0xdd || version==1 && op==0xaf {
+   // Another program takes over. Its data was named just before.
+   let next=uProgram(s,g.half)
+   s.dp.commands+=1
+   if next==9 {s.metrics.skipped+=1;s.metrics.last=op;continue}
+   if (next>4)!=sprites || (next==2 || next==6)!=newer {g.geom=0;g.models=[]}
+   sprites=next>4
+   version=if next==5 {1} else if next==6 {2} else {next}
+   newer=version==2;g.newer=newer
+   div=if version==0 {10} else {2}
+   continue
+  }
+  if sprites {
+   let choose=if newer {4u64} else {0xb0}
+   if op==0xe4 && uram(s,pc)>>24==choose {
+    // A list that is only needed if something is not loaded yet.
+    let next=uram(s,pc)
+    let mask=uram(s,pc+4)
+    pc+=8
+    s.dp.commands+=2
+    if uFresh(mut g.sheet,(a>>16)&255,b,mask) {
+     if (next&0x10000)==0 {if calls.len()>=32 {break};calls.push(pc)}
+     pc=uPointer(g,((next&65535)<<16)|(a&65535))
+    }
+    continue
+   }
+   if (op==0xdb || op==0xbc) && (if newer {(a>>16)&255} else {a&255})==8 {
+    g.sheet.notes[((if newer {a} else {a>>8})>>2)&3]=b
+    s.dp.commands+=1
+    continue
+   }
+   if uSprite(mut s,mut g,a,b,!newer) {s.dp.commands+=1;continue}
+  }
   if op==0xb4 && (b>>24)>=0xc8 && (b>>24)<=0xcf && uram(s,pc)>>24==0xb2 {
    let packet=uPacket(s,pc,b)
    if packet.is_empty() {s.metrics.skipped+=1;s.metrics.last=op;continue}
@@ -378,7 +418,6 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
    let ix=if newer {((a>>8)&255)/3-2} else {(((a>>16)&255)-134)/2}
    if ix<8 {g.lights[ix]=uram(s,ptr);g.dirs[ix]=uram(s,ptr+8)}
   }
-  else if op==0xdd {}
   else if newer && (op==0x09 || op==0x0a) {uBgDraw(mut s,mut g,ptr,op==0x09)}
   else if op==0xda || !newer && op==1 {
    let flags=if newer {a&255} else {(a>>16)&255}
@@ -460,14 +499,10 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
  }
 }
 // Task identification is based on the microprogram's own data label.
-priv fn uTaskName(s:Ultra)->str {
- let addr=s.sp[1014].to_u64()&0x7fffff
- let name:Vec<u8> = []
- for i in 0..1024 {
-  let c=ubyte(s,addr+i)
-  name.push(if c>=32 && c<127 {c.to_u8()} else {32})
- }
- std.text.from_utf8(name) ?? ""
+priv fn uAudioProgram(s:Ultra,address:u64)->bool {
+ let text:Vec<u64> = []
+ for i in 0..1024 {text.push(ubyte(s,address+i))}
+ uSpot(text,"RSP SW Version")<1024 || uSpot(text,"Audio")<1024 || uSpot(text,"audio")<1024
 }
 priv fn uTask(mut s:Ultra)->bool {
  let kind=s.sp[1008]
@@ -477,12 +512,11 @@ priv fn uTask(mut s:Ultra)->bool {
  if bytes==0 || bytes>0x100000 || start==0 {return false}
  s.taskCount+=1
  if s.taskCount>256 {s.bad=true;return false}
- let name=uTaskName(s)
- let original=name.contains("RSP SW Version")
- if kind==1 && (original || name.contains("F3D") || name.contains("Fast3D") || name.contains("F3L") || name.contains("S2DEX2")) {
-  let version=if original {0u64} else if name.contains("2.") || name.contains("F3DEX2") || name.contains("S2DEX2") {2u64} else if name.contains("F3DEX") || name.contains("F3DLX") {1} else {0}
-  s.graphics+=1;uDisplay(mut s,start,version)
- } else if kind==2 && bytes<=65536 && (original || name.contains("Audio") || name.contains("audio")) {s.audioTasks+=1;uaList(mut s,start,bytes)}
+ let data=s.sp[1014].to_u64()&0x7fffff
+ let program=if kind==1 {uProgram(s,data)} else {9}
+ if program<9 {
+  s.graphics+=1;uDisplay(mut s,start,program)
+ } else if kind==2 && bytes<=65536 && uAudioProgram(s,data) {s.audioTasks+=1;uaList(mut s,start,bytes)}
  else {if kind==2 {s.metrics.audioSp+=1};return false}
  if s.dpDelay==0 {
   s.io[4]|=0x203

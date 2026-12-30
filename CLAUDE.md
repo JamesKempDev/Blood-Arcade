@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -102,7 +102,8 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | scsp.blood, scudsp.blood, satcd.blood | Saturn sound, small signal processor, disc unit |
 | satbios.blood, satsave.blood, satshow.blood | Our own Saturn BIOS: calls and starting discs, save library, opening show |
 | satstate.blood, satdemo.blood, sattest.blood | Saturn snapshots and save files, the Dusk Rings demo, tests |
-| ultra.blood, ultracpu.blood, ultrarun.blood | Nintendo 64 memory, ports and frame loop, its processor, and the quick path through it |
+| ultra.blood, ultracpu.blood, ultrarun.blood, ultrafp.blood | Nintendo 64 memory, ports and frame loop, its processor, the quick path through it, and floating point |
+| ultratime.blood, ultrasprite.blood | What is still under way (controllers, transfers, sound buffers), telling graphics programs apart and the sprite program |
 | ultrasp.blood, ultraaudio.blood | Nintendo 64 signal processor and recognised sound tasks |
 | ultragfx.blood, ultraclip.blood, ultrapipe.blood, ultratile.blood, ultrapacket.blood, ultradp.blood | Nintendo 64 display lists and shapes, clipping, pixels, texture memory, embedded triangles, display processor and finished picture |
 | ultrasave.blood, ultrastate.blood, ultrademo.blood, ultratest.blood | Nintendo 64 save chips, snapshots, the Ion Run demo, tests |
@@ -620,9 +621,23 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - The scanline renderer uses the wider clipping planes and packed depth from main, canonical intersections, centre sampling and 0.21.7 coverage, blending and dither. Primitive depth now uses the same packed representation as triangles. Old snapshots retain their previous depth words until the game clears the buffer. Check with a fresh boot.
 - ultrapipe.blood caches texture samples and prepares the combiner. Preserve tile, palette and texture invalidation, midpoint averaging, both texture inputs and the second-cycle swap. The VI repeats the two border pixels at native width. Regression results live outside Git.
 
+### 0.21.7.1 the rest of the 0.21.6 plan
+
+- The number stays below 0.21.8, which the user's plan reserves for sound. package.blood holds it as 0.21.7+1, because the Windows build refuses four parts. The player shows 0.21.7.1. Branch claude/project-thread-gft7gd after PR 14, which merged 0.21.5 to 0.21.7 into main.
+- ultrafp.blood: ultraFp returns true if the instruction interrupts the program (cause 15), and then only the control register has changed. Both processor paths rely on that, as the quick one runs it a second time through uCachedStep. Tiny inputs and half of the NaNs are left to software by the console (FP_MISSING). fpFinish takes the nearest double and the direction of the exact result, which covers all rounding directions.
+- Unknown instructions cause exception 10 instead of stopping the player, so s.bad now only comes from the work limits. metrics.reserved and metrics.fpTraps count both kinds. Look there in F12 first if a game hangs: a correct game has none.
+- ucontrol keeps the fixed bits (uFixed). s.ahead is the progress inside a slice, so that Count moves with every instruction. It is always 0 between slices.
+- spMathAll describes every vector instruction. Reserved ones give zero. spInverse and spRoot calculate the two tables. The clips (VCL, VCH, VCR) need carry, cond and extra from each other. spMath clamps from the wrapped 48 bits like the full version.
+- ultratime.blood holds the time that is left for the controllers (si), the signal processor's transfer (sp, one more may wait) and the two sound buffers (ai). Data is still copied at the start. Slices in ultraFrame end at the next of these moments. A running signal processor counts its own transfers.
+- The sound interrupt comes as a buffer begins. aiLead compares what waits for the host with what the console has yet to play and nudges the length of a buffer by 1/512. It replaces the reserve of two pictures in AI_LEN. Keep both in step when the sound work of 0.21.8 starts.
+- uProgram reads the label of a graphics program: 0 Fast3D, 1 F3DEX, 2 F3DEX2, 5 and 6 the sprite programs of the last two. The real label of the newer one is S2DEX with version 2, which 0.21.7 sent to the interpreter. uDisplay changes the program at 0xdd or 0xaf if the label named before is known, otherwise it counts a skipped command. Sprites are two triangles (g.whole: no wider edges, copy mode allowed). Render mode flags of sprites are ignored.
+- Three commercial games lent by the user ran 2,400 frames from a cold start with scripted buttons, without a reserved instruction, floating point error or skipped command. None of them uses the sprite program or changes programs, so that part has only generated tests. The copies were deleted. Ask again for any other game.
+- 319 of the 320 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos for 120 frames under Wine.
+- Not written: the cache, 64-bit addressing, the watch exception, and stopping the main processor while a transfer runs.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.1-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

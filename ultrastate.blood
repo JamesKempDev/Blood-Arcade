@@ -19,13 +19,13 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  state
 }
 priv fn validUltra(u:Ultra,v:Ultra)->bool {
- if v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
+ if !uTimes(v.time) || v.ahead!=0 || v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
  if u.identity!=v.identity || u.name!=v.name || u.pal!=v.pal || v.bad {return false}
  if !v.rom.is_empty() || !v.ram.is_empty() || v.packed.len()%1025!=0 || v.packed.len()>2048*1025 {return false}
  for j in 0..v.packed.len()/1025 {if v.packed[j*1025]>=2048 {return false}}
  v.outW>=160 && v.outW<=640 && v.outH>=120 && v.outH<=480 && v.pixels.len()==v.outW*v.outH && v.dpDelay<=2000000 && v.save.len()==U_SAVE && v.store.page<=130944 && v.store.latch.len()==128 && v.dp.pitch>0 && v.dp.pitch<=1024 && v.dp.x1<=1024 && v.dp.y1<=1024 && v.sp.len()==2048 && v.io.len()==256 &&
  v.r.len()==32 && v.cp.len()==32 && v.fp.len()==32 && v.tlb.len()==128 && v.pif.len()==64 &&
- v.rsp.r.len()==32 && v.rsp.v.len()==256 && v.rsp.acc.len()==8 && v.samples.len()<=16384 &&
+ v.rsp.r.len()==32 && v.rsp.v.len()==256 && v.rsp.acc.len()==8 && v.samples.len()<=65536 &&
  v.soundAt<=v.samples.len() && v.cp[9]<=0xffffffff && v.cp[11]<=0xffffffff && v.frame<100000000000
 }
 priv fn installUltra(mut u:Ultra,move state:Ultra) {

@@ -128,9 +128,18 @@ test "Ion Run executes real CPU, controller DMA, video, RDP and audio work" {
  u.pad=1
  ultraFrame(mut u)
  assert !u.bad && u.dp.commands>20 && u.r[9]==152
- assert u.pixels[210*320+160]!=0xff000000 && u.pcm.len()>1000 && u.pcm[0]!=0
+ assert u.pixels[210*320+160]!=0xff000000 && u.pcm.len()>1000
  u.pad=2
  ultraFrame(mut u)
  assert u.r[9]==150 && !u.bad
- for _ in 0..30 {ultraFrame(mut u);assert signalPeak(u.pcm)<=4}
+ // The output starts with a short silence. After that no frame may have a gap.
+ let short=u.metrics.shortFrames
+ for _ in 0..30 {
+  ultraFrame(mut u)
+  let peak=signalPeak(u.pcm)
+  assert peak>0 && peak<=4
+  // The wave may touch zero once as it crosses the middle, but not stay there.
+  for i in 0..u.pcm.len()-2 {assert u.pcm[i]!=0 || u.pcm[i+2]!=0}
+ }
+ assert u.metrics.shortFrames==short && u.metrics.overruns==0
 }

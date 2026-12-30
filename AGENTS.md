@@ -2,9 +2,10 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7, 30 December 2026)
+## Where things stand (0.21.7.1, 30 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
+- 0.21.7.1 finishes the open parts of the 0.21.6 plan: floating point errors, all vector instructions, transfer times for controllers, sound and the signal processor, and changes between graphics programs with sprites. New files: ultrafp.blood, ultratime.blood and ultrasprite.blood. Read its section in CLAUDE.md before touching the N64 core. Main holds everything since PR 14, so start from there and not from the older feature branches.
 - The 0.21.7 merge combines main at 39977f5 with c800805. Keep ultrarun.blood in sync with ultracpu.blood. Preserve uStale invalidation in the cached texture path. Both triangles and primitive rectangles now use packed depth. Compare old snapshots with fresh starts because the in-memory depth representation changed.
 - 0.21.7 on feature/n64-graphics-0.21.7 follows 6869393. N64 changes cover shared edges, primitive depth, framebuffer blending, generated texture coordinates, flat shading, vertex edits, midpoint filtering, scaled backgrounds and paired YUV. See CLAUDE.md for test coverage and limits. Keep comparison runs private and use explicit 0.21.6 run IDs for comparisons with that release.
 - 0.21.7 passed 301 release tests, check and lint. All 16 demos and the previous Ion Run recording matched 0.21.6. Both N64 commercial startup runs changed video checksums with identical audio. Check water, shadows, cutscenes and reflections during actual play before claiming a visual improvement for a specific game.

@@ -69,7 +69,7 @@ priv fn uPipe(s:Ultra,mut g:UDraw,tile:u64,textured:bool,copy:bool)->UPipe {
  p.second=textured && !p.raw && uUsesTex1(g,s.dp.other) && (p.lod || g.tiles[(tile+1)&7].desc!=0)
  p.base=tile;p.top=g.levels
  p.near=pipeTap(g,tile);p.far=pipeTap(g,tile+1)
- p.filter=textured && (s.dp.other&0x2000)!=0
+ p.filter=textured && !copy && (s.dp.other&0x2000)!=0
  p.blend=!copy && (s.dp.mode&0x4000)!=0
  p
 }

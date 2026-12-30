@@ -70,10 +70,10 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
      match op&63 {
       0 => {v=wide32(y<<h)}
       2 => {v=wide32((y&0xffffffff)>>h)}
-      3 => {v=(wide32(y).to_i64()>>h.to_i64()).to_u64()}
+      3 => {v=wide32((y.to_i64()>>h.to_i64()).to_u64())}
       4 => {v=wide32(y<<(x&31))}
       6 => {v=wide32((y&0xffffffff)>>(x&31))}
-      7 => {v=(wide32(y).to_i64()>>(x&31).to_i64()).to_u64()}
+      7 => {v=wide32((y.to_i64()>>(x&31).to_i64()).to_u64())}
       8 => {next=x&0xffffffff;delay=true;d=0}
       9 => {v=wide32(at+8);next=x&0xffffffff;delay=true}
       16 => {v=s.hi}
@@ -137,7 +137,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
     17 => {
      let a=(op>>21)&31
      if (s.cp[12]&0x20000000)==0 {slow=true}
-     else if a>=16 {ultraFp(mut s,op)}
+     else if a>=16 {s.opcode=op;slow=ultraFp(mut s,op)}
      else if a==0 {r[t]=wide32(fpRead(s,(op>>11)&31,false));r[0]=0}
      else if a==4 {fpWrite(mut s,(op>>11)&31,y,false)}
      else if a==8 {
@@ -222,7 +222,9 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
   if slow {
    for i in 0..32 {s.r[i]=r[i]}
    s.pc=pc;s.next=next;s.delay=delay
+   s.ahead=k-1
    uCachedStep(mut s,mut c)
+   s.ahead=0
    for i in 0..32 {r[i]=s.r[i]}
    pc=s.pc;next=s.next;delay=s.delay;op=s.opcode
    // The program may have changed how memory is laid out.

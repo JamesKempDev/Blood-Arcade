@@ -1,0 +1,163 @@
+namespace orbit
+
+// Which of the common graphics programs a task brings, read from the label
+// in its own data: 0 Fast3D, 1 F3DEX, 2 F3DEX2, 5 and 6 the two sprite
+// programs that go with the last two. 9 is anything else.
+priv fn uProgram(s:Ultra,address:u64)->u64 {
+ let text:Vec<u64> = []
+ for i in 0..1024 {text.push(ubyte(s,address+i))}
+ if uSpot(text,"RSP SW Version")<1024 {return 0}
+ let at=uSpot(text,"S2DEX")
+ let sprites=at<1024
+ if !sprites {
+  at=uSpot(text,"F3D")
+  if at==1024 {at=uSpot(text,"F3L")}
+  if at==1024 {return if uSpot(text,"Fast3D")<1024 {0} else {9}}
+ }
+ let newer=uSpot(text,"F3DEX2")<1024 || uSpot(text,"S2DEX2")<1024
+ // The version follows the name within the same line.
+ for i in at..(if at+40<1022 {at+40} else {1022}) {
+  if text[i]==50 && text[i+1]==46 && (text[i-1]<46 || text[i-1]>57) {newer=true}
+ }
+ if sprites {return if newer {6} else {5}}
+ if newer {return 2}
+ let next=text[at+3]
+ if next==69 || next==76 {1} else {0}
+}
+priv fn uSpot(text:Vec<u64>,word:str)->u64 {
+ let w=std.bytes.of_str(word)
+ for i in 0..text.len() {
+  if i+w.len()>text.len() {break}
+  let same=for j in 0..w.len() {if text[i+j]!=w[j].to_u64() {break false}} else {true}
+  if same {return i}
+ }
+ 1024
+}
+// The state of the sprite programs: a small matrix and four notes about
+// what is already loaded.
+priv struct USheet {
+ a:f64=1.0,b:f64=0.0,c:f64=0.0,d:f64=1.0,x:f64=0.0,y:f64=0.0,sx:f64=1.0,sy:f64=1.0,
+ notes:[u64;4]=[0;4]
+}
+priv fn uQuarter(s:Ultra,at:u64)->f64 {wide16(uhalf(s,at)).to_f64()*0.25}
+priv fn uFixedPart(s:Ultra,at:u64)->f64 {signedU(ux(uram(s,at))).to_f64()/65536.0}
+priv fn uPlace(s:Ultra,mut o:USheet,at:u64) {
+ o.x=uQuarter(s,at);o.y=uQuarter(s,at+2)
+ let sx=uhalf(s,at+4)
+ let sy=uhalf(s,at+6)
+ o.sx=if sx==0 {1.0} else {1024.0/sx.to_f64()}
+ o.sy=if sy==0 {1.0} else {1024.0/sy.to_f64()}
+}
+// Says whether something still has to be fetched, and notes it.
+priv fn uFresh(mut o:USheet,sid:u64,flag:u64,mask:u64)->bool {
+ let i=(sid>>2)&3
+ if (o.notes[i]&mask)==flag {return false}
+ o.notes[i]=(o.notes[i]&(mask^0xffffffff))|(flag&mask)
+ true
+}
+priv fn uSpriteLoad(mut s:Ultra,mut g:UDraw,at:u64) {
+ let kind=uram(s,at)
+ let tmem=uhalf(s,at+8)&511
+ let size=uhalf(s,at+10)
+ let lines=uhalf(s,at+12)
+ if !uFresh(mut g.sheet,uhalf(s,at+14),uram(s,at+16),uram(s,at+20)) {return}
+ s.dp.texture=uPointer(g,uram(s,at+4))
+ s.dp.pitch=1;s.dp.format=0;s.dp.depth=2
+ let old=g.tiles[7]
+ if kind==0x30 {
+  g.tiles[7]=UTile{desc:tmem}
+  uPalette(s,mut g,0,(7<<24)|((size&255)<<14))
+ } else if kind==0x1033 {
+  g.tiles[7]=UTile{desc:(2<<19)|tmem}
+  uLoadTile(s,mut g,0,(7<<24)|(((size&511)*4+3)<<12)|(lines&4095),true)
+ } else if kind==0xfc1034 {
+  let cols=(size&1023)+1
+  let rows=((lines&1023)+4)/4
+  s.dp.pitch=cols
+  g.tiles[7]=UTile{desc:(2<<19)|(((cols+3)/4)<<9)|tmem}
+  uLoadTile(s,mut g,0,(7<<24)|((cols-1)*4<<12)|((rows-1)*4),false)
+ } else {s.metrics.skipped+=1;s.metrics.last=kind&255}
+ g.tiles[7]=old
+}
+// form is 0 for an upright picture, 1 for one that moves and grows with the
+// matrix and 2 for one that also turns.
+priv fn uSpriteDraw(mut s:Ultra,mut g:UDraw,at:u64,form:u64) {
+ let scaleW=uhalf(s,at+2)
+ let scaleH=uhalf(s,at+10)
+ let imageW=uhalf(s,at+4)
+ let imageH=uhalf(s,at+12)
+ if scaleW==0 || scaleH==0 || imageW<32 || imageH<32 {return}
+ let left=uQuarter(s,at)
+ let top=uQuarter(s,at+8)
+ let right=left+(imageW*32).to_f64()/scaleW.to_f64()
+ let bottom=top+(imageH*32).to_f64()/scaleH.to_f64()
+ let flags=ubyte(s,at+23)
+ let geom=g.geom
+ let tex=g.tex
+ let tile=g.tile
+ let levels=g.levels
+ let old=g.tiles[0]
+ g.geom=0;g.tex=true;g.tile=0;g.levels=0
+ g.tiles[0]=UTile{
+  desc:((ubyte(s,at+20)&7)<<21)|((ubyte(s,at+21)&3)<<19)|((uhalf(s,at+16)&511)<<9)|(uhalf(s,at+18)&511),
+  flags:(ubyte(s,at+22)&15)<<20,width:imageW>>5,height:imageH>>5
+ }
+ uStale(mut g)
+ // Filtered pictures start at the edge of a pixel, not in its middle.
+ let soft=(s.dp.other&0x202000)==0x2000
+ let du=if soft {(scaleW>>6).to_i64()-1} else {0}
+ let dv=if soft {(scaleH>>6).to_i64()-1} else {0}
+ let v=Vec.filled<UVertex>(4,UVertex{})
+ let gone=for i in 0..4 {
+  let far=(i&1)!=0
+  let low=(i&2)!=0
+  let x=if far {right} else {left}
+  let y=if low {bottom} else {top}
+  let px=if form==0 {x} else if form==1 {g.sheet.x+x*g.sheet.sx} else {g.sheet.x+x*g.sheet.a+y*g.sheet.b}
+  let py=if form==0 {y} else if form==1 {g.sheet.y+y*g.sheet.sy} else {g.sheet.y+x*g.sheet.c+y*g.sheet.d}
+  if px>4000.0 || px<0.0-4000.0 || py>4000.0 || py<0.0-4000.0 {
+   break true
+  }
+  let tu=if far!=((flags&1)!=0) {imageW.to_i64()} else {0}
+  let tv=if low!=((flags&16)!=0) {imageH.to_i64()} else {0}
+  v[i]=UVertex{x:std.f64.floor(px*16.0+0.5).to_i64(),y:std.f64.floor(py*16.0+0.5).to_i64(),u:tu-du,v:tv-dv,color:0xffffffff,valid:true}
+ } else {false}
+ g.whole=true
+ if !gone {
+  uRaster(mut s,mut g,v[0].clone(),v[1].clone(),v[2].clone())
+  uRaster(mut s,mut g,v[1].clone(),v[3].clone(),v[2].clone())
+ }
+ g.whole=false
+ g.geom=geom;g.tex=tex;g.tile=tile;g.levels=levels;g.tiles[0]=old
+ uStale(mut g)
+}
+// One command of a sprite program. False leaves it to the common ones.
+// Both generations have the same commands under other numbers.
+priv fn uSprite(mut s:Ultra,mut g:UDraw,a:u64,b:u64,older:bool)->bool {
+ let op=a>>24
+ let ptr=uPointer(g,b)
+ let what:u64=if older {
+  match op {1 => 9,2 => 10,3 => 1,4 => 2,5 => 0xdc,0xc1 => 5,0xc2 => 6,0xc3 => 7,0xc4 => 8,0xb1 => 11,0xb2 => 0xda,_ => 99}
+ } else if op==1 || op==2 || op>=5 && op<=11 || op==0xda || op==0xdc {op} else {99}
+ match what {
+  1 => {uSpriteDraw(mut s,mut g,ptr,0)}
+  2 => {uSpriteDraw(mut s,mut g,ptr,2)}
+  0xda => {uSpriteDraw(mut s,mut g,ptr,1)}
+  5 => {uSpriteLoad(mut s,mut g,ptr)}
+  6 => {uSpriteLoad(mut s,mut g,ptr);uSpriteDraw(mut s,mut g,ptr+24,2)}
+  7 => {uSpriteLoad(mut s,mut g,ptr);uSpriteDraw(mut s,mut g,ptr+24,0)}
+  8 => {uSpriteLoad(mut s,mut g,ptr);uSpriteDraw(mut s,mut g,ptr+24,1)}
+  9 => {uBgDraw(mut s,mut g,ptr,true)}
+  10 => {uBgDraw(mut s,mut g,ptr,false)}
+  11 => {}
+  0xdc => {
+   if (a&65535)>7 {
+    g.sheet.a=uFixedPart(s,ptr);g.sheet.b=uFixedPart(s,ptr+4)
+    g.sheet.c=uFixedPart(s,ptr+8);g.sheet.d=uFixedPart(s,ptr+12)
+    uPlace(s,mut g.sheet,ptr+16)
+   } else {uPlace(s,mut g.sheet,ptr)}
+  }
+  _ => {return false}
+ }
+ true
+}

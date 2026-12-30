@@ -1,0 +1,138 @@
+namespace orbit
+
+// What is still under way outside the main processor. Every time is in
+// ticks of the Count register, 46.875 million a second. Data is moved as a
+// transfer starts, only the end of it is reported later.
+@derive(std.Json)
+pub struct UltraTimes {
+ si:u64=0,
+ sp:u64=0,more:bool=false,spMem:u64=0,spRam:u64=0,spLen:u64=0,spRead:bool=false,
+ ai:u64=0,aiSize:u64=0,aiMore:u64=0,aiNext:u64=0
+}
+// Sound that waits for the host beside the buffers of the console.
+priv const U_LEAD:i64=610
+priv fn uSooner(n:u64,left:u64)->u64 {if left>0 && left<n {left} else {n}}
+priv fn uTimes(v:UltraTimes)->bool {
+ v.si<=10000000 && v.sp<=1000000 && v.ai<=1000000000 && v.aiMore<=1000000000 && v.aiSize<=0x3fff8 && v.aiNext<=0x3fff8
+}
+// The serial chip talks to the controllers at a quarter of a million bits a
+// second. Each command takes the bytes of both directions.
+priv fn joyTime(s:Ultra)->u64 {
+ let bits:u64=0
+ let pos:u64=0
+ while pos<63 {
+  let n=s.pif[pos].to_u64()
+  pos+=1
+  if n==254 {break}
+  if n==0 || n>=253 {continue}
+  let size=if pos<64 {s.pif[pos].to_u64()} else {0}
+  // No answer: the chip gives up after a short while.
+  bits+=if (size&128)!=0 {9*(n&63)+16} else {9*((n&63)+(size&63))+4}
+  pos+=1+(n&63)+(size&63)
+ }
+ 2000+bits*188
+}
+priv fn siStart(mut s:Ultra,time:u64) {s.time.si=time}
+priv fn siElapsed(mut s:Ultra,n:u64) {
+ if s.time.si==0 {return}
+ if s.time.si<=n {s.time.si=0;s.irq|=2} else {s.time.si-=n}
+}
+// Transfers of the signal processor: one runs, one more may wait.
+priv fn spMarks(mut s:Ultra) {
+ let busy=s.time.sp>0
+ let full=s.time.more
+ s.io[4]=(s.io[4]&0xfff3)|(if busy {4u64} else {0})|(if full {8u64} else {0})
+ s.io[5]=if full {1} else {0}
+ s.io[6]=if busy {1} else {0}
+}
+priv fn spStart(mut s:Ultra,v:u64,read:bool) {
+ let bytes=((v&4088)+8)*(((v>>12)&255)+1)
+ spTransfer(mut s,v,read)
+ s.time.sp=6+bytes*3/32
+}
+priv fn spAsk(mut s:Ultra,v:u64,read:bool) {
+ if s.time.sp==0 {spStart(mut s,v,read)}
+ else {s.time.more=true;s.time.spMem=s.io[0];s.time.spRam=s.io[1];s.time.spLen=v;s.time.spRead=read}
+ spMarks(mut s)
+}
+priv fn spNext(mut s:Ultra) {
+ s.time.sp=0
+ if s.time.more {
+  s.time.more=false
+  s.io[0]=s.time.spMem;s.io[1]=s.time.spRam
+  let v=s.time.spLen
+  let read=s.time.spRead
+  spStart(mut s,v,read)
+ }
+ spMarks(mut s)
+}
+priv fn spElapsed(mut s:Ultra,n:u64) {
+ if s.time.sp==0 {return}
+ if s.time.sp<=n {spNext(mut s)} else {s.time.sp-=n}
+}
+// Before a recognised task all of its data has to be in place.
+priv fn spFinish(mut s:Ultra) {
+ while s.time.sp>0 {spNext(mut s)}
+}
+// The sound output holds two buffers. It asks for more as one begins.
+priv fn aiTicks(s:Ultra,bytes:u64)->u64 {
+ (bytes>>2)*((s.io[164]&16383)+1)*46875000/(if s.pal {49656530u64} else {48681812})
+}
+priv fn aiElapsed(mut s:Ultra,n:u64) {
+ if s.time.ai==0 {return}
+ if s.time.ai>n {s.time.ai-=n;return}
+ s.time.ai=s.time.aiMore;s.time.aiSize=s.time.aiNext
+ s.time.aiMore=0;s.time.aiNext=0
+ if s.time.ai>0 {s.irq|=4}
+}
+priv fn aiRemaining(s:Ultra)->u64 {
+ if s.time.ai==0 {return 0}
+ let left=(s.time.ai*(if s.pal {49656530u64} else {48681812})/((s.io[164]&16383)+1)/46875000)*4
+ (if left>s.time.aiSize {s.time.aiSize} else {left})&0x3fff8
+}
+// Pairs that wait for the host beyond what the console has yet to play.
+priv fn aiLead(s:Ultra)->i64 {
+ let lines=if s.pal {625u64} else {525}
+ let each=if s.pal {655u64} else {546}
+ let ahead=(s.time.ai+s.time.aiMore)*32768/46875000+s.line*each/lines
+ ((s.samples.len()-s.soundAt)/2).to_i64()-ahead.to_i64()
+}
+priv fn uaudio(mut s:Ultra,n:u64) {
+ let addr=s.io[160]&0x7ffff8
+ let bytes=n&0x3fff8
+ let count=bytes>>2
+ // A third buffer finds no place.
+ if count==0 || s.time.aiMore>0 {return}
+ let step=uClockRate(s)
+ let pos=s.metrics.phase
+ s.metrics.dma+=1
+ if s.soundAt!=0 {s.samples=s.samples.slice(s.soundAt,s.samples.len());s.soundAt=0}
+ let lead=aiLead(s)
+ // Output from before a pause or an older snapshot is too late.
+ if lead>3000 {
+  let drop=(2*(lead-U_LEAD)).to_u64()
+  s.samples=if drop<s.samples.len() {s.samples.slice(drop,s.samples.len())} else {[]}
+  s.metrics.overruns+=1
+ } else if s.time.ai==0 {
+  for _ in 0..(if lead<U_LEAD {if lead<0-U_LEAD {2*U_LEAD} else {U_LEAD-lead}} else {0}) {s.samples.push(0);s.samples.push(0)}
+  if lead<U_LEAD {lead=U_LEAD}
+ }
+ while (pos>>16)<count && s.samples.len()<65536 {
+  let i=pos>>16
+  let v=uram(s,addr+4*i)
+  let next=if i+1<count {uram(s,addr+4*i+4)} else {v}
+  let f=(pos&65535).to_i64()
+  let left=wide16(v>>16)*(65536-f)+wide16(next>>16)*f
+  let right=wide16(v&65535)*(65536-f)+wide16(next&65535)*f
+  s.samples.push((left>>16).to_i16());s.samples.push((right>>16).to_i16())
+  pos+=step
+ }
+ if pos>=count*65536 {s.metrics.phase=pos-count*65536}
+ else {s.metrics.overruns+=1;s.metrics.phase=0}
+ // A hair longer or shorter keeps the two clocks together.
+ let ticks=aiTicks(s,bytes)
+ if lead>U_LEAD+200 {ticks+=ticks>>9} else if lead<U_LEAD-200 {ticks-=ticks>>9}
+ if ticks==0 {ticks=1}
+ if s.time.ai==0 {s.time.ai=ticks;s.time.aiSize=bytes;s.irq|=4}
+ else {s.time.aiMore=ticks;s.time.aiNext=bytes}
+}
