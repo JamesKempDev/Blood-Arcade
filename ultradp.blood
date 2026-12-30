@@ -243,6 +243,27 @@ priv fn ultraVideo(mut s:Ultra) {
    }
   }
  }
+ // VI divot filter removes 1-pixel polygon-seam pinholes using a 3-tap horizontal median.
+ if edgeAA && (s.io[128]&0x10)!=0 {
+  let copy=s.pixels.clone()
+  for y in padTop..padEnd {
+   let row=y*320
+   for x in 1..319 {
+    if edges[row+x-1]==0 && edges[row+x]==0 && edges[row+x+1]==0 {continue}
+    let l=copy[row+x-1].to_u64()
+    let c=copy[row+x].to_u64()
+    let r=copy[row+x+1].to_u64()
+    let out:u64=0xff000000
+    for j in 0..3 {
+     let k=j*8
+     let a=(l>>k)&255;let b=(c>>k)&255;let d=(r>>k)&255
+     let med=if a<=b {if b<=d {b} else if a<=d {d} else {a}} else {if a<=d {a} else if b<=d {d} else {b}}
+     out|=med<<k
+    }
+    s.pixels[row+x]=out.to_u32()
+   }
+  }
+ }
  // VI silhouette AA softens pixels marked with partial coverage (RGBA5551 bit 0 == 0).
  if edgeAA && padEnd>padTop+2 {
   let copy=s.pixels.clone()

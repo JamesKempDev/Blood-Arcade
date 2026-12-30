@@ -108,10 +108,10 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
  if area==0 {return}
  let front=if g.newer {0x200u64} else {0x1000}
  if (area>0 && (g.geom&(front<<1))!=0) || (area<0 && (g.geom&front)!=0) {return}
- let left=uMin(a.x,b.x,c.x)>>2
- let right=(uMax(a.x,b.x,c.x)+3)>>2
- let top=uMin(a.y,b.y,c.y)>>2
- let bottom=(uMax(a.y,b.y,c.y)+3)>>2
+ let left=uMin(a.x,b.x,c.x)>>4
+ let right=(uMax(a.x,b.x,c.x)+15)>>4
+ let top=uMin(a.y,b.y,c.y)>>4
+ let bottom=(uMax(a.y,b.y,c.y)+15)>>4
  if left<s.dp.x0.to_i64() {left=s.dp.x0.to_i64()}
  if top<s.dp.y0.to_i64() {top=s.dp.y0.to_i64()}
  if right>s.dp.x1.to_i64() {right=s.dp.x1.to_i64()}
@@ -130,13 +130,13 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
  let multi=g.tex && uUsesTex1(g,s.dp.other) && g.tiles[tile1].desc!=0
  let dec=if (s.dp.mode&0xc00)==0xc00 {32i64} else {0}
  let aa=(s.dp.mode&8)!=0 && s.dp.size==2
- let eb=if aa {3*((if c.x>=b.x {c.x-b.x} else {b.x-c.x})+(if c.y>=b.y {c.y-b.y} else {b.y-c.y}))} else {0}
- let ec=if aa {3*((if a.x>=c.x {a.x-c.x} else {c.x-a.x})+(if a.y>=c.y {a.y-c.y} else {c.y-a.y}))} else {0}
- let ea=if aa {3*((if b.x>=a.x {b.x-a.x} else {a.x-b.x})+(if b.y>=a.y {b.y-a.y} else {a.y-b.y}))} else {0}
+ let eb=if aa {12*((if c.x>=b.x {c.x-b.x} else {b.x-c.x})+(if c.y>=b.y {c.y-b.y} else {b.y-c.y}))} else {0}
+ let ec=if aa {12*((if a.x>=c.x {a.x-c.x} else {c.x-a.x})+(if a.y>=c.y {a.y-c.y} else {c.y-a.y}))} else {0}
+ let ea=if aa {12*((if b.x>=a.x {b.x-a.x} else {a.x-b.x})+(if b.y>=a.y {b.y-a.y} else {a.y-b.y}))} else {0}
  for yy in top.to_u64()..bottom.to_u64() {
-  let py=yy.to_i64()*4+2
+  let py=yy.to_i64()*16+8
   for xx in left.to_u64()..right.to_u64() {
-   let px=xx.to_i64()*4+2
+   let px=xx.to_i64()*16+8
    let p=uCross(b,c,px,py)
    let q=uCross(c,a,px,py)
    let r=area-p-q

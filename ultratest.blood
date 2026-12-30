@@ -520,9 +520,9 @@ test "N64 subpixel rasterization and canonical clipping leave no seams across sh
   for x in 100..220 {assert uram(s,0x200000+4*(320*y+x))==0x00ff00ff}
  }
  // A thin 0.75 px horizontal sliver centered on row 10 still rasterizes.
- let t0=UVertex{x:40,y:41,z:100,color:0xff0000ff,valid:true}
- let t1=UVertex{x:120,y:41,z:100,color:0xff0000ff,valid:true}
- let t2=UVertex{x:80,y:44,z:100,color:0xff0000ff,valid:true}
+ let t0=UVertex{x:160,y:164,z:100,color:0xff0000ff,valid:true}
+ let t1=UVertex{x:480,y:164,z:100,color:0xff0000ff,valid:true}
+ let t2=UVertex{x:320,y:176,z:100,color:0xff0000ff,valid:true}
  uRaster(mut s,mut g,t0,t1,t2)
  assert uram(s,0x200000+4*(320*10+20))==0xff0000ff
 }
@@ -533,22 +533,22 @@ test "N64 depth buffer clamps negative Z and applies decal tolerance" {
  for i in 0..320*240 {uputHalf(mut s,0x300000+2*i,65532)}
  let g=uDrawState()
  g.geom=1;s.dp.mode=48
- let a=UVertex{x:40,y:40,z:-10,color:0x112233ff,valid:true}
- let b=UVertex{x:80,y:40,z:-10,color:0x112233ff,valid:true}
- let c=UVertex{x:40,y:80,z:-10,color:0x112233ff,valid:true}
+ let a=UVertex{x:160,y:160,z:-10,color:0x112233ff,valid:true}
+ let b=UVertex{x:320,y:160,z:-10,color:0x112233ff,valid:true}
+ let c=UVertex{x:160,y:320,z:-10,color:0x112233ff,valid:true}
  uRaster(mut s,mut g,a,b,c)
  assert uhalf(s,0x300000+2*(320*12+12))==0
  // Farther opaque triangle must be rejected (no negative-Z wraparound).
- let fa=UVertex{x:40,y:40,z:1000,color:0xff0000ff,valid:true}
- let fb=UVertex{x:80,y:40,z:1000,color:0xff0000ff,valid:true}
- let fc=UVertex{x:40,y:80,z:1000,color:0xff0000ff,valid:true}
+ let fa=UVertex{x:160,y:160,z:1000,color:0xff0000ff,valid:true}
+ let fb=UVertex{x:320,y:160,z:1000,color:0xff0000ff,valid:true}
+ let fc=UVertex{x:160,y:320,z:1000,color:0xff0000ff,valid:true}
  uRaster(mut s,mut g,fa,fb,fc)
  assert uram(s,0x200000+4*(320*12+12))==0x112233ff
  // Decal mode (0x0c00) allows a small Z offset on coplanar floor markings.
  s.dp.mode=0x0c10
- let da=UVertex{x:40,y:40,z:20,color:0x00ff00ff,valid:true}
- let db=UVertex{x:80,y:40,z:20,color:0x00ff00ff,valid:true}
- let dc=UVertex{x:40,y:80,z:20,color:0x00ff00ff,valid:true}
+ let da=UVertex{x:160,y:160,z:20,color:0x00ff00ff,valid:true}
+ let db=UVertex{x:320,y:160,z:20,color:0x00ff00ff,valid:true}
+ let dc=UVertex{x:160,y:320,z:20,color:0x00ff00ff,valid:true}
  uRaster(mut s,mut g,da,db,dc)
  assert uram(s,0x200000+4*(320*12+12))==0x00ff00ff
 }
@@ -623,9 +623,9 @@ test "N64 VI silhouette AA softens coverage-marked triangle edges without blurri
  s.dp.image=fb;s.dp.width=320;s.dp.size=2;s.dp.x0=0;s.dp.y0=0;s.dp.x1=320;s.dp.y1=240
  s.dp.mode=8 // AA_EN
  let g=uDrawState()
- let a=UVertex{x:40,y:40,z:100,color:0xffffffff,valid:true}
- let b=UVertex{x:120,y:40,z:100,color:0xffffffff,valid:true}
- let c=UVertex{x:40,y:120,z:100,color:0xffffffff,valid:true}
+ let a=UVertex{x:160,y:160,z:100,color:0xffffffff,valid:true}
+ let b=UVertex{x:480,y:160,z:100,color:0xffffffff,valid:true}
+ let c=UVertex{x:160,y:480,z:100,color:0xffffffff,valid:true}
  uRaster(mut s,mut g,a,b,c)
  // Edge pixel (10,10) has partial coverage (bit 0 == 0); interior (14,14) has full coverage (bit 0 == 1).
  assert (uhalf(s,fb+2*(10*320+10))&1)==0
@@ -635,6 +635,25 @@ test "N64 VI silhouette AA softens coverage-marked triangle edges without blurri
  let edgeR=(s.pixels[10*320+10].to_u64()>>16)&255
  let innerR=(s.pixels[14*320+14].to_u64()>>16)&255
  assert edgeR>0 && edgeR<255 && innerR==255
+}
+test "N64 VI divot filter removes 1-pixel polygon seam pinholes while keeping HUD crisp" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let fb:u64=0x100000
+ let grey=rgbaUltra(0x282828ff)&0xfffe // coverage=0 polygon edge
+ let blue=rgbaUltra(0x0000ffff)
+ // 1-pixel bright blue pinhole at x=11 flanked by coverage-marked grey polygon edges.
+ uputHalf(mut s,fb+2*(5*320+10),grey)
+ uputHalf(mut s,fb+2*(5*320+11),blue)
+ uputHalf(mut s,fb+2*(5*320+12),grey)
+ // Unmarked 2D HUD pixel at x=31 (all neighbors full coverage) stays pure blue.
+ uputHalf(mut s,fb+2*(5*320+30),grey|1)
+ uputHalf(mut s,fb+2*(5*320+31),blue)
+ uputHalf(mut s,fb+2*(5*320+32),grey|1)
+ s.io[128]=0x10012;s.io[129]=fb;s.io[130]=320
+ ultraVideo(mut s)
+ assert (s.pixels[5*320+11].to_u64()&255)<64
+ assert (s.pixels[5*320+31].to_u64()&255)==255
 }
 test "N64 combiner PRIM_LOD_FRAC uses G_SETPRIMCOLOR fraction in color and alpha" {
  let s=Ultra{}

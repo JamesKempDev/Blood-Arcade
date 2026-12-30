@@ -19,7 +19,7 @@ priv fn uIntersect(a:UVertex,b:UVertex,t:f64)->UVertex {
  UVertex{cx:a.cx*f+b.cx*t,cy:a.cy*f+b.cy*t,cz:a.cz*f+b.cz*t,cw:a.cw*f+b.cw*t,
   u:(a.u.to_f64()*f+b.u.to_f64()*t).to_i64(),v:(a.v.to_f64()*f+b.v.to_f64()*t).to_i64(),color:rgba,valid:true}
 }
-priv fn uSnap(v:f64)->i64 {if v>=0.0 {(v*4.0+0.5).to_i64()} else {(v*4.0-0.5).to_i64()}}
+priv fn uSnap(v:f64)->i64 {if v>=0.0 {(v*16.0+0.5).to_i64()} else {(v*16.0-0.5).to_i64()}}
 priv fn uScreen(g:UDraw,p:UVertex)->UVertex {
  let q=p.clone()
  if q.cw<=0.0 {q.valid=false;return q}
