@@ -206,6 +206,9 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
   else if !newer && op==3 && (((a>>16)&255)==130 || ((a>>16)&255)==132) {
    if ((a>>16)&255)==132 {g.lookX=uram(s,ptr+8)} else {g.lookY=uram(s,ptr+8)}
   }
+  else if newer && op==0xdc && (a&255)==10 && (((a>>8)&255)==0 || ((a>>8)&255)==3) {
+   if ((a>>8)&255)==0 {g.lookX=uram(s,ptr+8)} else {g.lookY=uram(s,ptr+8)}
+  }
   else if !newer && op==3 && ((a>>16)&255)>=134 && ((a>>16)&255)<=148 || newer && op==0xdc && (a&255)==10 && ((a>>8)&255)>=6 {
    let ix=if newer {((a>>8)&255)/3-2} else {(((a>>16)&255)-134)/2}
    if ix<8 {g.lights[ix]=uram(s,ptr);g.dirs[ix]=uram(s,ptr+8)}

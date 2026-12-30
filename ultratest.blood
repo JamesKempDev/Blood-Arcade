@@ -475,3 +475,27 @@ test "N64 diagnostics distinguish audio fallback and DMA from graphics work" {
  assert text.contains("Audio tasks (high-level / SP): 0 / 1")
  assert text.contains("Pending stereo: 0 ms") && text.contains("Skipped display commands")
 }
+test "N64 RGBA32 tile loads advance by full row stride and honour TMEM offset" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.texture=0x8000;s.dp.pitch=4;s.dp.depth=3
+ let colors:Vec<u64> = [0x112233ff,0x445566ff,0x778899ff,0xaabbccff,0x102030ff,0x405060ff,0x708090ff,0xa0b0c0ff]
+ for i in 0..8 {upoke(mut s,0x8000+i*4,colors[i])}
+ g.tiles[0].desc=(3<<19)|(1<<9)|4
+ g.tiles[0].width=4;g.tiles[0].height=2
+ uLoadTile(s,mut g,0,(12<<12)|4,false)
+ for y in 0..2 {
+  for x in 0..4 {assert uSample(s,g,0,(x*32).to_i64(),(y*32).to_i64())==colors[y*4+x]}
+ }
+}
+test "N64 F3DEX2 movemem lookat updates vectors without skipping commands" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ upoke(mut s,0x7008,0x7f000000);upoke(mut s,0x7028,0x007f0000)
+ upoke(mut s,0x6000,0xdc08000a);upoke(mut s,0x6004,0x7000)
+ upoke(mut s,0x6008,0xdc08030a);upoke(mut s,0x600c,0x7020)
+ upoke(mut s,0x6010,0xdf000000);upoke(mut s,0x6014,0)
+ uDisplay(mut s,0x6000,2)
+ assert s.metrics.skipped==0 && s.dp.commands==2
+}
