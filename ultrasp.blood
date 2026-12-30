@@ -115,6 +115,29 @@ priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
  let offset=if (op&64)!=0 {(op&127)-128} else {op&63}
  let step=if kind<4 {1u64<<kind} else if kind==6 || kind==7 {8} else {16}
  let addr=(base+offset*step)&4095
+ if kind==8 {
+  let row=addr&4080
+  for j in 0..8 {
+   let a=row+((addr+elem+j*2)&15)
+   if write {spPut(mut s,a,(s.rsp.v[reg+j]>>7)&255)}
+   else {s.rsp.v[reg+j]=spByte(s,a)<<7}
+  }
+  return
+ }
+ if kind==11 {
+  let a0=addr&4088
+  let row=a0&4080
+  let baseReg=(op>>16)&24
+  let e=elem>>1
+  for i in 0..8 {
+   let k=(baseReg+((i+e)&7))*8+i
+   let b=row+((a0+i*2)&15)
+   let b1=row+((b+1)&15)
+   if write {let v=s.rsp.v[k];spPut(mut s,b,(v>>8)&255);spPut(mut s,b1,v&255)}
+   else {s.rsp.v[k]=(spByte(s,b)<<8)|spByte(s,b1)}
+  }
+  return
+ }
  let count=if kind==4 {16-(addr&15)} else if kind==5 {addr&15} else {step}
  let first=if kind==5 {16-count} else {0u64}
  if kind==5 {addr&=4080}

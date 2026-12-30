@@ -269,6 +269,8 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
    let ix=if newer {((a>>8)&255)/3-2} else {(((a>>16)&255)-134)/2}
    if ix<8 {g.lights[ix]=uram(s,ptr);g.dirs[ix]=uram(s,ptr+8)}
   }
+  else if op==0xdd {}
+  else if newer && (op==0x09 || op==0x0a) {uBgDraw(mut s,mut g,ptr,op==0x09)}
   else if op==0xda || !newer && op==1 {
    let flags=if newer {a&255} else {(a>>16)&255}
    uMatrix(s,mut g,ptr,if newer {(flags&4)!=0} else {(flags&1)!=0},(flags&2)!=0,if newer {(flags&1)==0} else {(flags&4)!=0})
@@ -374,4 +376,72 @@ priv fn uLook(dir:u64,x:f64,y:f64,z:f64,fallback:f64)->f64 {
  let dz=uNormal(dir>>8)
  let len=std.f64.sqrt(dx*dx+dy*dy+dz*dz)
  if len==0.0 {fallback} else {(dx*x+dy*y+dz*z)/len}
+}
+// S2DEX G_BG_1CYC (0x0A) and G_BG_COPY (0x0B) pre-rendered background images.
+priv fn uBgTexel(s:Ultra,g:UDraw,src:u64,fmt:u64,siz:u64,pal:u64,idx:u64)->u64 {
+ if siz==3 {return uram(s,src+idx*4)}
+ if siz==2 {
+  let c=uhalf(s,src+idx*2)
+  if fmt==3 {return (c>>8)*0x01010100+(c&255)}
+  return (rgbUltra(c)<<8)|((c&1)*255)
+ }
+ let b=ubyte(s,src+if siz==1 {idx} else {idx>>1})
+ let n=if siz==1 {b} else {(b>>((1-(idx&1))*4))&15}
+ if fmt==2 {
+  let ci=if siz==1 {n} else {(pal&15)*16+n}
+  let c=g.palette[ci&255]
+  if (s.dp.other&0xc000)==0xc000 {return (c>>8)*0x01010100+(c&255)}
+  return (rgbUltra(c)<<8)|((c&1)*255)
+ }
+ if fmt==3 {
+  if siz==1 {return (n>>4)*0x11111100+(n&15)*17}
+  return ((n>>1)*255/7)*0x01010100+(n&1)*255
+ }
+ (if siz==1 {n} else {n*17})*0x01010101
+}
+priv fn uBgDraw(mut s:Ultra,mut g:UDraw,ptr:u64,scaled:bool) {
+ let imgX=uhalf(s,ptr)
+ let imgW=uhalf(s,ptr+2)>>2
+ let frameX=wide16(uhalf(s,ptr+4))>>2
+ let frameW=uhalf(s,ptr+6)>>2
+ let imgY=uhalf(s,ptr+8)
+ let imgH=uhalf(s,ptr+10)>>2
+ let frameY=wide16(uhalf(s,ptr+12))>>2
+ let frameH=uhalf(s,ptr+14)>>2
+ let src=uPointer(g,uram(s,ptr+16))
+ let fmt=ubyte(s,ptr+22)
+ let siz=ubyte(s,ptr+23)
+ let pal=uhalf(s,ptr+24)
+ let flip=uhalf(s,ptr+26)
+ let scaleW=if scaled {let sw=uhalf(s,ptr+28);if sw==0 {1024u64} else {sw}} else {1024u64}
+ let scaleH=if scaled {let sh=uhalf(s,ptr+30);if sh==0 {1024u64} else {sh}} else {1024u64}
+ if imgW==0 || imgH==0 || frameW==0 || frameH==0 {return}
+ let x0=if frameX<s.dp.x0.to_i64() {s.dp.x0.to_i64()} else {frameX}
+ let y0=if frameY<s.dp.y0.to_i64() {s.dp.y0.to_i64()} else {frameY}
+ let x1=if frameX+frameW.to_i64()>s.dp.x1.to_i64() {s.dp.x1.to_i64()} else {frameX+frameW.to_i64()}
+ let y1=if frameY+frameH.to_i64()>s.dp.y1.to_i64() {s.dp.y1.to_i64()} else {frameY+frameH.to_i64()}
+ if x1<=x0 || y1<=y0 {return}
+ let area=((x1-x0)*(y1-y0)).to_u64()
+ if g.budget<area {g.budget=0;return}
+ g.budget-=area
+ s.drawWork+=area
+ if s.drawWork>32000000 {s.bad=true;return}
+ let copyMode=(s.dp.other&0x200000)!=0
+ for yy in y0.to_u64()..y1.to_u64() {
+  let dy=(yy.to_i64()-frameY).to_u64()
+  let ty=(((imgY<<5)+dy*scaleH)>>10)%imgH
+  let rowOff=ty*imgW
+  for xx in x0.to_u64()..x1.to_u64() {
+   let dx=(xx.to_i64()-frameX).to_u64()
+   let tx0=(((imgX<<5)+dx*scaleW)>>10)%imgW
+   let tx=if (flip&1)!=0 {imgW-1-tx0} else {tx0}
+   let color=uBgTexel(s,g,src,fmt,siz,pal,rowOff+tx)
+   if scaled && !copyMode {
+    color=uCombine3(s,g,color,color,0xffffffff,0)
+    if uReject(s,g,color) {continue}
+    color=uBlend(s,xx,yy,color)
+   }
+   if (color&255)!=0 || !scaled {dpPixel(mut s,xx,yy,color)}
+  }
+ }
 }
