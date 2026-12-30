@@ -11,7 +11,7 @@ priv struct UDraw {
  newer:bool=false,tile:u64=0,levels:u64=0,tiles:Vec<UTile> = [],memory:Vec<u8> = [],swap:Vec<bool> = [],palette:Vec<u64> = [],loaded:bool=false,
  lights:Vec<u64> = [],dirs:Vec<u64> = [],lightCount:u64=8,mux0:u64=0,mux1:u64=0,
  lookX:u64=0,lookY:u64=0,fog:u64=0,fm:i64=0,fo:i64=0,blend:u64=0,
- budget:u64=8000000
+ primDepth:u64=0,budget:u64=8000000
 }
 priv fn uIdentity()->Vec<f64> {
  [1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
@@ -40,6 +40,13 @@ priv fn uMatrix(s:Ultra,mut g:UDraw,address:u64,projection:bool,load:bool,push:b
  if projection {g.projection=move mat} else {g.model=move mat}
 }
 priv fn uTransform(m:Vec<f64>,x:f64,y:f64,z:f64,w:f64,j:u64)->f64 {x*m[j]+y*m[4+j]+z*m[8+j]+w*m[12+j]}
+// Linear texture generation maps angle rather than the cosine of the
+// angle. Keep the signed dot product within the domain after normalization.
+priv fn uReflect(dot:f64,scale:i64,linear:bool)->i64 {
+ let d=if dot>1.0 {1.0} else if dot<0.0-1.0 {0.0-1.0} else {dot}
+ let unit=if linear {std.f64.atan2(std.f64.sqrt(1.0-d*d),d)/3.141592653589793} else {(1.0+d)*0.5}
+ (unit*32768.0).to_i64()*scale/65536
+}
 priv fn uVertices(s:Ultra,mut g:UDraw,addr:u64,first:u64,count:u64) {
  if first+count>80 {return}
  for i in 0..count {
@@ -72,8 +79,9 @@ priv fn uVertices(s:Ultra,mut g:UDraw,addr:u64,first:u64,count:u64) {
     if (g.geom&0x40000)!=0 {
      let tx=uLook(g.lookX,lx/mag,ly/mag,lz/mag,lx/mag)
      let ty=uLook(g.lookY,lx/mag,ly/mag,lz/mag,ly/mag)
-     u=((1.0+tx)*16384.0).to_i64()*g.us/65536
-     v=((1.0+ty)*16384.0).to_i64()*g.vs/65536
+     let linear=(g.geom&0x80000)!=0
+     u=uReflect(tx,g.us,linear)
+     v=uReflect(ty,g.vs,linear)
     }
    }
   }
@@ -96,12 +104,20 @@ priv fn uTri(mut s:Ultra,mut g:UDraw,word:u64,den:u64) {
  let c=g.vertices[ic].clone()
  if !a.valid || !b.valid || !c.valid {return}
  if (a.outside&b.outside&c.outside)!=0 {return}
+ // Flat shading selects the leading vertex before clipping. Leave
+ // the cached colors intact for later triangles that reuse the vertices.
+ let smooth=if g.newer {0x200000u64} else {0x200}
+ if (g.geom&4)!=0 && (g.geom&smooth)==0 {b.color=a.color;c.color=a.color}
  if (a.outside|b.outside|c.outside)!=0 {
   s.metrics.clipped+=1
   uClip(mut s,mut g,a,b,c)
   return
  }
  uRaster(mut s,mut g,a,b,c)
+}
+// A shared edge owns a sample exactly once, even after clipping a fan.
+priv fn uExclusive(a:UVertex,b:UVertex,positive:bool)->bool {
+ (b.y>a.y || b.y==a.y && b.x<a.x)==positive
 }
 priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
  let area=uCross(a,b,c.x,c.y)
@@ -142,7 +158,12 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
  let dUdy=dpdy*a.u.to_f64()+dqdy*b.u.to_f64()+drdy*c.u.to_f64()
  let dVdy=dpdy*a.v.to_f64()+dqdy*b.v.to_f64()+drdy*c.v.to_f64()
  let dWdy=dpdy+dqdy+drdy
- let dec=if (s.dp.mode&0xc00)==0xc00 {32i64} else {0}
+ let omitP=uExclusive(b,c,area>0)
+ let omitQ=uExclusive(c,a,area>0)
+ let omitR=uExclusive(a,b,area>0)
+ let constantZ=(s.dp.mode&4)!=0
+ let depth=constantZ || (g.geom&1)!=0
+ let dec=uDepthBias(s,g)
  let aa=(s.dp.mode&8)!=0 && s.dp.size==2
  let eb=if aa {12*((if c.x>=b.x {c.x-b.x} else {b.x-c.x})+(if c.y>=b.y {c.y-b.y} else {b.y-c.y}))} else {0}
  let ec=if aa {12*((if a.x>=c.x {a.x-c.x} else {c.x-a.x})+(if a.y>=c.y {a.y-c.y} else {c.y-a.y}))} else {0}
@@ -155,9 +176,10 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
    let q=uCross(c,a,px,py)
    let r=area-p-q
    if area>0 && (p<0 || q<0 || r<0) || area<0 && (p>0 || q>0 || r>0) {continue}
-   let z=(p*a.z+q*b.z+r*c.z)/area
+   if p==0 && omitP || q==0 && omitQ || r==0 && omitR {continue}
+   let z=if constantZ {uPrimitiveZ(g)} else {(p*a.z+q*b.z+r*c.z)/area}
    let addr=s.dp.zbuf+2*(yy*s.dp.width+xx)
-   if (g.geom&1)!=0 && (s.dp.mode&16)!=0 && z>uhalf(s,addr).to_i64()+dec {continue}
+   if depth && (s.dp.mode&16)!=0 && z>uhalf(s,addr).to_i64()+dec {continue}
    let tex:u64=0xffffffff
    let tex1:u64=0xffffffff
    let lodFrac:u64=0
@@ -204,11 +226,12 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
     let tint=(p*((a.color>>shift)&255).to_i64()+q*((b.color>>shift)&255).to_i64()+r*((c.color>>shift)&255).to_i64())/area
     value|=tint.to_u64()<<shift
    }
-   value=uCombine3(s,g,tex,tex1,value,lodFrac)
-   if uReject(s,g,value) {continue}
+   let shade=value
+   value=uCombine3(s,g,tex,tex1,shade,lodFrac)
+   if uDiscard(s,g,value,xx,yy) {continue}
    if fogged {value=uFog(value,g.fog,(z-32760)*g.fm/32760+g.fo)}
-   value=uBlend(s,xx,yy,value)
-   if (g.geom&1)!=0 && (s.dp.mode&32)!=0 {
+   value=uComposite(s,g,xx,yy,value,shade)
+   if depth && (s.dp.mode&32)!=0 {
     let zv=if z<0 {0u64} else if z>65535 {65535} else {z.to_u64()}
     uputHalf(mut s,addr,zv)
    }
@@ -234,6 +257,17 @@ priv fn uCullList(g:UDraw,first:u64,last:u64)->bool {
  }
  planes!=0
 }
+// Colors and ST here are already transformed. Reapplying lighting or
+// texture scale would change the replacement values.
+priv fn uModifyVertex(mut g:UDraw,a:u64,b:u64)->bool {
+ let i=(a&65535)>>1
+ let field=(a>>16)&255
+ if i>=32 || !g.vertices[i].valid {return false}
+ if field==16 {g.vertices[i].color=b}
+ else if field==20 {g.vertices[i].u=wide16(b>>16);g.vertices[i].v=wide16(b&65535)}
+ else {return false}
+ true
+}
 priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
  let startWork=s.drawWork
  let g=uDrawState()
@@ -258,7 +292,9 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
    s.metrics.embedded+=1;s.dp.commands+=1
    continue
   }
-  if newer && op==3 {
+  if newer && op==2 || version==1 && op==0xb2 {
+   if !uModifyVertex(mut g,a,b) {s.metrics.skipped+=1;s.metrics.last=op}
+  } else if newer && op==3 {
    if uCullList(g,(a&65535)>>1,(b&65535)>>1) {
     if calls.is_empty() {break}
     pc=calls.pop() ?? 0
@@ -336,6 +372,7 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
    g.budget-=area
   } else if op>=0xe6 {
    let id=(b>>24)&7
+   if op==0xee {g.primDepth=b;s.dp.commands+=1;continue}
    if op==0xf8 {g.fog=b;s.dp.commands+=1;continue}
    if op==0xf9 {g.blend=b;s.dp.commands+=1;continue}
    if op==0xfc {g.mux0=a&0xffffff;g.mux1=b;continue}
@@ -408,6 +445,7 @@ priv fn uLook(dir:u64,x:f64,y:f64,z:f64,fallback:f64)->f64 {
 priv fn uBgTexel(s:Ultra,g:UDraw,src:u64,fmt:u64,siz:u64,pal:u64,idx:u64)->u64 {
  if siz==3 {return uram(s,src+idx*4)}
  if siz==2 {
+  if fmt==1 {return uYuvPair(s,src,idx)}
   let c=uhalf(s,src+idx*2)
   if fmt==3 {return (c>>8)*0x01010100+(c&255)}
   return (rgbUltra(c)<<8)|((c&1)*255)
@@ -454,19 +492,35 @@ priv fn uBgDraw(mut s:Ultra,mut g:UDraw,ptr:u64,scaled:bool) {
  s.drawWork+=area
  if s.drawWork>32000000 {s.bad=true;return}
  let copyMode=(s.dp.other&0x200000)!=0
+ let filtered=scaled && !copyMode && (s.dp.other&8192)!=0
  for yy in y0.to_u64()..y1.to_u64() {
   let dy=(yy.to_i64()-frameY).to_u64()
-  let ty=(((imgY<<5)+dy*scaleH)>>10)%imgH
+  let fy=(imgY<<5)+dy*scaleH
+  let ty=(fy>>10)%imgH
   let rowOff=ty*imgW
   for xx in x0.to_u64()..x1.to_u64() {
    let dx=(xx.to_i64()-frameX).to_u64()
-   let tx0=(((imgX<<5)+dx*scaleW)>>10)%imgW
+   let fx=(imgX<<5)+dx*scaleW
+   let tx0=(fx>>10)%imgW
    let tx=if (flip&1)!=0 {imgW-1-tx0} else {tx0}
    let color=uBgTexel(s,g,src,fmt,siz,pal,rowOff+tx)
+   if filtered && ((fx|fy)&992)!=0 {
+    let next=(tx0+1)%imgW
+    let nx=if (flip&1)!=0 {imgW-1-next} else {next}
+    let ny=((ty+1)%imgH)*imgW
+    let x=(fx>>5)&31
+    let y=(fy>>5)&31
+    let q=uBgTexel(s,g,src,fmt,siz,pal,rowOff+nx)
+    let r=uBgTexel(s,g,src,fmt,siz,pal,ny+tx)
+    let far=uBgTexel(s,g,src,fmt,siz,pal,ny+nx)
+    if x==16 && y==16 && (s.dp.other&4096)!=0 {color=uAverage(color,q,r,far)}
+    else {color=uInterpolate(if x+y<=32 {color} else {far},q,r,x,y)}
+   }
    if scaled && !copyMode {
-    color=uCombine3(s,g,color,color,0xffffffff,0)
-    if uReject(s,g,color) {continue}
-    color=uBlend(s,xx,yy,color)
+    if g.mux0!=0 || g.mux1!=0 {color=uCombine3(s,g,color,color,0xffffffff,0)}
+    if uDiscard(s,g,color,xx,yy) {continue}
+    color=uComposite(s,g,xx,yy,color,255)
+    if (color&255)==0 || !uRectDepth(mut s,g,xx,yy) {continue}
    }
    if (color&255)!=0 || !scaled {dpPixel(mut s,xx,yy,color)}
   }

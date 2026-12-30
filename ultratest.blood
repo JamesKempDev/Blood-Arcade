@@ -921,3 +921,127 @@ test "N64 F3DEX2 culling requires a common plane and returns to the caller" {
  uDisplay(mut s,0x6000,2)
  assert s.dp.commands==10
 }
+
+test "N64 translucent adjacent triangles own shared samples once in either winding" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.size=3;s.dp.image=0x200000;s.dp.width=4;s.dp.mode=0x404000
+ let a=UVertex{x:0,y:0,color:0xff000080}
+ let b=UVertex{x:64,y:0,color:0xff000080}
+ let c=UVertex{x:0,y:64,color:0xff000080}
+ let d=UVertex{x:64,y:64,color:0xff000080}
+ for reverse in [false,true] {
+  for i in 0..16 {upoke(mut s,s.dp.image+i*4,0x0000ffff)}
+  if reverse {uRaster(mut s,mut g,c,b,a);uRaster(mut s,mut g,b,c,d)}
+  else {uRaster(mut s,mut g,a,b,c);uRaster(mut s,mut g,d,c,b)}
+  for i in 0..16 {assert uram(s,s.dp.image+i*4)==0x80007fff}
+ }
+}
+test "N64 primitive depth masks Z, honors decal delta and rejects transparent writes" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.size=3;s.dp.image=0x200000;s.dp.zbuf=0x300000;s.dp.mode=0x34
+ s.dp.prim=0xabcd12ff
+ uputHalf(mut s,s.dp.zbuf,100)
+ upoke(mut s,0x6000,0xee000000);upoke(mut s,0x6004,0x80340003)
+ upoke(mut s,0x6008,0xf6004004);upoke(mut s,0x600c,0)
+ upoke(mut s,0x6010,0xdf000000)
+ uDisplay(mut s,0x6000,2)
+ assert uram(s,s.dp.image)==0 && uhalf(s,s.dp.zbuf)==100
+ s.dp.mode|=0xc00
+ uDisplay(mut s,0x6000,2)
+ assert uram(s,s.dp.image)==0xabcd12ff && uhalf(s,s.dp.zbuf)==104
+ s.dp.mode=0x35;s.dp.prim=0xff000000
+ upoke(mut s,0x6004,0x00030000)
+ uDisplay(mut s,0x6000,2)
+ assert uhalf(s,s.dp.zbuf)==104 && uram(s,s.dp.image)==0xabcd12ff
+}
+test "N64 average filter uses all four RGBA samples only at the midpoint" {
+ let s=Ultra{}
+ let g=uDrawState()
+ g.loaded=true;g.swap[1]=true
+ g.tiles[0]=UTile{desc:(4<<21)|(1<<19)|(1<<9),width:2,height:2}
+ g.memory[9]=255
+ s.dp.other=0x2000
+ assert uFilter(s,g,0,16,16)==0
+ s.dp.other=0x3000
+ assert uFilter(s,g,0,16,16)==0x40404040
+ assert uFilter(s,g,0,8,8)==0
+ assert uAverage(0xff000000,0x00ff0000,0x0000ff00,255)==0x40404040
+}
+test "N64 scaled S2DEX images retain fractional offsets and flip filtered samples" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.image=0x200000;s.dp.size=3;s.dp.other=8192
+ upoke(mut s,0x8000,8);upoke(mut s,0x8004,16)
+ upoke(mut s,0x8008,4);upoke(mut s,0x800c,4)
+ upoke(mut s,0x8010,0x10000);upoke(mut s,0x8014,3)
+ upoke(mut s,0x8018,0);upoke(mut s,0x801c,(512<<16)|1024)
+ upoke(mut s,0x10000,0xff0000ff);upoke(mut s,0x10004,0x0000ffff)
+ uBgDraw(mut s,mut g,0x8000,true)
+ assert uram(s,0x200000)==0xff0000ff && uram(s,0x200004)==0x800080ff
+ upoke(mut s,0x8018,1);s.dp.x0=1
+ uBgDraw(mut s,mut g,0x8000,true)
+ assert uram(s,0x200000)==0xff0000ff && uram(s,0x200008)==0xff0000ff
+}
+test "N64 framebuffer source, fog alpha and ordered alpha test are independent" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ g.fog=0x00000080;g.blend=0xff0000ff
+ s.dp.image=0x200000;s.dp.size=3
+ upoke(mut s,s.dp.image,0x0000ffff)
+ s.dp.mode=0x4000|(2<<30)|(1<<26)|(1<<22)
+ assert uComposite(s,g,0,0,0x770000ff,255)==0x80007fff
+ s.dp.mode=0x4000|(2<<26)|(1<<22)
+ assert uComposite(s,g,0,0,0xff0000ff,64)==0x4000bfff
+ s.dp.mode=0x4000|(3<<26)|(1<<22)|(2<<18)
+ assert uComposite(s,g,0,0,0x00ff00ff,255)==0x0000ffff
+ s.dp.mode=3
+ let rejected:u64=0
+ for i in 0..16 {
+  if uDiscard(s,g,128,i&3,i>>2) {rejected+=1}
+  assert uDiscard(s,g,0,i&3,i>>2) && !uDiscard(s,g,255,i&3,i>>2)
+ }
+ assert rejected==8
+}
+test "N64 linear environment mapping clamps poles and separates angle from cosine" {
+ assert uReflect(1.00001,65536,true)==0 && uReflect(0.0-1.00001,65536,true)==32768
+ assert uReflect(0.0,65536,true)==16384
+ assert uReflect(0.5,65536,true)==10922 && uReflect(0.5,65536,false)==24576
+}
+
+test "N64 flat shading and modified vertex colors do not leak into smooth triangles" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.width=4;s.dp.size=3
+ let g=uDrawState()
+ g.newer=true;g.geom=4
+ g.vertices[0]=UVertex{x:0,y:0,valid:true}
+ g.vertices[1]=UVertex{x:64,y:0,color:0x00ff00ff,valid:true}
+ g.vertices[2]=UVertex{x:0,y:64,color:0x0000ffff,valid:true}
+ assert uModifyVertex(mut g,0x02100000,0xff0000ff)
+ assert uModifyVertex(mut g,0x02140002,0xfff00020)
+ assert g.vertices[1].u==0-16 && g.vertices[1].v==32
+ assert !uModifyVertex(mut g,0x02100040,0)
+ uTri(mut s,mut g,0x000204,2)
+ assert uram(s,0x200000)==0xff0000ff && g.vertices[1].color==0x00ff00ff
+ g.geom|=0x200000
+ uTri(mut s,mut g,0x000204,2)
+ assert uram(s,0x200000)==0xbf1f1fff
+}
+test "N64 paired YUV video shares chroma but retains per-pixel brightness" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.depth=2;s.dp.format=1;s.dp.pitch=2;s.dp.texture=0x10000
+ upoke(mut s,0x10000,0x801080e0)
+ assert dpTexel(s,0,0)==0x101010ff && dpTexel(s,1,0)==0xe0e0e0ff
+ assert uBgTexel(s,g,0x10000,1,2,0,1)==0xe0e0e0ff
+ g.tiles[0]=UTile{desc:(1<<21)|(2<<19)|(1<<9),width:2,height:1}
+ uLoadTile(s,mut g,0,4<<12,false)
+ assert uSample(s,g,0,0,0)==0x101010ff && uSample(s,g,0,32,0)==0xe0e0e0ff
+ assert uYuv(240,128,255)>>24==255 && (uYuv(16,0,128)&65535)==255
+}

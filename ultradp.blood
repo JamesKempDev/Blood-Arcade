@@ -51,6 +51,7 @@ priv fn dpTexel(s:Ultra,x:u64,y:u64)->u64 {
  let a=s.dp.texture
  if s.dp.depth==3 {return uram(s,a+index*4)}
  if s.dp.depth==2 {
+  if s.dp.format==1 {return uYuvPair(s,a,index)}
   let v=uhalf(s,a+index*2)
   if s.dp.format==3 {return (v>>8)*0x01010100+(v&255)}
   return (rgbUltra(v)<<8)|((v&1)*255)
@@ -64,6 +65,21 @@ priv fn dpTexel(s:Ultra,x:u64,y:u64)->u64 {
  }
  if s.dp.format==3 {return (v/34)*0x24242400+((v/17)&1)*255}
  v*0x01010101
+}
+// The software depth buffer uses twice the 15-bit integral depth.
+priv fn uPrimitiveZ(g:UDraw)->i64 {((g.primDepth>>15)&65534).to_i64()}
+priv fn uDepthBias(s:Ultra,g:UDraw)->i64 {
+ if (s.dp.mode&0xc00)!=0xc00 {return 0}
+ if (s.dp.mode&4)!=0 {return ((g.primDepth&0x7fff)*2).to_i64()}
+ 32
+}
+priv fn uRectDepth(mut s:Ultra,g:UDraw,x:u64,y:u64)->bool {
+ if (s.dp.mode&4)==0 {return true}
+ let addr=s.dp.zbuf+2*(s.dp.width*y+x)
+ let z=uPrimitiveZ(g)
+ if (s.dp.mode&16)!=0 && z>uhalf(s,addr).to_i64()+uDepthBias(s,g) {return false}
+ if (s.dp.mode&32)!=0 {uputHalf(mut s,addr,z.to_u64())}
+ true
 }
 priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
  let left=(b>>14)&1023
@@ -87,7 +103,10 @@ priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
      let p=y*s.dp.width+x
      if s.dp.size==3 {upoke(mut s,s.dp.image+4*p,s.dp.fill)}
      else {uputHalf(mut s,s.dp.image+2*p,s.dp.fill>>((1-(p&1))*16))}
-    } else {let color=uBlend(s,x,y,s.dp.prim);dpPixel(mut s,x,y,color)}
+    } else if !uDiscard(s,g,s.dp.prim,x,y) && uRectDepth(mut s,g,x,y) {
+     let color=uComposite(s,g,x,y,s.dp.prim,255)
+     dpPixel(mut s,x,y,color)
+    }
    } else {
     let dx=(x-left).to_i64()
     let dy=(y-top).to_i64()
@@ -99,8 +118,9 @@ priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
      let id1=(id+1)&7
      let color1=if uUsesTex1(g,s.dp.other) && g.tiles[id1].desc!=0 {if (s.dp.other&0x202000)==0x2000 {uFilter(s,g,id1,u,v)} else {uSample(s,g,id1,u,v)}} else {color}
      color=uCombine2(s,g,color,color1,0xffffffff)
-     if uReject(s,g,color) {continue}
-     color=uBlend(s,x,y,color)
+     if uDiscard(s,g,color,x,y) {continue}
+     color=uComposite(s,g,x,y,color,255)
+     if (color&255)==0 || !uRectDepth(mut s,g,x,y) {continue}
     }
     if (color&255)!=0 {dpPixel(mut s,x,y,color)}
    }
@@ -179,7 +199,10 @@ priv fn dpList(mut s:Ultra,end:u64) {
    let c=dpValue(s,at+8)
    let d=dpValue(s,at+12)
    dpRect(mut s,g,a,b,c,d,op)
-  } else if op>=8 && op<=15 {dpTriangle(mut s,at,op)}
+  } else if op==46 {g.primDepth=b}
+  else if op==56 {g.fog=b}
+  else if op==57 {g.blend=b}
+  else if op>=8 && op<=15 {dpTriangle(mut s,at,op)}
   else {dpSetting(mut s,op,a,b)}
   at+=n;s.dp.commands+=1;work+=1
  }

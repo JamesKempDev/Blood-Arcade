@@ -75,7 +75,7 @@ priv fn uPacketDraw(mut s:Ultra,mut g:UDraw,w:Vec<u64>) {
     tex=if (s.dp.other&8192)!=0 {uFilter(s,g,tile,u,v)} else {uSample(s,g,tile,u,v)}
    }
    let color=uCombine(s,g,tex,shade)
-   if !uReject(s,g,color) {color=uBlend(s,x,y,color);dpPixel(mut s,x,y,color)}
+   if !uDiscard(s,g,color,x,y) && uRectDepth(mut s,g,x,y) {color=uComposite(s,g,x,y,color,shade);dpPixel(mut s,x,y,color)}
    for j in 0..7 {curr[j]+=setup[8+j]}
   }
  }

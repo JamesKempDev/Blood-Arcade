@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.6 for Windows x64
+# Blood Arcade 0.21.7 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -167,6 +167,10 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 2. Start with the defaults. Arrows control the D-pad, WASD the stick, X and Z the A and B buttons, Shift the Z trigger, Enter Start and Q / E the shoulders. The number keys 1–4 are C Up, Down, Left and Right. **F6** remaps them. On a controller use the left stick or D-pad, A, B, Start and the left trigger for Z.
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
+
+**0.21.7 graphics update**. Shared edges on translucent triangles now blend once. The N64 renderer handles more framebuffer and fog blends, primitive depth for shadows and decals, flat shading, angular reflection mapping, and changes to vertex colours and texture coordinates. Scaled backgrounds keep fractional texture positions. The player also supports four-sample averaging and paired YUV video textures.
+
+To check a scene, look at water, reflections, shadows on sloping ground, and transitions between gameplay and menus. Press **F8** and record a short sequence if something looks wrong. A changed video checksum is expected when the renderer changes. Alpha dithering, depth precision and YUV conversion remain approximations.
 
 **0.21.6 update**. The core now checks more CPU exceptions, handles additional vector comparisons and display list culling, recognises S2DEX2 tasks and delays cartridge DMA completion. Timing is still approximate. Use F8 to save a repeatable test case.
 

@@ -2,9 +2,11 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.6, 30 December 2026)
+## Where things stand (0.21.7, 30 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
+- 0.21.7 on feature/n64-graphics-0.21.7 follows 6869393. N64 changes cover shared edges, primitive depth, framebuffer blending, generated texture coordinates, flat shading, vertex edits, midpoint filtering, scaled backgrounds and paired YUV. See CLAUDE.md for test coverage and limits. Keep comparison runs private and use explicit 0.21.6 run IDs for comparisons with that release.
+- 0.21.7 passed 301 release tests, check and lint. All 16 demos and the previous Ion Run recording matched 0.21.6. Both N64 commercial startup runs changed video checksums with identical audio. Check water, shadows, cutscenes and reflections during actual play before claiming a visual improvement for a specific game.
 - 0.21.6 on feature/regression-0.21.6 follows local 877c0ad. No merge with the separate main. See CLAUDE.md for N64 alignment, overflow, traps, PI completion, RSP comparison and F3DEX2 culling changes. PI copies remain eager.
 - F8 → Keep case saves a private checkpoint and input trace. Test demos and Test Games start the universal runner in regression.blood. Use the demos by default. Keep Regression/ private and out of commits and packages. Its reports contain paths and screenshots, unlike F12. Check the last completed run for regressions and inspect changed images. A running status alone cannot verify gameplay.
 - All 293 release tests passed with clean check and lint. Windows demo tests matched across all 16 systems twice at 120 frames. F8 export and background replay matched on Ion Run. Ocarina of Time ran 1,320 frames and GoldenEye ran 2,200 from cold starts with zero skipped display commands and zero short audio frames. Test longer gameplay and audio next.
