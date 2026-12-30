@@ -655,6 +655,60 @@ test "N64 VI divot filter removes 1-pixel polygon seam pinholes while keeping HU
  assert (s.pixels[5*320+11].to_u64()&255)<64
  assert (s.pixels[5*320+31].to_u64()&255)==255
 }
+test "N64 COP1 instructions trap with Coprocessor Unusable when CU1 is clear" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ // Clear CU1 (bit 29) and execute LWC1 $f2, 0($at) at 0x80005000.
+ s.cp[12]&=0xdfffffff
+ s.r[1]=0x80000000
+ s.pc=0x80005000;s.next=0x80005004;s.delay=false
+ upoke(mut s,0x5000,0xc4220000) // LWC1 $f2, 0($at)
+ ustep(mut s)
+ assert s.pc==0x80000180
+ assert s.cp[14]==0x80005000
+ assert ((s.cp[13]>>2)&31)==11 && ((s.cp[13]>>28)&3)==1
+ // Re-enabling CU1 lets the same instruction succeed without trapping.
+ s.cp[12]=(s.cp[12]&0xfffffffd)|0x20000000
+ s.pc=0x80005000;s.next=0x80005004
+ upoke(mut s,0,0x3f800000)
+ ustep(mut s)
+ assert s.pc==0x80005004 && (s.fp[2]&0xffffffff)==0x3f800000
+}
+test "N64 LOD mipmapping selects coarser mip tiles and trilinearly blends with LOD_FRACTION" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.width=320;s.dp.size=3;s.dp.x0=0;s.dp.y0=0;s.dp.x1=320;s.dp.y1=240
+ s.dp.other=(1<<20)|0x10000 // 2-cycle + G_TL_LOD
+ let g=uDrawState()
+ g.loaded=true;g.tex=true;g.tile=0;g.levels=2
+ // Tile 0 (red) at TMEM 0, Tile 1 (green) at TMEM 1, Tile 2 (blue) at TMEM 2 (RGBA16).
+ g.tiles[0]=UTile{desc:(2<<19)|0,width:1,height:1}
+ g.tiles[1]=UTile{desc:(2<<19)|1,width:1,height:1}
+ g.tiles[2]=UTile{desc:(2<<19)|2,width:1,height:1}
+ g.memory[0]=0xf8;g.memory[1]=0x01 // red
+ g.memory[8]=0x07;g.memory[9]=0xc1 // green
+ g.memory[16]=0x00;g.memory[17]=0x3f // blue
+ // Cycle 1: (TEX1 - TEX0) * LOD_FRACTION(13) + TEX0; Cycle 2: PASS2 (COMBINED).
+ g.mux0=(2<<20)|(13<<15)|(7<<12)|(7<<9)|(15<<5)|31
+ g.mux1=(1<<28)|(1<<15)|(7<<12)|(1<<9)|(15<<24)|(7<<21)|(7<<18)|(0<<6)|(7<<3)|0
+ // 1 texel/pixel (10 px wide, du = 10*32 = 320): pure red (level 0).
+ let a0=UVertex{x:160,y:160,z:100,u:0,v:0,color:0xffffffff,valid:true}
+ let b0=UVertex{x:320,y:160,z:100,u:320,v:0,color:0xffffffff,valid:true}
+ let c0=UVertex{x:160,y:320,z:100,u:0,v:320,color:0xffffffff,valid:true}
+ uRaster(mut s,mut g,a0,b0,c0)
+ assert uram(s,0x200000+4*(320*12+12))==0xff0000ff
+ // 3 texels/pixel (du = 960): halfway between level 1 (green) and level 2 (blue).
+ let b1=UVertex{x:320,y:160,z:100,u:960,v:0,color:0xffffffff,valid:true}
+ let c1=UVertex{x:160,y:320,z:100,u:0,v:960,color:0xffffffff,valid:true}
+ uRaster(mut s,mut g,a0,b1,c1)
+ let mid=uram(s,0x200000+4*(320*12+12))
+ assert ((mid>>24)&255)==0 && ((mid>>16)&255)>=120 && ((mid>>16)&255)<=136 && ((mid>>8)&255)>=120 && ((mid>>8)&255)<=136
+ // 6 texels/pixel (du = 1920): clamped to coarsest mip level 2 (pure blue).
+ let b2=UVertex{x:320,y:160,z:100,u:1920,v:0,color:0xffffffff,valid:true}
+ let c2=UVertex{x:160,y:320,z:100,u:0,v:1920,color:0xffffffff,valid:true}
+ uRaster(mut s,mut g,a0,b2,c2)
+ assert uram(s,0x200000+4*(320*12+12))==0x0000ffff
+}
 test "N64 combiner PRIM_LOD_FRAC uses G_SETPRIMCOLOR fraction in color and alpha" {
  let s=Ultra{}
  assert loadUltra(mut s,ultraDemo())

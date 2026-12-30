@@ -8,7 +8,7 @@ priv struct UDraw {
  model:Vec<f64> = [],projection:Vec<f64> = [],models:Vec<Vec<f64>> = [],
  cx:f64=160.0,cy:f64=120.0,sx:f64=160.0,sy:f64=120.0,
  us:i64=65535,vs:i64=65535,tex:bool=false,geom:u64=0,
- newer:bool=false,tile:u64=0,tiles:Vec<UTile> = [],memory:Vec<u8> = [],swap:Vec<bool> = [],palette:Vec<u64> = [],loaded:bool=false,
+ newer:bool=false,tile:u64=0,levels:u64=0,tiles:Vec<UTile> = [],memory:Vec<u8> = [],swap:Vec<bool> = [],palette:Vec<u64> = [],loaded:bool=false,
  lights:Vec<u64> = [],dirs:Vec<u64> = [],lightCount:u64=8,mux0:u64=0,mux1:u64=0,
  lookX:u64=0,lookY:u64=0,fog:u64=0,fm:i64=0,fo:i64=0,blend:u64=0,
  budget:u64=8000000
@@ -127,7 +127,21 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
  let filter=g.tex && (s.dp.other&0x3000)>=0x2000
  if filter {s.metrics.filtered+=1}
  let tile1=(g.tile+1)&7
- let multi=g.tex && uUsesTex1(g,s.dp.other) && g.tiles[tile1].desc!=0
+ let lodOn=g.tex && (s.dp.other&0x10000)!=0 && g.levels>0
+ let usesTex1=uUsesTex1(g,s.dp.other)
+ let multi=g.tex && usesTex1 && g.tiles[tile1].desc!=0
+ let dpdx=if lodOn {(0-16*(c.y-b.y)).to_f64()*a.inv} else {0.0}
+ let dqdx=if lodOn {(0-16*(a.y-c.y)).to_f64()*b.inv} else {0.0}
+ let drdx=if lodOn {(0-16*(b.y-a.y)).to_f64()*c.inv} else {0.0}
+ let dpdy=if lodOn {(16*(c.x-b.x)).to_f64()*a.inv} else {0.0}
+ let dqdy=if lodOn {(16*(a.x-c.x)).to_f64()*b.inv} else {0.0}
+ let drdy=if lodOn {(16*(b.x-a.x)).to_f64()*c.inv} else {0.0}
+ let dUdx=dpdx*a.u.to_f64()+dqdx*b.u.to_f64()+drdx*c.u.to_f64()
+ let dVdx=dpdx*a.v.to_f64()+dqdx*b.v.to_f64()+drdx*c.v.to_f64()
+ let dWdx=dpdx+dqdx+drdx
+ let dUdy=dpdy*a.u.to_f64()+dqdy*b.u.to_f64()+drdy*c.u.to_f64()
+ let dVdy=dpdy*a.v.to_f64()+dqdy*b.v.to_f64()+drdy*c.v.to_f64()
+ let dWdy=dpdy+dqdy+drdy
  let dec=if (s.dp.mode&0xc00)==0xc00 {32i64} else {0}
  let aa=(s.dp.mode&8)!=0 && s.dp.size==2
  let eb=if aa {12*((if c.x>=b.x {c.x-b.x} else {b.x-c.x})+(if c.y>=b.y {c.y-b.y} else {b.y-c.y}))} else {0}
@@ -146,16 +160,43 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
    if (g.geom&1)!=0 && (s.dp.mode&16)!=0 && z>uhalf(s,addr).to_i64()+dec {continue}
    let tex:u64=0xffffffff
    let tex1:u64=0xffffffff
+   let lodFrac:u64=0
    if g.tex {
     let pa=p.to_f64()*a.inv
     let pb=q.to_f64()*b.inv
     let pc=r.to_f64()*c.inv
     let total=pa+pb+pc
     if total==0.0 {continue}
-    let u=((pa*a.u.to_f64()+pb*b.u.to_f64()+pc*c.u.to_f64())/total).to_i64()
-    let v=((pa*a.v.to_f64()+pb*b.v.to_f64()+pc*c.v.to_f64())/total).to_i64()
-    tex=if filter {uFilter(s,g,g.tile,u,v)} else {uSample(s,g,g.tile,u,v)}
-    tex1=if multi {if filter {uFilter(s,g,tile1,u,v)} else {uSample(s,g,tile1,u,v)}} else {tex}
+    let invT=1.0/total
+    let uF=(pa*a.u.to_f64()+pb*b.u.to_f64()+pc*c.u.to_f64())*invT
+    let vF=(pa*a.v.to_f64()+pb*b.v.to_f64()+pc*c.v.to_f64())*invT
+    let u=uF.to_i64()
+    let v=vF.to_i64()
+    if lodOn {
+     let ux=(dUdx-uF*dWdx)*invT
+     let vx=(dVdx-vF*dWdx)*invT
+     let uy=(dUdy-uF*dWdy)*invT
+     let vy=(dVdy-vF*dWdy)*invT
+     let ax=if ux<0.0 {0.0-ux} else {ux}
+     let bx=if vx<0.0 {0.0-vx} else {vx}
+     let ay=if uy<0.0 {0.0-uy} else {uy}
+     let by=if vy<0.0 {0.0-vy} else {vy}
+     let m1=if ax>bx {ax} else {bx}
+     let m2=if ay>by {ay} else {by}
+     let rho=(if m1>m2 {m1} else {m2})/32.0
+     let level:u64=0
+     let scale=1.0
+     while level<g.levels && rho>=scale*2.0 && g.tiles[(g.tile+level+1)&7].desc!=0 {level+=1;scale*=2.0}
+     let t0=(g.tile+level)&7
+     let hasNext=level<g.levels && g.tiles[(g.tile+level+1)&7].desc!=0
+     let t1=if hasNext {(g.tile+level+1)&7} else {t0}
+     lodFrac=if rho<=scale || !hasNext {0u64} else {let f=((rho-scale)/scale*255.0).to_u64();if f>255 {255} else {f}}
+     tex=if filter {uFilter(s,g,t0,u,v)} else {uSample(s,g,t0,u,v)}
+     tex1=if usesTex1 && t1!=t0 {if filter {uFilter(s,g,t1,u,v)} else {uSample(s,g,t1,u,v)}} else {tex}
+    } else {
+     tex=if filter {uFilter(s,g,g.tile,u,v)} else {uSample(s,g,g.tile,u,v)}
+     tex1=if multi {if filter {uFilter(s,g,tile1,u,v)} else {uSample(s,g,tile1,u,v)}} else {tex}
+    }
    }
    let value:u64=0
    for j in 0..4 {
@@ -163,7 +204,7 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
     let tint=(p*((a.color>>shift)&255).to_i64()+q*((b.color>>shift)&255).to_i64()+r*((c.color>>shift)&255).to_i64())/area
     value|=tint.to_u64()<<shift
    }
-   value=uCombine2(s,g,tex,tex1,value)
+   value=uCombine3(s,g,tex,tex1,value,lodFrac)
    if uReject(s,g,value) {continue}
    if fogged {value=uFog(value,g.fog,(z-32760)*g.fm/32760+g.fo)}
    value=uBlend(s,xx,yy,value)
@@ -244,7 +285,7 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
   } else if op==0xd9 {g.geom=(g.geom&(a&0xffffff))|b}
   else if op==0xb6 {g.geom&=0xffffffff^b}
   else if op==0xb7 {g.geom|=b}
-  else if op==0xbb || op==0xd7 {g.tile=(a>>8)&7;g.tex=(a&255)!=0;g.us=(b>>16).to_i64();g.vs=(b&65535).to_i64()}
+  else if op==0xbb || op==0xd7 {g.tile=(a>>8)&7;g.levels=(a>>11)&7;g.tex=(a&255)!=0;g.us=(b>>16).to_i64();g.vs=(b&65535).to_i64()}
   else if op==0xbf {uTri(mut s,mut g,b,div)}
   else if op==5 && newer {uTri(mut s,mut g,a,2)}
   else if op==0xb1 && version==0 {
