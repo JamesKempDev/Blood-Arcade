@@ -65,6 +65,7 @@ priv fn hostSample(mut v:Vitals,m:Meter,sound:Stream,now:u64,work:u64) {
 
 // Record resolved controls after remapping, swapping and turbo. A replay
 // owns its machine. Neither the live timeline nor the save writers see it.
+@derive(std.Json)
 priv struct TraceFrame {
  one:u64=0,two:u64=0,clock:u64=0,left:u64=0,right:u64=0,
  x:u64=999,y:u64=999,trigger:u64=0,
@@ -157,8 +158,8 @@ priv fn reportText(l:Lab,s:Session)->str {
  let extra=if s.kind==.N64 {
   let stats=s.ultra.metrics
   let delay=(s.ultra.samples.len()-s.ultra.soundAt)*1000/65536
-  "N64 CPU opcode class: ${s.ultra.opcode>>26} | Cause: ${s.ultra.cp[13]} | EPC: ${s.ultra.cp[14]}\nSP PC: ${s.ultra.rsp.pc} | SP status: ${s.ultra.io[4]} | Unknown SP opcode class: ${s.ultra.rsp.invalid>>26}\nGraphics tasks: ${s.ultra.graphics} | Audio tasks (high-level / SP): ${s.ultra.audioTasks} / ${stats.audioSp}\nAudio DMA: ${stats.dma} | Pending stereo: $delay ms | Short frames: ${stats.shortFrames} | Queue trims: ${stats.overruns}\nTriangles (clipped / filtered / fogged / embedded): ${stats.clipped} / ${stats.filtered} / ${stats.fog} / ${stats.embedded}\nSkipped display commands: ${stats.skipped} | Last opcode: ${stats.last}\nRDP commands: ${s.ultra.dp.commands} | Last unsupported RDP opcode: ${s.ultra.dp.unknown}\nVI origin: ${s.ultra.io[129]} | Interrupts: ${s.ultra.irq} / ${s.ultra.mask}\n"} else {""}
- "Blood Arcade 0.21.4\nSystem: ${s.system}\nRating: ${ratingName(l.rating)}\nStatus: ${health(v,s)}\nFrame: ${s.frames}\nMain PC (decimal): ${programAddress(s)}\nImage: ${s.width} x ${s.height}\nFPS: ${v.fps/10}.${v.fps%10}\nSpeed: ${v.speed}%\nCPU (one logical core = 100%): ${v.cpu}%\nAudio: ${soundRate(s)} Hz, peak ${v.peak}%, queued ${v.queued} blocks, device failed ${v.failed}\nRecent PC samples:$history\nStatic frames: ${v.still}\nRepeated PC samples: ${v.looping}\nTrace frames: ${l.frames.len()}\nReplay: ${l.result}\n$extra"
+  "N64 instruction: ${s.ultra.opcode} | SP unsupported word: ${s.ultra.rsp.invalid} | PI busy: ${uread(s.ultra,0x4600010)&1}\nN64 CPU opcode class: ${s.ultra.opcode>>26} | Cause: ${s.ultra.cp[13]} | EPC: ${s.ultra.cp[14]}\nSP PC: ${s.ultra.rsp.pc} | SP status: ${s.ultra.io[4]} | Unknown SP opcode class: ${s.ultra.rsp.invalid>>26}\nGraphics tasks: ${s.ultra.graphics} | Audio tasks (high-level / SP): ${s.ultra.audioTasks} / ${stats.audioSp}\nAudio DMA: ${stats.dma} | Pending stereo: $delay ms | Short frames: ${stats.shortFrames} | Queue trims: ${stats.overruns}\nTriangles (clipped / filtered / fogged / embedded): ${stats.clipped} / ${stats.filtered} / ${stats.fog} / ${stats.embedded}\nSkipped display commands: ${stats.skipped} | Last opcode: ${stats.last}\nRDP commands: ${s.ultra.dp.commands} | Last unsupported RDP opcode: ${s.ultra.dp.unknown}\nVI origin: ${s.ultra.io[129]} | Interrupts: ${s.ultra.irq} / ${s.ultra.mask}\n"} else {""}
+ "Blood Arcade 0.21.7\nSystem: ${s.system}\nRating: ${ratingName(l.rating)}\nStatus: ${health(v,s)}\nFrame: ${s.frames}\nMain PC (decimal): ${programAddress(s)}\nImage: ${s.width} x ${s.height}\nFPS: ${v.fps/10}.${v.fps%10}\nSpeed: ${v.speed}%\nCPU (one logical core = 100%): ${v.cpu}%\nAudio: ${soundRate(s)} Hz, peak ${v.peak}%, queued ${v.queued} blocks, device failed ${v.failed}\nRecent PC samples:$history\nStatic frames: ${v.still}\nRepeated PC samples: ${v.looping}\nTrace frames: ${l.frames.len()}\nReplay: ${l.result}\n$extra"
 }
 priv fn writeReport(mut l:Lab,s:Session) needs {std.sys.Fs} {
  let path="Diagnostics.local.txt"
@@ -194,6 +195,9 @@ priv fn labView(mut l:Lab,mut s:Session,p:Pen,k:u64,e:u32,key:str) needs {Win,st
  box(d,0,0,1100,700,0,0x101119)
  label(d,52,32,32,0xffffff,"Diagnostics")
  label(d,272,46,16,0xaaaac1,s.system)
+ if btn(p,463,33,162,"Test results",false) {
+  if (try std.sys.Fs.make_dir_all("Regression")).is_ok() {let _=Win.openPath(0,c"open",std.bytes.of_str("Regression\0"),0,0,1)}
+ }
  if btn(p,638,33,215,"Save report     F12",true) || k==123 {writeReport(mut l,s)}
  if btn(p,868,33,175,"Back     Esc / B",false) || k==27 || k==119 || (e&PAD_B)!=0 {
   if !l.trial.is_empty() {l.result="Playback cancelled";l.trial=[]}
@@ -234,8 +238,17 @@ priv fn labView(mut l:Lab,mut s:Session,p:Pen,k:u64,e:u32,key:str) needs {Win,st
   if (try std.sys.Fs.write_atomic("$key.rating",std.bytes.of_str(ratingName(next)))).is_ok() {l.rating=next;l.message="Rating saved in Library details."}
   else {l.message="Could not save rating."}
  }
- label(d,54,609,16,0xff9db0,l.result)
- label(d,54,640,16,0xc3c4db,if l.message.is_empty() {"F8 returns here. Replay checks video, audio and CPU position on a private copy. Recordings last for this session."} else {l.message.clone()})
+ if btn(p,568,602,162,"Keep case    5",false) || k==53 {
+  if !busy {l.message=if keepCase(mut l) ?? false {"Test case saved locally in Regression/Cases."} else {"Stop recording first, or check write access."}}
+ }
+ if btn(p,738,602,148,"Test demos  6",false) || k==54 {
+  l.message=if runChild("--regress demos 120 120",0)==0 {"Running demos in background. See Regression/latest-demos.txt."} else {"Could not start the demo suite."}
+ }
+ if btn(p,894,602,151,"Test Games  7",false) || k==55 {
+  l.message=if runChild("--regress Games 600 600",0)==0 {"Running local Games in background. See Regression/latest-local.txt."} else {"Could not start the local suite."}
+ }
+ label(d,54,609,16,0xff9db0,clip(l.result,53))
+ label(d,54,640,16,0xc3c4db,if l.message.is_empty() {"F8 returns here. Replay checks video, audio and CPU position on a private copy. Keep test case saves a private checkpoint and inputs."} else {l.message.clone()})
 }
 test "diagnostic replay agrees on every system without mutating the original" {
  let names=systemNames()

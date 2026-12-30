@@ -53,7 +53,10 @@ priv fn uClip(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
   temp.clear()
   for cur in polygon {
    let e=uDistance(cur,k)
-   if (d<0.0)!=(e<0.0) {temp.push(uIntersect(prev,cur,d/(d-e)))}
+   if (d<0.0)!=(e<0.0) {
+    let hit=if d<0.0 {uIntersect(cur,prev,e/(e-d))} else {uIntersect(prev,cur,d/(d-e))}
+    temp.push(move hit)
+   }
    if e>=0.0 {temp.push(cur.clone())}
    prev=cur.clone();d=e
   }

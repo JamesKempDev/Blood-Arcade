@@ -7,11 +7,6 @@ priv fn ultraProbe(s:Ultra,mut g:UDraw,filter:bool,u:i64,v:i64)->u64 {
  pipeTexture(s,mut g,mut p,u,v)
  p.src[1]
 }
-priv fn ultraMix(s:Ultra,mut g:UDraw,tex:u64,shade:u64)->u64 {
- let p=uPipe(s,mut g,0,true,false)
- p.src[1]=tex
- pipeColourOf(mut p,shade)
-}
 priv fn ultraSlab(z:f64,color:u64)->[UVertex;3] {
  [UVertex{x:0,y:0,z,color,valid:true},UVertex{x:3200,y:0,z:z+900.0,color,valid:true},UVertex{x:0,y:3200,z:z+400.0,color,valid:true}]
 }
@@ -92,7 +87,11 @@ test "N64 PI copy, mask set and clear, VI exception and controller ports" {
  uwrite(mut s,0x4600000,0x40000)
  uwrite(mut s,0x4600004,0x10000000)
  uwrite(mut s,0x460000c,15)
- assert uram(s,0x40000)==0x80371240 && s.irq==16
+ assert uram(s,0x40000)==0x80371240 && s.irq==0 && uread(s,0x4600010)==1
+ piElapsed(mut s,39)
+ assert s.irq==0
+ piElapsed(mut s,1)
+ assert s.irq==16 && uread(s,0x4600010)==8
  uwrite(mut s,0x4600010,2)
  assert s.irq==0
  uwrite(mut s,0x430000c,128)
@@ -240,8 +239,7 @@ test "N64 bounds excessive device work and reports the reason" {
  let s=Session{}
  assert bootAs(mut s,ultraDemo(),"Nintendo 64")
  s.ultra.drawWork=32000000
- let idle=UDraw{}
- dpRect(mut s.ultra,mut idle,0xf6000000|(128<<14)|(120<<2),0,0,0,54)
+ dpRect(mut s.ultra,UDraw{},0xf6000000|(128<<14)|(120<<2),0,0,0,54)
  assert s.ultra.bad
  s.fault=true
  assert health(Vitals{},s)=="Device work limit"
@@ -289,10 +287,10 @@ test "N64 load block survives source changes and signed tile wrapping" {
  g.tiles[0].width=2;g.tiles[0].flags=0x10
  uLoadTile(s,mut g,0,0x07001000,true)
  upoke(mut s,0x8000,0)
- assert ultraProbe(s,mut g,false,0,0)==0xff0000ff
- assert ultraProbe(s,mut g,false,0-32,0)==0x00ff00ff
- assert uWrap(2,2,0x110)==1 && uWrap(3,2,0x110)==0
- assert uWrap(0-1,2,0x210)==0 && uWrap(2,2,0x210)==1
+ assert uSample(s,g,0,0,0)==0xff0000ff
+ assert uSample(s,g,0,0-32,0)==0x00ff00ff
+ assert uCoord(64,0,2,0x110)==1 && uCoord(96,0,2,0x110)==0
+ assert uCoord(0-32,0,2,0x210)==0 && uCoord(64,0,2,0x210)==1
 }
 test "N64 ambient and directional light modulate the texture combiner" {
  let g=uDrawState()
@@ -301,7 +299,7 @@ test "N64 ambient and directional light modulate the texture combiner" {
  assert uLit(g,0.0,0.0,1.0,255)==0xff5050ff
  assert uLit(g,0.0,0.0,0.0-1.0,255)==0x102030ff
  g.mux0=(1<<5)|4;g.mux1=(15<<24)|(7<<6)|(7<<18)|1
- assert ultraMix(Ultra{},mut g,0x808080ff,0xff0000ff)==0x800000ff
+ assert uCombine(Ultra{},g,0x808080ff,0xff0000ff)==0x800000ff
 }
 
 test "N64 thin strips consume their clipped area and allow later commands" {
@@ -325,12 +323,10 @@ test "N64 two cycle combined shade and translucent overlays" {
  let g=uDrawState()
  g.mux0=(31<<15)|(7<<9)|4
  g.mux1=(15<<24)|(7<<18)|(1<<15)|(1<<9)|(7<<6)
- assert ultraMix(s,mut g,0x804020ff,0xff00ffff)==0x800020ff
+ assert uCombine(s,g,0x804020ff,0xff00ffff)==0x800020ff
  s.dp.image=0x8000;s.dp.mode=0x4000;s.dp.size=3
  upoke(mut s,0x8000,0x0000ffff)
- let pipe=uPipe(s,mut g,0,false,false)
- pipeWrite(mut s,pipe,0,0xff000080)
- assert uram(s,0x8000)==0x80007fff
+ assert uBlend(s,0,0,0xff000080)==0x80007fff
 }
 
 test "N64 palette loads honour both source coordinates and retain separate CI banks" {
@@ -347,15 +343,15 @@ test "N64 palette loads honour both source coordinates and retain separate CI ba
  upoke(mut s,0x810c,0xf80107c1)
  uPalette(s,mut g,(8<<12)|16,(7<<24)|(12<<12)|16)
  upoke(mut s,0x810c,0)
- assert ultraProbe(s,mut g,false,0,0)==0xff0000ff
- assert ultraProbe(s,mut g,false,32,0)==0x00ff00ff
+ assert uSample(s,g,0,0,0)==0xff0000ff
+ assert uSample(s,g,0,32,0)==0x00ff00ff
  g.tiles[7].desc=256
  upoke(mut s,0x8100,0x80400001)
  uPalette(s,mut g,0,7<<24)
  assert g.palette[16]==0xf801
  g.tiles[0].desc=(2<<21)|(1<<19)
- g.memory[0]=0;s.dp.other=0xc000;uStale(mut g)
- assert ultraProbe(s,mut g,false,0,0)==0x80808040
+ g.memory[0]=0;s.dp.other=0xc000
+ assert uSample(s,g,0,0,0)==0x80808040
 }
 test "N64 block DXT distinguishes preswapped rows from linear rows" {
  let s=Ultra{}
@@ -368,12 +364,12 @@ test "N64 block DXT distinguishes preswapped rows from linear rows" {
  upoke(mut s,0x8008,0xf8010001)
  upoke(mut s,0x800c,0x07c10001)
  uLoadTile(s,mut g,0,(7<<24)|(7<<12),true)
- assert ultraProbe(s,mut g,false,0,0)==0x0000ffff
- assert ultraProbe(s,mut g,false,0,32)==0x00ff00ff
- assert ultraProbe(s,mut g,false,64,32)==0xff0000ff
+ assert uSample(s,g,0,0,0)==0x0000ffff
+ assert uSample(s,g,0,0,32)==0x00ff00ff
+ assert uSample(s,g,0,64,32)==0xff0000ff
  uLoadTile(s,mut g,0,(7<<24)|(7<<12)|2048,true)
- assert ultraProbe(s,mut g,false,0,32)==0xff0000ff
- assert ultraProbe(s,mut g,false,64,32)==0x00ff00ff
+ assert uSample(s,g,0,0,32)==0xff0000ff
+ assert uSample(s,g,0,64,32)==0x00ff00ff
 }
 
 test "N64 instruction page cache follows TLB rewrites and address space switches" {
@@ -450,20 +446,19 @@ test "N64 three point filtering respects tile origin, shifts and mirrored seams"
  g.swap[1]=true // This generated second row is in linear order.
  g.memory[1]=128;g.memory[8]=64;g.memory[9]=255
  let s=Ultra{}
- assert ultraProbe(s,mut g,true,8,8)==0x30303030
- assert ultraProbe(s,mut g,true,24,24)==0xb0b0b0b0
+ assert uFilter(s,g,0,8,8)==0x30303030
+ assert uFilter(s,g,0,24,24)==0xb0b0b0b0
  g.tiles[0].left=8;g.tiles[0].flags=0x111
- assert ultraProbe(s,mut g,true,48,0)==0x40404040
- assert ultraProbe(s,mut g,true,112,0)==0x80808080
+ assert uFilter(s,g,0,48,0)==0x40404040
+ assert uFilter(s,g,0,112,0)==0x80808080
 }
 test "N64 fog preserves coverage and alpha compare uses the blend threshold" {
  assert uFog(0xff00007f,0x0000ffff,128)==0x7f00807f
  assert uFog(0x12345680,0xff0000ff,300)==0xff000080
  let s=Ultra{}
- let g=uDrawState()
+ let g=UDraw{}
  g.blend=128;s.dp.mode=1
- let pipe=uPipe(s,mut g,0,false,false)
- assert pipeReject(pipe,127) && !pipeReject(pipe,128)
+ assert uReject(s,g,127) && !uReject(s,g,128)
  assert loadUltra(mut s,ultraDemo())
  upoke(mut s,0x6000,0xf8000000);upoke(mut s,0x6008,0xf9000000)
  upoke(mut s,0x6010,0xb8000000)
@@ -498,6 +493,572 @@ test "N64 diagnostics distinguish audio fallback and DMA from graphics work" {
  let text=reportText(Lab{},s)
  assert text.contains("Audio tasks (high-level / SP): 0 / 1")
  assert text.contains("Pending stereo: 0 ms") && text.contains("Skipped display commands")
+}
+test "N64 RGBA32 tile loads advance by full row stride and honour TMEM offset" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.texture=0x8000;s.dp.pitch=4;s.dp.depth=3
+ let colors:Vec<u64> = [0x112233ff,0x445566ff,0x778899ff,0xaabbccff,0x102030ff,0x405060ff,0x708090ff,0xa0b0c0ff]
+ for i in 0..8 {upoke(mut s,0x8000+i*4,colors[i])}
+ g.tiles[0].desc=(3<<19)|(1<<9)|4
+ g.tiles[0].width=4;g.tiles[0].height=2
+ uLoadTile(s,mut g,0,(12<<12)|4,false)
+ for y in 0..2 {
+  for x in 0..4 {assert uSample(s,g,0,(x*32).to_i64(),(y*32).to_i64())==colors[y*4+x]}
+ }
+}
+test "N64 F3DEX2 movemem lookat updates vectors without skipping commands" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ upoke(mut s,0x7008,0x7f000000);upoke(mut s,0x7028,0x007f0000)
+ upoke(mut s,0x6000,0xdc08000a);upoke(mut s,0x6004,0x7000)
+ upoke(mut s,0x6008,0xdc08030a);upoke(mut s,0x600c,0x7020)
+ upoke(mut s,0x6010,0xdf000000);upoke(mut s,0x6014,0)
+ uDisplay(mut s,0x6000,2)
+ assert s.metrics.skipped==0 && s.dp.commands==2
+}
+test "N64 subpixel rasterization and canonical clipping leave no seams across shared edges" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.width=320;s.dp.size=3;s.dp.x0=0;s.dp.y0=0;s.dp.x1=320;s.dp.y1=240
+ let g=uDrawState()
+ // Two triangles sharing diagonal edge a->c / c->a crossing the near plane.
+ let a=UVertex{cx:-0.5,cy:-0.5,cz:0.5,cw:1.0,color:0x00ff00ff,valid:true}
+ let b=UVertex{cx:0.5,cy:-0.5,cz:0.5,cw:1.0,color:0x00ff00ff,valid:true}
+ let c=UVertex{cx:0.5,cy:0.5,cz:-1.5,cw:0.5,color:0x00ff00ff,valid:true}
+ let d=UVertex{cx:-0.5,cy:0.5,cz:-1.5,cw:0.5,color:0x00ff00ff,valid:true}
+ for k in 0..7 {
+  if uDistance(c,k)<0.0 {c.outside|=1<<k}
+  if uDistance(d,k)<0.0 {d.outside|=1<<k}
+ }
+ uClip(mut s,mut g,a,b,c)
+ uClip(mut s,mut g,a,c,d)
+ // Interior region spanning the diagonal seam must have zero holes.
+ for y in 130..170 {
+  for x in 100..220 {assert uram(s,0x200000+4*(320*y+x))==0x00ff00ff}
+ }
+ // A thin 0.75 px horizontal sliver centered on row 10 still rasterizes.
+ let t0=UVertex{x:160,y:164,z:100.0,color:0xff0000ff,valid:true}
+ let t1=UVertex{x:480,y:164,z:100.0,color:0xff0000ff,valid:true}
+ let t2=UVertex{x:320,y:176,z:100.0,color:0xff0000ff,valid:true}
+ uRaster(mut s,mut g,t0,t1,t2)
+ assert uram(s,0x200000+4*(320*10+20))==0xff0000ff
+}
+test "N64 depth buffer clamps negative Z and applies decal tolerance" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.zbuf=0x300000;s.dp.width=320;s.dp.size=3;s.dp.x0=0;s.dp.y0=0;s.dp.x1=320;s.dp.y1=240
+ for i in 0..320*240 {uputHalf(mut s,0x300000+2*i,65532)}
+ let g=uDrawState()
+ g.geom=1;s.dp.mode=48
+ let a=UVertex{x:160,y:160,z:-10.0,color:0x112233ff,valid:true}
+ let b=UVertex{x:320,y:160,z:-10.0,color:0x112233ff,valid:true}
+ let c=UVertex{x:160,y:320,z:-10.0,color:0x112233ff,valid:true}
+ uRaster(mut s,mut g,a,b,c)
+ assert uhalf(s,0x300000+2*(320*12+12))==0
+ // Farther opaque triangle must be rejected (no negative-Z wraparound).
+ let fa=UVertex{x:160,y:160,z:1000.0,color:0xff0000ff,valid:true}
+ let fb=UVertex{x:320,y:160,z:1000.0,color:0xff0000ff,valid:true}
+ let fc=UVertex{x:160,y:320,z:1000.0,color:0xff0000ff,valid:true}
+ uRaster(mut s,mut g,fa,fb,fc)
+ assert uram(s,0x200000+4*(320*12+12))==0x112233ff
+ // Decal mode (0x0c00) allows a small Z offset on coplanar floor markings.
+ s.dp.mode=0x0c10
+ let da=UVertex{x:160,y:160,z:20.0,color:0x00ff00ff,valid:true}
+ let db=UVertex{x:320,y:160,z:20.0,color:0x00ff00ff,valid:true}
+ let dc=UVertex{x:160,y:320,z:20.0,color:0x00ff00ff,valid:true}
+ uRaster(mut s,mut g,da,db,dc)
+ assert uram(s,0x200000+4*(320*12+12))==0x00ff00ff
+}
+test "N64 VI scanout respects vertical start window and avoids reading past active lines" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let fb:u64=0x100000
+ for y in 0..240 {
+  for x in 0..320 {uputHalf(mut s,fb+2*(y*320+x),0x07c1)}
+ }
+ // Sentinel row immediately past the 240-line framebuffer (e.g. second buffer).
+ for x in 0..320 {uputHalf(mut s,fb+2*(240*320+x),0xf801)}
+ s.io[128]=2;s.io[129]=fb+640;s.io[130]=320
+ s.io[138]=(37<<16)|511;s.io[141]=1024
+ ultraVideo(mut s)
+ assert s.pixels[0]==0xff000000
+ assert s.pixels[1*320+10]==0xff00ff00
+ assert s.pixels[237*320+10]==0xff00ff00
+ assert s.pixels[238*320+10]==0xff000000
+ assert s.pixels[239*320+10]==0xff000000
+}
+test "N64 two cycle combiner samples distinct TEX0 and TEX1 tiles" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.other=1<<20
+ s.dp.prim=0x80808080
+ // Cycle 1: (TEX1 - TEX0) * PRIM + TEX0; Cycle 2: PASS2 (COMBINED).
+ g.mux0=(2<<20)|(3<<15)|(15<<5)|31
+ g.mux1=(1<<28)|(1<<15)|(15<<24)|(7<<21)|(7<<18)|(0<<6)|(7<<3)|7
+ assert uUsesTex1(g,s.dp.other)
+ let out=uCombine2(s,g,0xff0000ff,0x0000ffff,0xffffffff)
+ let r=(out>>24)&255;let b=(out>>8)&255
+ assert r>=120 && r<=136 && b>=120 && b<=136
+}
+test "N64 additive blend adds source over destination and saturates" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.width=320;s.dp.size=3
+ upoke(mut s,0x200000,0x4080c0ff)
+ // 2-cycle additive mode: P2=0 (CLR_IN), M2=1 (CLR_MEM), B2=2 (1), FORCE_BL=0x4000.
+ s.dp.other=1<<20
+ s.dp.mode=0x4000|(1<<20)|(2<<16)
+ assert uBlend(s,0,0,0x806080ff)==0xc0e0ffff
+ let half=uBlend(s,0,0,0x80808080)
+ assert ((half>>24)&255)>=126 && ((half>>24)&255)<=130
+}
+test "N64 RGB dithering and VI dither filter smooth 5-bit gradients while preserving edges" {
+ // Mid-step 0x44 dithers across 4x4 magic-square cells into two adjacent 5-bit levels.
+ let low=rgbaDither(0x444444ff,0,0,0)
+ let high=rgbaDither(0x444444ff,3,0,0)
+ assert low!=high && rgbaDither(0x444444ff,0,0,3)==rgbaDither(0x444444ff,3,0,3)
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let fb:u64=0x100000
+ // Alternating 5-bit steps (0x42/0x4a) followed by a sharp white edge at x=6.
+ for x in 0..6 {uputHalf(mut s,fb+2*x,if (x&1)==0 {low} else {high})}
+ for x in 6..12 {uputHalf(mut s,fb+2*x,0xffff)}
+ s.io[128]=0x10002;s.io[129]=fb;s.io[130]=320
+ ultraVideo(mut s)
+ let mid=(s.pixels[2].to_u64()>>16)&255
+ let lo=(rgbUltra(low)>>16)&255
+ let hi=(rgbUltra(high)>>16)&255
+ assert mid>lo && mid<hi
+ // Sharp edge at x=7 stays crisp white (channel delta > 16 is not blended).
+ assert (s.pixels[7].to_u64()&0xffffff)==0xffffff
+}
+test "N64 VI silhouette AA softens coverage-marked triangle edges without blurring interior" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let fb:u64=0x100000
+ s.dp.image=fb;s.dp.width=320;s.dp.size=2;s.dp.x0=0;s.dp.y0=0;s.dp.x1=320;s.dp.y1=240
+ s.dp.mode=8 // AA_EN
+ let g=uDrawState()
+ let a=UVertex{x:160,y:160,z:100.0,color:0xffffffff,valid:true}
+ let b=UVertex{x:480,y:160,z:100.0,color:0xffffffff,valid:true}
+ let c=UVertex{x:160,y:480,z:100.0,color:0xffffffff,valid:true}
+ uRaster(mut s,mut g,a,b,c)
+ // Edge pixel (10,10) has partial coverage (bit 0 == 0); interior (14,14) has full coverage (bit 0 == 1).
+ assert (uhalf(s,fb+2*(10*320+10))&1)==0
+ assert (uhalf(s,fb+2*(14*320+14))&1)==1
+ s.io[128]=0x10012;s.io[129]=fb;s.io[130]=320
+ ultraVideo(mut s)
+ let edgeR=(s.pixels[10*320+10].to_u64()>>16)&255
+ let innerR=(s.pixels[14*320+14].to_u64()>>16)&255
+ assert edgeR>0 && edgeR<255 && innerR==255
+}
+test "N64 VI divot filter removes 1-pixel polygon seam pinholes while keeping HUD crisp" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let fb:u64=0x100000
+ let grey=rgbaUltra(0x282828ff)&0xfffe // coverage=0 polygon edge
+ let blue=rgbaUltra(0x0000ffff)
+ // 1-pixel bright blue pinhole at x=11 flanked by coverage-marked grey polygon edges.
+ uputHalf(mut s,fb+2*(5*320+10),grey)
+ uputHalf(mut s,fb+2*(5*320+11),blue)
+ uputHalf(mut s,fb+2*(5*320+12),grey)
+ // Unmarked 2D HUD pixel at x=31 (all neighbors full coverage) stays pure blue.
+ uputHalf(mut s,fb+2*(5*320+30),grey|1)
+ uputHalf(mut s,fb+2*(5*320+31),blue)
+ uputHalf(mut s,fb+2*(5*320+32),grey|1)
+ s.io[128]=0x10012;s.io[129]=fb;s.io[130]=320
+ ultraVideo(mut s)
+ assert (s.pixels[5*320+11].to_u64()&255)<64
+ assert (s.pixels[5*320+31].to_u64()&255)==255
+}
+test "N64 COP1 instructions trap with Coprocessor Unusable when CU1 is clear" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ // Clear CU1 (bit 29) and execute LWC1 $f2, 0($at) at 0x80005000.
+ s.cp[12]&=0xdfffffff
+ s.r[1]=0x80000000
+ s.pc=0x80005000;s.next=0x80005004;s.delay=false
+ upoke(mut s,0x5000,0xc4220000) // LWC1 $f2, 0($at)
+ ustep(mut s)
+ assert s.pc==0x80000180
+ assert s.cp[14]==0x80005000
+ assert ((s.cp[13]>>2)&31)==11 && ((s.cp[13]>>28)&3)==1
+ // Re-enabling CU1 lets the same instruction succeed without trapping.
+ s.cp[12]=(s.cp[12]&0xfffffffd)|0x20000000
+ s.pc=0x80005000;s.next=0x80005004
+ upoke(mut s,0,0x3f800000)
+ ustep(mut s)
+ assert s.pc==0x80005004 && (s.fp[2]&0xffffffff)==0x3f800000
+}
+test "N64 LOD mipmapping selects coarser mip tiles and trilinearly blends with LOD_FRACTION" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.width=320;s.dp.size=3;s.dp.x0=0;s.dp.y0=0;s.dp.x1=320;s.dp.y1=240
+ s.dp.other=(1<<20)|0x10000 // 2-cycle + G_TL_LOD
+ let g=uDrawState()
+ g.loaded=true;g.tex=true;g.tile=0;g.levels=2
+ // Tile 0 (red) at TMEM 0, Tile 1 (green) at TMEM 1, Tile 2 (blue) at TMEM 2 (RGBA16).
+ g.tiles[0]=UTile{desc:(2<<19)|0,width:1,height:1}
+ g.tiles[1]=UTile{desc:(2<<19)|1,width:1,height:1}
+ g.tiles[2]=UTile{desc:(2<<19)|2,width:1,height:1}
+ g.memory[0]=0xf8;g.memory[1]=0x01 // red
+ g.memory[8]=0x07;g.memory[9]=0xc1 // green
+ g.memory[16]=0x00;g.memory[17]=0x3f // blue
+ // Cycle 1: (TEX1 - TEX0) * LOD_FRACTION(13) + TEX0; Cycle 2: PASS2 (COMBINED).
+ g.mux0=(2<<20)|(13<<15)|(7<<12)|(7<<9)|(15<<5)|31
+ g.mux1=(1<<28)|(1<<15)|(7<<12)|(1<<9)|(15<<24)|(7<<21)|(7<<18)|(0<<6)|(7<<3)|0
+ // 1 texel/pixel (10 px wide, du = 10*32 = 320): pure red (level 0).
+ let a0=UVertex{x:160,y:160,z:100.0,u:0,v:0,color:0xffffffff,valid:true}
+ let b0=UVertex{x:320,y:160,z:100.0,u:320,v:0,color:0xffffffff,valid:true}
+ let c0=UVertex{x:160,y:320,z:100.0,u:0,v:320,color:0xffffffff,valid:true}
+ uRaster(mut s,mut g,a0,b0,c0)
+ assert uram(s,0x200000+4*(320*12+12))==0xff0000ff
+ // 3 texels/pixel (du = 960): halfway between level 1 (green) and level 2 (blue).
+ let b1=UVertex{x:320,y:160,z:100.0,u:960,v:0,color:0xffffffff,valid:true}
+ let c1=UVertex{x:160,y:320,z:100.0,u:0,v:960,color:0xffffffff,valid:true}
+ uRaster(mut s,mut g,a0,b1,c1)
+ let mid=uram(s,0x200000+4*(320*12+12))
+ assert ((mid>>24)&255)==0 && ((mid>>16)&255)>=120 && ((mid>>16)&255)<=136 && ((mid>>8)&255)>=120 && ((mid>>8)&255)<=136
+ // 6 texels/pixel (du = 1920): clamped to coarsest mip level 2 (pure blue).
+ let b2=UVertex{x:320,y:160,z:100.0,u:1920,v:0,color:0xffffffff,valid:true}
+ let c2=UVertex{x:160,y:320,z:100.0,u:0,v:1920,color:0xffffffff,valid:true}
+ uRaster(mut s,mut g,a0,b2,c2)
+ assert uram(s,0x200000+4*(320*12+12))==0x0000ffff
+}
+test "N64 S2DEX G_BG_COPY and G_BG_1CYC draw pre-rendered backgrounds without skipping ucode switches" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.width=320;s.dp.size=3;s.dp.x0=0;s.dp.y0=0;s.dp.x1=320;s.dp.y1=240
+ // 4x2 RGBA16 background image at 0x10000 (red on left half, green on right half).
+ for y in 0..2 {
+  for x in 0..4 {uputHalf(mut s,0x10000+2*(y*4+x),if x<2 {0xf801} else {0x07c1})}
+ }
+ // uObjBg_t at 0x8000: imageW=4, frameW=4, imageH=2, frameH=2, imagePtr=0x10000, fmt=0(RGBA), siz=2(16b).
+ upoke(mut s,0x8000,4<<2);upoke(mut s,0x8004,4<<2)
+ upoke(mut s,0x8008,2<<2);upoke(mut s,0x800c,2<<2)
+ upoke(mut s,0x8010,0x10000);upoke(mut s,0x8014,2)
+ upoke(mut s,0x8018,0);upoke(mut s,0x801c,(1024<<16)|1024)
+ // Display list: G_LOAD_UCODE (0xDD), G_BG_COPY (0x0A), G_LOAD_UCODE (0xDD), G_ENDDL (0xDF).
+ upoke(mut s,0x6000,0xdd000000);upoke(mut s,0x6004,0)
+ upoke(mut s,0x6008,0x0a000000);upoke(mut s,0x600c,0x8000)
+ upoke(mut s,0x6010,0xdd000000);upoke(mut s,0x6014,0)
+ upoke(mut s,0x6018,0xdf000000);upoke(mut s,0x601c,0)
+ uDisplay(mut s,0x6000,2)
+ assert s.metrics.skipped==0
+ assert uram(s,0x200000)==0xff0000ff && uram(s,0x200000+4*2)==0x00ff00ff
+}
+test "N64 RSP LTV, STV, LHV and SHV transpose and stride-2 vector transfers" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ // Load an 8x8 matrix M[r,c] = (r+1)*256 + (c+1) into v0..v7, transpose via STV + LTV.
+ for r in 0..8 {
+  for c in 0..8 {s.rsp.v[r*8+c]=(r+1)*256+(c+1)}
+ }
+ for d in 0..8 {
+  let stv:u64=(58<<26)|(1<<21)|(0<<16)|(11<<11)|((d*2)<<7)
+  spVectorMemory(mut s,stv,0x100+d*16,true)
+ }
+ for d in 0..8 {
+  let elem=((8-d)&7)*2
+  let ltv:u64=(50<<26)|(1<<21)|(0<<16)|(11<<11)|(elem<<7)
+  spVectorMemory(mut s,ltv,0x100+d*16,false)
+ }
+ for r in 0..8 {
+  for c in 0..8 {assert s.rsp.v[r*8+c]==(c+1)*256+(r+1)}
+ }
+ // LHV v8[0], 0(r1) -> reads every 2nd byte << 7.
+ for i in 0..8 {spPut(mut s,0x200+i*2,i+1)}
+ let lhv:u64=(50<<26)|(1<<21)|(8<<16)|(8<<11)
+ spVectorMemory(mut s,lhv,0x200,false)
+ assert s.rsp.v[8*8+0]==(1<<7) && s.rsp.v[8*8+7]==(8<<7)
+}
+test "N64 combiner PRIM_LOD_FRAC uses G_SETPRIMCOLOR fraction in color and alpha" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ dpSetting(mut s,58,128,0xffffffff)
+ assert s.dp.primLod==128
+ let g=uDrawState()
+ // 1-cycle: color = (PRIM - 0) * PRIM_LOD_FRAC(14) + 0; alpha = (PRIM - 0) * PRIM_LOD_FRAC(6) + 0.
+ g.mux0=(3<<5)|14
+ g.mux1=(15<<24)|(3<<21)|(6<<18)|(7<<6)|(7<<3)|7
+ let out=uCombine2(s,g,0xffffffff,0xffffffff,0xffffffff)
+ let r=(out>>24)&255;let a=out&255
+ assert r>=126 && r<=130 && a>=126 && a<=130
+}
+test "N64 TEXRECT honours fractional 10.2 exclusive bounds in 1-cycle mode" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x100000;s.dp.width=320;s.dp.size=2
+ s.dp.x0=0;s.dp.y0=0;s.dp.x1=320;s.dp.y1=240
+ s.dp.other=0;s.dp.mode=0
+ s.dp.prim=0xff0000ff
+ let g=uDrawState()
+ g.loaded=true
+ // 1-cycle combiner outputting PRIM color, alpha = 255.
+ g.mux0=(3<<5)|31;g.mux1=(15<<24)|(7<<21)|(7<<18)|(3<<6)|(7<<3)|3
+ // yh = 16.00 (0x40), yl = 16.75 (0x43), xh = 10.00 (0x28), xl = 20.75 (0x53)
+ let a:u64=(36<<24)|(0x53<<12)|0x43
+ let b:u64=(0x28<<12)|0x40
+ dpRect(mut s,g,a,b,0,0x04000400,36)
+ let hit=uhalf(s,s.dp.image+2*(16*320+12))
+ let miss=uhalf(s,s.dp.image+2*(17*320+12))
+ assert (hit>>11)==31 && miss==0
+}
+test "N64 VI outputs native hi-res 440x330 without downsampling" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.io[128]=2;s.io[129]=0x100000;s.io[130]=440
+ s.io[138]=(37<<16)|511;s.io[141]=1408
+ // Write a single bright pixel at (221, 100) in the 440-wide framebuffer.
+ uputHalf(mut s,0x100000+2*(100*440+221),0xf801)
+ ultraVideo(mut s)
+ assert s.outW==440 && s.outH==330 && s.pixels.len()==440*330
+ let padTop=(330-237*330/240)/2
+ let px=s.pixels[(padTop+100)*440+221].to_u64()
+ assert ((px>>16)&255)>=248 && ((px>>8)&255)==0
+}
+test "N64 RDP defers DP_IRQ for large graphics tasks based on fill work" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x100000;s.dp.width=440;s.dp.size=2
+ s.dp.x0=0;s.dp.y0=0;s.dp.x1=440;s.dp.y1=330
+ s.dp.other=0x300000;s.dp.fill=0x00010001
+ // Build a 2-command display list: FILLRECT 440x330 (145,200 px) + ENDDL.
+ upoke(mut s,0x8000,(0xf6u64<<24)|(439<<14)|(329<<2))
+ upoke(mut s,0x8004,0)
+ upoke(mut s,0x8008,0xb8000000)
+ upoke(mut s,0x800c,0)
+ s.irq=0
+ uDisplay(mut s,0x8000,0)
+ assert s.dpDelay>=100000 && (s.irq&32)==0
+ // Run one frame; DP_IRQ should fire once dpDelay counts down.
+ s.pc=0x80000000;s.next=0x80000004
+ upoke(mut s,0,0x1000ffff);upoke(mut s,4,0)
+ ultraFrame(mut s)
+ assert s.dpDelay==0 && (s.irq&32)==32
+}
+
+test "N64 Fast3D FullSync signals once at completion of a paced task" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x100000;s.dp.width=320;s.dp.size=2;s.dp.other=0x300000
+ s.io[4]=64
+ upoke(mut s,0x8000,0xf6000000|(319<<14)|(239<<2))
+ upoke(mut s,0x8004,0)
+ upoke(mut s,0x8008,0xe9000000);upoke(mut s,0x800c,0)
+ upoke(mut s,0x8010,0xdf000000);upoke(mut s,0x8014,0)
+ uDisplay(mut s,0x8000,2)
+ assert s.dpDelay==76800 && (s.irq&33)==0 && s.dp.commands==2
+ s.pc=0x80000000;s.next=s.pc+4
+ upoke(mut s,0,0x1000ffff);upoke(mut s,4,0)
+ ultraFrame(mut s)
+ assert s.dpDelay==0 && (s.irq&33)==33
+ uwrite(mut s,0x4300000,2048)
+ uwrite(mut s,0x4040010,8)
+ ultraFrame(mut s)
+ assert (s.irq&33)==0
+}
+test "N64 small Fast3D lists and direct RDP FullSync still interrupt immediately" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ upoke(mut s,0x8000,0xe9000000);upoke(mut s,0x8004,0)
+ upoke(mut s,0x8008,0xb8000000);upoke(mut s,0x800c,0)
+ uDisplay(mut s,0x8000,0)
+ assert s.dpDelay==0 && (s.irq&32)==32
+ uwrite(mut s,0x4300000,2048)
+ assert (s.irq&32)==0
+ uwrite(mut s,0x4100000,0x8000);uwrite(mut s,0x4100004,0x8008)
+ assert (s.irq&32)==32
+}
+
+test "N64 alignment exceptions preserve registers and branch delay context" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.cp[12]=0;s.r[1]=0x80000001;s.r[2]=7
+ upoke(mut s,1024,0x10000001);upoke(mut s,1028,0x8c220000)
+ ustep(mut s);ustep(mut s)
+ assert s.cp[8]==0x80000001 && s.cp[14]==0x80000400 && (s.cp[13]&0x8000007c)==0x80000010 && s.r[2]==7
+ s.cp[12]=0
+ umemory(mut s,43,0x80000401,2,0,0x80000400,false)
+ assert (s.cp[13]&124)==20 && uram(s,1024)==0x10000001
+ s.cp[12]=0;s.pc=0x80000003;ustep(mut s)
+ assert (s.cp[13]&124)==16 && s.cp[8]==0x80000003
+}
+test "N64 signed overflow and immediate traps preserve the target" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.cp[12]=0;s.r[1]=0x7fffffff;s.r[2]=9
+ upoke(mut s,1024,0x20220001);ustep(mut s)
+ assert s.r[2]==9 && (s.cp[13]&124)==48
+ s.pc=0x80000400;s.next=s.pc+4;s.cp[12]=0
+ upoke(mut s,1024,0x04290001);ustep(mut s)
+ assert (s.cp[13]&124)==52
+}
+test "N64 vector comparison resolves equal lanes with VCO flags" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ for f in 32..36 {
+  s.rsp.carry=0x301
+  spMath(mut s.rsp,0x4a0208c0+f)
+  assert s.rsp.carry==0
+  assert s.rsp.cond==if f==32 {1} else if f==33 {252} else if f==34 {3} else {254}
+ }
+}
+
+test "N64 F3DEX2 culling requires a common plane and returns to the caller" {
+ let g=uDrawState()
+ g.vertices[0]=UVertex{valid:true,outside:8}
+ g.vertices[1]=UVertex{valid:true,outside:24}
+ assert uCullList(g,0,1) && !uCullList(g,0,2) && !uCullList(g,1,0)
+ g.vertices[1].outside=16
+ assert !uCullList(g,0,1)
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ // Clear the demo cartridge's bulk startup copy, including vertex Z.
+ for i in 0..8 {upoke(mut s,0x8000+4*i,0)}
+ // Nested list with two transformed points beyond the right plane.
+ upoke(mut s,0x6000,0xde000000);upoke(mut s,0x6004,0x7000)
+ upoke(mut s,0x6008,0xe9000000);upoke(mut s,0x6010,0xdf000000)
+ upoke(mut s,0x7000,0x01002004);upoke(mut s,0x7004,0x8000)
+ upoke(mut s,0x7008,0x03000000);upoke(mut s,0x700c,2)
+ upoke(mut s,0x7010,0xe9000000);upoke(mut s,0x7018,0xdf000000)
+ upoke(mut s,0x8000,0x00050000);upoke(mut s,0x8010,0x00040000)
+ uDisplay(mut s,0x6000,2)
+ // Call, vertices, cull and caller FullSync. The second pass adds
+ // the nested FullSync and its explicit return.
+ assert s.metrics.skipped==0 && s.dp.commands==4
+ upoke(mut s,0x8010,0)
+ uVertices(s,mut g,0x8000,0,2)
+ assert g.vertices[1].outside==0 && !uCullList(g,0,1)
+ uDisplay(mut s,0x6000,2)
+ assert s.dp.commands==10
+}
+
+test "N64 translucent adjacent triangles own shared samples once in either winding" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.size=3;s.dp.image=0x200000;s.dp.width=4;s.dp.mode=0x404000
+ let a=UVertex{x:0,y:0,color:0xff000080}
+ let b=UVertex{x:64,y:0,color:0xff000080}
+ let c=UVertex{x:0,y:64,color:0xff000080}
+ let d=UVertex{x:64,y:64,color:0xff000080}
+ for reverse in [false,true] {
+  for i in 0..16 {upoke(mut s,s.dp.image+i*4,0x0000ffff)}
+  if reverse {uRaster(mut s,mut g,c,b,a);uRaster(mut s,mut g,b,c,d)}
+  else {uRaster(mut s,mut g,a,b,c);uRaster(mut s,mut g,d,c,b)}
+  for i in 0..16 {assert uram(s,s.dp.image+i*4)==0x80007fff}
+ }
+}
+test "N64 primitive depth masks Z, honors decal delta and rejects transparent writes" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.size=3;s.dp.image=0x200000;s.dp.zbuf=0x300000;s.dp.mode=0x34
+ s.dp.prim=0xabcd12ff
+ uputHalf(mut s,s.dp.zbuf,depthPack(376)<<2)
+ upoke(mut s,0x6000,0xee000000);upoke(mut s,0x6004,0x80340006)
+ upoke(mut s,0x6008,0xf6004004);upoke(mut s,0x600c,0)
+ upoke(mut s,0x6010,0xdf000000)
+ uDisplay(mut s,0x6000,2)
+ assert uram(s,s.dp.image)==0 && uhalf(s,s.dp.zbuf)==depthPack(376)<<2
+ s.dp.mode|=0xc00
+ uDisplay(mut s,0x6000,2)
+ assert uram(s,s.dp.image)==0xabcd12ff && uhalf(s,s.dp.zbuf)==depthPack(416)<<2
+ s.dp.mode=0x35;s.dp.prim=0xff000000
+ upoke(mut s,0x6004,0x00030000)
+ uDisplay(mut s,0x6000,2)
+ assert uhalf(s,s.dp.zbuf)==depthPack(416)<<2 && uram(s,s.dp.image)==0xabcd12ff
+}
+test "N64 average filter uses all four RGBA samples only at the midpoint" {
+ let s=Ultra{}
+ let g=uDrawState()
+ g.loaded=true;g.swap[1]=true
+ g.tiles[0]=UTile{desc:(4<<21)|(1<<19)|(1<<9),width:2,height:2}
+ g.memory[9]=255
+ s.dp.other=0x2000
+ assert uFilter(s,g,0,16,16)==0
+ s.dp.other=0x3000
+ assert uFilter(s,g,0,16,16)==0x40404040
+ assert uFilter(s,g,0,8,8)==0
+ assert uAverage(0xff000000,0x00ff0000,0x0000ff00,255)==0x40404040
+}
+test "N64 scaled S2DEX images retain fractional offsets and flip filtered samples" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.image=0x200000;s.dp.size=3;s.dp.other=8192
+ upoke(mut s,0x8000,8);upoke(mut s,0x8004,16)
+ upoke(mut s,0x8008,4);upoke(mut s,0x800c,4)
+ upoke(mut s,0x8010,0x10000);upoke(mut s,0x8014,3)
+ upoke(mut s,0x8018,0);upoke(mut s,0x801c,(512<<16)|1024)
+ upoke(mut s,0x10000,0xff0000ff);upoke(mut s,0x10004,0x0000ffff)
+ uBgDraw(mut s,mut g,0x8000,true)
+ assert uram(s,0x200000)==0xff0000ff && uram(s,0x200004)==0x800080ff
+ upoke(mut s,0x8018,1);s.dp.x0=1
+ uBgDraw(mut s,mut g,0x8000,true)
+ assert uram(s,0x200000)==0xff0000ff && uram(s,0x200008)==0xff0000ff
+}
+test "N64 framebuffer source, fog alpha and ordered alpha test are independent" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ g.fog=0x00000080;g.blend=0xff0000ff
+ s.dp.image=0x200000;s.dp.size=3
+ upoke(mut s,s.dp.image,0x0000ffff)
+ s.dp.mode=0x4000|(2<<30)|(1<<26)|(1<<22)
+ assert uComposite(s,g,0,0,0x770000ff,255)==0x80007fff
+ s.dp.mode=0x4000|(2<<26)|(1<<22)
+ assert uComposite(s,g,0,0,0xff0000ff,64)==0x4000bfff
+ s.dp.mode=0x4000|(3<<26)|(1<<22)|(2<<18)
+ assert uComposite(s,g,0,0,0x00ff00ff,255)==0x0000ffff
+ s.dp.mode=3
+ let rejected:u64=0
+ for i in 0..16 {
+  if uDiscard(s,g,128,i&3,i>>2) {rejected+=1}
+  assert uDiscard(s,g,0,i&3,i>>2) && !uDiscard(s,g,255,i&3,i>>2)
+ }
+ assert rejected==8
+}
+test "N64 linear environment mapping clamps poles and separates angle from cosine" {
+ assert uReflect(1.00001,65536,true)==0 && uReflect(0.0-1.00001,65536,true)==32768
+ assert uReflect(0.0,65536,true)==16384
+ assert uReflect(0.5,65536,true)==10922 && uReflect(0.5,65536,false)==24576
+}
+
+test "N64 flat shading and modified vertex colors do not leak into smooth triangles" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.width=4;s.dp.size=3
+ let g=uDrawState()
+ g.newer=true;g.geom=4
+ g.vertices[0]=UVertex{x:0,y:0,valid:true}
+ g.vertices[1]=UVertex{x:64,y:0,color:0x00ff00ff,valid:true}
+ g.vertices[2]=UVertex{x:0,y:64,color:0x0000ffff,valid:true}
+ assert uModifyVertex(mut g,0x02100000,0xff0000ff)
+ assert uModifyVertex(mut g,0x02140002,0xfff00020)
+ assert g.vertices[1].u==0-16 && g.vertices[1].v==32
+ assert !uModifyVertex(mut g,0x02100040,0)
+ uTri(mut s,mut g,0x000204,2)
+ assert uram(s,0x200000)==0xff0000ff && g.vertices[1].color==0x00ff00ff
+ g.geom|=0x200000
+ uTri(mut s,mut g,0x000204,2)
+ assert uram(s,0x200000)==0xbf1f1fff
+}
+test "N64 paired YUV video shares chroma but retains per-pixel brightness" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.depth=2;s.dp.format=1;s.dp.pitch=2;s.dp.texture=0x10000
+ upoke(mut s,0x10000,0x801080e0)
+ assert dpTexel(s,0,0)==0x101010ff && dpTexel(s,1,0)==0xe0e0e0ff
+ assert uBgTexel(s,g,0x10000,1,2,0,1)==0xe0e0e0ff
+ g.tiles[0]=UTile{desc:(1<<21)|(2<<19)|(1<<9),width:2,height:1}
+ uLoadTile(s,mut g,0,4<<12,false)
+ assert uSample(s,g,0,0,0)==0x101010ff && uSample(s,g,0,32,0)==0xe0e0e0ff
+ assert uYuv(240,128,255)>>24==255 && (uYuv(16,0,128)&65535)==255
 }
 
 test "N64 shapes that share edges leave no gap and blend each pixel once" {
@@ -648,4 +1209,17 @@ test "N64 quick signal processor maths agrees with the complete one" {
   spMath(mut p,op);spMathAll(mut q,op)
   assert p.acc==q.acc && p.v==q.v && p.carry==q.carry
  }
+}
+
+test "N64 fast VI polling agrees with the interpreter and still traps unaligned loads" {
+ let a=Ultra{}
+ assert loadUltra(mut a,ultraDemo())
+ a.line=485;a.r[1]=0xffffffffa4400000;a.cp[12]=0
+ upoke(mut a,1024,0x8c220010)
+ upoke(mut a,1028,0x8c230011)
+ let b=a.clone()
+ let quick=UFetch{}
+ uRun(mut a,mut quick,2)
+ ustep(mut b);ustep(mut b)
+ assert a.r[2]==485 && a.r==b.r && a.pc==b.pc && a.cp==b.cp && (a.cp[13]&124)==16
 }

@@ -31,6 +31,11 @@ priv fn spStatus(mut s:Ultra,old:u64,v:u64) {
   if (v&(32<<(j*2)))!=0 {status&=0xffff^(32<<j)}
   if (v&(64<<(j*2)))!=0 {status|=32<<j}
  }
+ if s.dpDelay>0 && (v&0x400)!=0 {
+  s.dpDelay=0;status|=0x203
+  if (status&64)!=0 {s.irq|=1}
+  s.irq|=32
+ }
  if (old&1)!=0 && (status&1)==0 {s.rsp.next=(s.rsp.pc+4)&4095}
  s.io[4]=status
  if (old&1)!=0 && (status&1)==0 && s.rsp.pc==0 {let _=uTask(mut s)}
@@ -141,7 +146,9 @@ priv fn spMathAll(mut p:UltraSp,op:u64) {
   else if f==21 {r=(x+65536-y)&65535;if x<y {carry|=1<<i};if x!=y {carry|=256<<i}}
   else if f==29 {r=if e>=8 && e<=10 {((p.acc[i]>>((10-e)*16).to_i64())&65535).to_u64()} else {0}}
   else if f>=32 && f<=39 {
-   let yes=if f==32 {u<v} else if f==33 {x==y} else if f==34 {x!=y} else if f==35 {u>=v} else if f==39 {(p.cond&(1<<i))!=0} else {u+v<=0}
+   let high=(p.carry&(256<<i))!=0
+   let tie=x==y && high && bit!=0
+   let yes=if f==32 {u<v || tie} else if f==33 {x==y && !high} else if f==34 {x!=y || high} else if f==35 {u>=v && !tie} else if f==39 {(p.cond&(1<<i))!=0} else {u+v<=0}
    if yes {cond|=1<<i}
    r=if yes {x} else {y}
   } else if f==40 || f==41 {r=x&y}
@@ -184,6 +191,30 @@ priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
   let at=addr>>2
   if write {for j in 0..words {s.sp[at+j]=((s.rsp.v[reg+2*j]<<16)|(s.rsp.v[reg+2*j+1]&65535)).to_u32()}}
   else {for j in 0..words {let v=s.sp[at+j].to_u64();s.rsp.v[reg+2*j]=v>>16;s.rsp.v[reg+2*j+1]=v&65535}}
+  return
+ }
+ if kind==8 {
+  let row=addr&4080
+  for j in 0..8 {
+   let a=row+((addr+elem+j*2)&15)
+   if write {spPut(mut s,a,(s.rsp.v[reg+j]>>7)&255)}
+   else {s.rsp.v[reg+j]=spByte(s,a)<<7}
+  }
+  return
+ }
+ if kind==11 {
+  let a0=addr&4088
+  let row=a0&4080
+  let baseReg=(op>>16)&24
+  let e=elem>>1
+  let rot=if write {0u64} else {elem&14}
+  for i in 0..8 {
+   let k=(baseReg+((i+e)&7))*8+i
+   let b=row+((a0+i*2+rot)&15)
+   let b1=row+((b+1)&15)
+   if write {let v=s.rsp.v[k];spPut(mut s,b,(v>>8)&255);spPut(mut s,b1,v&255)}
+   else {s.rsp.v[k]=(spByte(s,b)<<8)|spByte(s,b1)}
+  }
   return
  }
  let count=if kind==4 {16-(addr&15)} else if kind==5 {addr&15} else {step}
@@ -246,7 +277,10 @@ priv fn spStep(mut s:Ultra) {
   v=uread(s,port)
  } else if kind==18 {
   let at=d*8+(h>>2)
-  if a>=16 {spMath(mut s.rsp,op);return}
+  if a>=16 {
+   if f==18 || f>=22 && f<=28 || f==30 || f==31 || f==46 || f==47 || f>=56 && f!=63 {s.rsp.invalid=op}
+   spMath(mut s.rsp,op);return
+  }
   if a==0 {v=low32(wide16(s.rsp.v[at]))}
   else if a==4 {s.rsp.v[at]=y&65535;return}
   else if a==2 {v=if d==0 {s.rsp.carry} else if d==1 {s.rsp.cond} else {s.rsp.extra}}

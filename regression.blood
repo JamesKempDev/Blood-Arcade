@@ -1,0 +1,352 @@
+namespace orbit
+
+// Each case gets a clean process. Only a numeric job ID crosses the command
+// line. The worker never scans history, opens a battery or starts Drive.
+priv fn runChild(args:str,ms:u32)->u64 needs {Win} {
+ let exe=Vec.filled<u16>(32768,0)
+ let n=Win.ownPath(0,mut exe,32768)
+ if n==0 || n>=32768 {return 1}
+ let line=utf16("arcade $args")
+ let start=Vec.filled<u64>(13,0)
+ start[0]=104
+ let handles=Vec.filled<u64>(3,0)
+ if Win.child(exe,mut line,0,0,0,0,0,0,start,mut handles)==0 {return 1}
+ let _=Win.releaseHandle(handles[1])
+ let result:u64=0
+ if ms!=0 {
+  let wait=Win.joinChild(handles[0],ms)
+  if wait==258 {
+   let _=Win.stopChild(handles[0],2)
+   let _=Win.joinChild(handles[0],5000)
+   result=2
+  } else if wait!=0 {result=1}
+ }
+ let _=Win.releaseHandle(handles[0])
+ result
+}
+
+@derive(std.Json)
+priv struct RunJob {path:str="",demo:u64=999,frames:u64=120,every:u64=120}
+@derive(std.Json)
+priv struct RunResult {
+ id:str="",system:str="",status:str="Boot failed",comparison:str="New",
+ frames:u64=0,ms:u64=0,speed:u64=0,still:u64=0,blank:u64=0,
+ video:u64=0,audio:u64=0,peak:u64=0,pc:u64=0,skipped:u64=0,shortAudio:u64=0,
+ replay:str="None",detail:str=""
+}
+@derive(std.Json)
+priv struct RunCase {system:str,frames:Vec<TraceFrame>}
+priv fn keepCase(mut l:Lab)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
+ if l.recording || l.seed.is_empty() || l.frames.is_empty() {return false}
+ let key=saveKey(l.seed[0])
+ if !key.starts_with("Saves/") {return false}
+ let base="Regression/Cases/${fileOf(key)}"
+ std.sys.Fs.make_dir_all(base)?
+ // Publish the pointer last. An interrupted export leaves the old pair intact.
+ let num:u64=1
+ while std.sys.Fs.exists("$base/$num.state")? {num+=1}
+ if !stageSlot(mut l.seed[0],"$base/$num.state",0) {return false}
+ let c=RunCase{system:l.seed[0].system.clone(),frames:l.frames.clone()}
+ std.sys.Fs.write_atomic("$base/$num.json",std.bytes.of_str(std.json.encode(c)))?
+ std.sys.Fs.write_atomic("$base/latest",std.bytes.of_str("$num"))?
+ true
+}
+priv fn nameTrial(mut s:Session,key:str) {
+ match s.kind {
+  .Handheld=>s.core.cart.name=key.clone(), .Nes=>s.nes.pak.name=key.clone(),
+  .Sega=>s.sega.name=key.clone(), .Mega=>s.mega.name=key.clone(),
+  .Pce=>s.pce.name=key.clone(), .Psx=>s.psx.name=key.clone(),
+  .N64=>s.ultra.name=key.clone(), .Neo=>s.mega.name=key.clone(),
+  .Sat=>s.sat.name=key.clone(), .Gba=>s.gba.name=key.clone(), .Snes=>s.snes.name=key.clone()
+ }
+}
+priv fn checkCase(mut s:Session)->str needs {std.sys.Fs} {
+ let base="Regression/Cases/${fileOf(saveKey(s))}"
+ if !(std.sys.Fs.exists("$base/latest") ?? false) {return "None"}
+ let num=(std.sys.Fs.read_text("$base/latest") ?? "").parse_u64() ?? 0
+ let .Ok(c)=(try std.json.decode<RunCase>(std.sys.Fs.read_text("$base/$num.json") ?? "")) else {return "Unreadable"}
+ if c.system!=s.system || c.frames.is_empty() || c.frames.len()>600 || !loadCheckpoint(mut s,"$base/$num.state") {return "Rejected"}
+ for i in 0..c.frames.len() {
+  feedSession(mut s)
+  if !replayFrame(mut s,c.frames[i]) {return "Mismatch at ${i+1}"}
+ }
+ "Matched"
+}
+
+priv fn trialDisc(mut s:Session,system:str,move d:Disc)->bool {
+ if system=="PlayStation" {bootStation(mut s,[],move d)}
+ else if system=="PC Engine CD" {bootTurbo(mut s,[],move d)}
+ else if system=="Saturn" {bootRings(mut s,[],move d)}
+ else {bootDisc(mut s,[],move d)}
+}
+priv fn bootTrial(mut s:Session,j:RunJob)->bool needs {std.sys.Fs} {
+ let i=j.demo
+ let game=Loaded{}
+ let system=""
+ let key=""
+ if i<SYSTEMS {
+  let names=systemNames()
+  system=names[i].clone()
+  if discSystem(system) {
+   key=if system=="PlayStation" {slot(psDemo())} else if system=="PC Engine CD" {slot(harbourGame())} else if system=="Saturn" {slot(std.bytes.of_str("Blood Arcade Dusk Rings"))} else {slot(std.bytes.of_str("Blood Arcade disc player"))}
+   let disc=if system=="PC Engine CD" {harbourDisc()} else {Disc{}}
+   if !trialDisc(mut s,system,move disc) {return false}
+  } else {
+   game.data=if i==0 {demo(0)} else if i==1 {colorDemo()} else if i==2 {nesDemo()} else if i==3 || i==4 {segaDemo(i==4)} else if i==5 {megaDemo()} else if i==6 {marsDemo()} else if i==8 {pceDemo()} else if i==10 {snesDemo()} else if i==11 {gbaDemo()} else if i==12 {neoDemo()} else if i==15 {ultraDemo()} else {return false}
+  }
+ } else if discName(j.path) || discName(insidePath(j.path)) {
+  let .Some(d)=openDisc(j.path) else {return false}
+  key=d.key.clone()
+  system=discKind(d)
+  if !trialDisc(mut s,system,move d) {return false}
+ } else {
+  game=cartridgeAt(j.path)
+  if game.data.is_empty() || !supported(game.data,game.name) {return false}
+  system=systemOf(game.data,game.name)
+ }
+ if key.is_empty() {
+  if game.data.is_empty() || !bootAs(mut s,game.data,system) {return false}
+  key=slot(game.data)
+ }
+ nameTrial(mut s,key)
+ setDuration(mut s,0)
+ syncClock(mut s,1700000000)
+ true
+}
+
+priv fn runBitmap(s:Session)->Vec<u8> {
+ let p=s.picture()
+ let w=s.width.to_u64()
+ let h=s.height.to_u64()
+ if w*h!=p.len() || p.is_empty() {return []}
+ let b=std.bytes.Bytes.new()
+ b.push_str("BM")
+ for n in [54+p.len()*4,0,54,40,w,h,2097153,0,p.len()*4,0,0,0,0] {b.push_u32_le(n.to_u32())}
+ for y in 0..h {
+  for x in 0..w {b.push_u32_le(p[(h-1-y)*w+x]|0xff000000)}
+ }
+ std.bytes.Bytes.into_vec(move b)
+}
+priv fn uniformImage(p:[u32])->bool {
+ if p.is_empty() {return true}
+ for v in p {if v!=p[0] {return false}}
+ true
+}
+priv fn runStatus(r:RunResult,s:Session,m:Monitor)->str {
+ if s.fault || refusedDisc(s) {return health(m.data,s)}
+ if r.blank==r.frames {return "Blank"}
+ if r.blank*s.period>=s.rate*5 {return "Blank"}
+ if m.data.still*s.period>=5*s.rate && m.data.looping*s.period>=3*s.rate {return "Possible stall"}
+ if m.data.still*s.period>=8*s.rate {return "Static"}
+ "Running"
+}
+priv fn preciseTime()->u64 needs {Win} {
+ let stamp=[0u64]
+ let _=Win.precision(mut stamp)
+ stamp[0]
+}
+priv fn runTrial(j:RunJob,base:str)->RunResult needs {Win,std.sys.Fs} fails {std.sys.IoError} {
+ let s=Session{}
+ let r=RunResult{}
+ if !bootTrial(mut s,j) {return r}
+ r.id=saveKey(s);r.system=s.system.clone()
+ let monitor=Monitor{}
+ let frequency=[0u64]
+ let _=Win.frequency(mut frequency)
+ let start=preciseTime()
+ let writes:u64=0
+ for i in 0..j.frames {
+  feedSession(mut s)
+  syncClock(mut s,1700000000+i*s.period/s.rate)
+  advance(mut s,0,0,1)
+  observe(mut monitor,s)
+  r.frames=i+1
+  r.video=(r.video*65599+pictureStamp(s.picture(),1))&0xffffffff
+  r.audio=(r.audio*65599+soundStamp(s.sound()))&0xffffffff
+  if uniformImage(s.picture()) {r.blank+=1} else {r.blank=0}
+  if j.every>0 && (r.frames%j.every==0 || r.frames==j.frames || s.fault) {
+   let before=preciseTime()
+   let bmp=runBitmap(s)
+   if !bmp.is_empty() {std.sys.Fs.write("$base-${r.frames}.bmp",bmp)?}
+   writes+=preciseTime()-before
+  }
+  if s.fault || refusedDisc(s) {break}
+ }
+ let elapsed=preciseTime()-start-writes
+ if frequency[0]>0 {
+  let micros=elapsed/frequency[0]*1000000+elapsed%frequency[0]*1000000/frequency[0]
+  r.ms=(micros+500)/1000
+  if micros>0 {r.speed=(r.frames.to_f64()*s.period.to_f64()*100000000.0/(s.rate.to_f64()*micros.to_f64())).to_u64()}
+ }
+ r.status=runStatus(r,s,monitor)
+ r.still=monitor.data.still;r.peak=monitor.data.high;r.pc=programAddress(s)
+ if s.kind==.N64 {
+  r.skipped=s.ultra.metrics.skipped;r.shortAudio=s.ultra.metrics.shortFrames
+  r.detail="tasks ${s.ultra.graphics}, CPU ${s.ultra.opcode}, SP unknown ${s.ultra.rsp.invalid}, last skipped ${s.ultra.metrics.last}, RDP unknown ${s.ultra.dp.unknown}"
+ }
+ r.replay=checkCase(mut s)
+ r
+}
+priv fn compareRun(r:RunResult,old:RunResult)->str {
+ if r.replay!="None" && r.replay!="Matched" {return "Replay failed"}
+ if old.status=="Running" && r.status!="Running" {return "Regression"}
+ if r.status=="Running" && old.status!="Running" {return "Recovered"}
+ if old.replay=="Matched" && r.replay=="None" {return "Missing replay"}
+ if r.shortAudio>old.shortAudio || r.skipped>old.skipped {return "More warnings"}
+ if r.frames!=old.frames || r.video!=old.video || r.audio!=old.audio || r.pc!=old.pc || r.status!=old.status {return "Changed"}
+ if old.ms>=500 && r.ms>old.ms*12/10 {return "Slower"}
+ "Same"
+}
+priv fn writeRun(path:str,body:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+ std.sys.Fs.write_atomic(path,std.bytes.of_str(body))?
+}
+priv fn regressionCommand(args:Vec<str>) needs {Win,std.sys.Fs} fails {std.sys.IoError} {
+ if args[0]=="--regression-worker" {
+  if args.len()!=3 {return}
+  let run=args[1].parse_u64() ?? 0
+  let index=args[2].parse_u64() ?? 0
+  let base="Regression/$run/$index"
+  let .Ok(j)=(try std.json.decode<RunJob>(std.sys.Fs.read_text("$base.job") ?? "")) else {return}
+  let result=runTrial(j,base)?
+  writeRun("$base.json",std.json.encode(result))?
+  return
+ }
+ let demos=args.len()<2 || args[1]=="demos"
+ let mode=if demos {"demos"} else {"local"}
+ let frames=if args.len()>2 {args[2].parse_u64() ?? 0} else {600u64}
+ let every=if args.len()>3 {args[3].parse_u64() ?? 999999} else {frames}
+ let latest="Regression/latest-$mode.txt"
+ std.sys.Fs.make_dir_all("Regression")?
+ if frames==0 || frames>36000 || every>36000 || every!=0 && (frames+every-1)/every>120 {
+  writeRun(latest,"Use 1-36000 frames, interval 0-36000 and up to 120 pictures per game.")?
+  return
+ }
+ let jobs=Vec.new<RunJob>()
+ if demos {
+  for i in 0..SYSTEMS {jobs.push(RunJob{demo:i,frames,every})}
+ } else {
+  let source=args[1].clone()
+  if valid(source) || discName(source) {jobs.push(RunJob{path:source.clone(),frames,every})}
+  else {
+   let .Ok(entries)=(try std.sys.Fs.list(source)) else {writeRun(latest,"Cannot read local folder.")?;return}
+   let tracks=Vec.new<str>()
+   for e in entries {
+    if lower(e.name).ends_with(".cue") {
+     let text=std.text.from_utf8_lossy(piece("$source/${e.name}",0,65536))
+     for track in cueFiles(text) {tracks.push(lower(track))}
+    }
+   }
+   for e in entries {
+    if tracks.contains(lower(e.name)) {continue}
+    if valid(e.name) || discName(e.name) {
+     jobs.push(RunJob{path:"$source/${e.name}",frames,every})
+    } else {
+     for child in std.sys.Fs.list("$source/${e.name}") ?? [] {
+      if discName(child.name) {jobs.push(RunJob{path:"$source/${e.name}/${child.name}",frames,every})}
+     }
+    }
+   }
+  }
+ }
+ if jobs.is_empty() {writeRun(latest,"No games found.")?;return}
+ let run=Win.tick()*1000000+Win.processId().to_u64()
+ while std.sys.Fs.exists("Regression/$run")? {run+=1}
+ let folder="Regression/$run"
+ std.sys.Fs.make_dir_all(folder)?
+ let scope=if demos {"demos"} else {fileOf(slot(std.bytes.of_str(lower(args[1]))))}
+ let pointer="Regression/$scope-$frames.last"
+ let prev=if args.len()>4 {args[4].parse_u64() ?? 0} else {(std.sys.Fs.read_text(pointer) ?? "").parse_u64() ?? 0}
+ let old=std.json.decode<Vec<RunResult>>(std.sys.Fs.read_text("Regression/$prev/results.json") ?? "[]") ?? []
+ let rows=Vec.new<RunResult>()
+ let paths=Vec.new<str>()
+ let previousPaths=std.json.decode<Vec<str>>(std.sys.Fs.read_text("Regression/$prev/paths.json") ?? "[]") ?? []
+ let review:u64=0
+ let report="Blood Arcade 0.21.7   /   $frames frames   /   run $run   /   previous $prev\nSpeed is uncapped, including diagnostics. Static and blank screens need review.\n\n"
+ for i in 0..jobs.len() {
+  let j=jobs[i]
+  let title=if demos {systemNames()[i].clone()} else {fileOf(j.path)}
+  let base="$folder/$i"
+  writeRun(latest,"${report}Testing ${i+1} of ${jobs.len()}   $title\n")?
+  writeRun("$base.job",std.json.encode(j))?
+  let code=runChild("--regression-worker $run $i",(60000+frames*200).to_u32())
+  let r=std.json.decode<RunResult>(std.sys.Fs.read_text("$base.json") ?? "") ?? RunResult{status:if code==2 {"Timeout"} else if code==1 {"Launch failed"} else {"Crash or write failure"}}
+  if r.replay!="None" && r.replay!="Matched" {r.comparison="Replay failed"}
+  for prior in old {
+   if !r.id.is_empty() && prior.id==r.id && prior.system==r.system {
+    r.comparison=compareRun(r,prior);break
+   }
+  }
+  let source=if demos {title.clone()} else {j.path.clone()}
+  if r.id.is_empty() {
+   for k in 0..previousPaths.len() {
+    if k<old.len() && previousPaths[k]==source && old[k].status=="Running" {r.comparison="Regression";break}
+   }
+  }
+  paths.push(source.clone())
+  if r.status!="Running" || r.comparison!="New" && r.comparison!="Same" && r.comparison!="Recovered" {review+=1}
+  report.push("[$i] $title   /   ${r.status}   /   ${r.comparison}   /   ${r.frames} frames   ${r.ms} ms   ${r.speed}%   /   audio peak ${r.peak}%   /   replay ${r.replay}\n")
+  if !r.detail.is_empty() {report.push("    ${r.detail}, skipped ${r.skipped}, short audio ${r.shortAudio}\n")}
+  rows.push(move r)
+ }
+ report.push("\nCompleted ${jobs.len()} games. $review need review. See $folder for snapshots and results.json.\n")
+ writeRun("$folder/paths.json",std.json.encode(paths))?
+ writeRun("$folder/results.json",std.json.encode(rows))?
+ writeRun("$folder/report.txt",report)?
+ writeRun(pointer,"$run")?
+ writeRun(latest,report)?
+}
+
+test "regression compares faults, changed pictures, sound, replay and speed independently" {
+ let prior=RunResult{status:"Running",frames:600,ms:1000}
+ let r=prior.clone()
+ assert compareRun(r,prior)=="Same"
+ r.ms=1300
+ assert compareRun(r,prior)=="Slower"
+ r.video=1
+ assert compareRun(r,prior)=="Changed"
+ r.video=0;r.audio=1
+ assert compareRun(r,prior)=="Changed"
+ r.status="Possible stall"
+ assert compareRun(r,prior)=="Regression" && compareRun(prior,r)=="Recovered"
+ r.replay="Mismatch at 2"
+ assert compareRun(r,prior)=="Replay failed"
+}
+test "regression recognizes blank video and requires static picture with repeated PC" {
+ let s=Session{}
+ let m=Monitor{}
+ let r=RunResult{frames:600,blank:600}
+ assert runStatus(r,s,m)=="Blank"
+ r.blank=0;m.data.looping=600
+ assert runStatus(r,s,m)=="Running"
+ m.data.still=350
+ assert runStatus(r,s,m)=="Possible stall"
+ s.fault=true
+ assert runStatus(r,s,m)=="CPU fault"
+}
+test "regression checkpoints round trip on every core without opening player saves" {
+ provide {std.sys.MemFs} {
+  for i in 0..SYSTEMS {
+   let s=Session{}
+   assert bootTrial(mut s,RunJob{demo:i})
+   assert s.system==systemNames()[i]
+   advance(mut s,0,0,2)
+   let bmp=runBitmap(s)
+   assert bmp.len()==54+4*s.picture().len() && bmp[0]==66 && bmp[1]==77
+   let l=Lab{}
+   beginTrace(mut l,mut s)
+   for j in 0..3 {
+    let f=traceInput(s,j,0)
+    advance(mut s,j,0,1)
+    finishTrace(mut l,s,f)
+   }
+   l.recording=false
+   assert keepCase(mut l)?
+   let other=Session{}
+   assert bootTrial(mut other,RunJob{demo:i})
+   let verdict=checkCase(mut other)
+   assert verdict=="Matched"
+   assert s.frames==5
+  }
+  assert !std.sys.Fs.exists("Saves")?
+ }
+}
