@@ -129,9 +129,10 @@ priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
   let row=a0&4080
   let baseReg=(op>>16)&24
   let e=elem>>1
+  let rot=if write {0u64} else {elem&14}
   for i in 0..8 {
    let k=(baseReg+((i+e)&7))*8+i
-   let b=row+((a0+i*2)&15)
+   let b=row+((a0+i*2+rot)&15)
    let b1=row+((b+1)&15)
    if write {let v=s.rsp.v[k];spPut(mut s,b,(v>>8)&255);spPut(mut s,b1,v&255)}
    else {s.rsp.v[k]=(spByte(s,b)<<8)|spByte(s,b1)}

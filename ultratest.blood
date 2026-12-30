@@ -734,24 +734,26 @@ test "N64 S2DEX G_BG_COPY and G_BG_1CYC draw pre-rendered backgrounds without sk
 test "N64 RSP LTV, STV, LHV and SHV transpose and stride-2 vector transfers" {
  let s=Ultra{}
  assert loadUltra(mut s,ultraDemo())
- // Write 16 bytes (8 halfwords 0x0101..0x0808) at DMEM 0x100.
- for i in 0..8 {
-  let v=(i+1)*0x0101
-  spPut(mut s,0x100+i*2,v>>8);spPut(mut s,0x100+i*2+1,v&255)
+ // Load an 8x8 matrix M[r,c] = (r+1)*256 + (c+1) into v0..v7, transpose via STV + LTV.
+ for r in 0..8 {
+  for c in 0..8 {s.rsp.v[r*8+c]=(r+1)*256+(c+1)}
  }
- // LTV v0[e=2], 0(r1) -> kind=11, elem=2, vt=0, base=1 (r1=0x100).
- s.rsp.r[1]=0x100
- let ltv:u64=(50<<26)|(1<<21)|(0<<16)|(11<<11)|(2<<7)
- spVectorMemory(mut s,ltv,0x100,false)
- // With elem=2 (e=1), lane i goes into register (i+1)&7: v1[0]=0x0101, v2[1]=0x0202, v0[7]=0x0808.
- assert s.rsp.v[1*8+0]==0x0101 && s.rsp.v[2*8+1]==0x0202 && s.rsp.v[0*8+7]==0x0808
- // STV v0[e=2], 0(r2) -> stores those 8 diagonal elements back to DMEM 0x120.
- let stv:u64=(58<<26)|(2<<21)|(0<<16)|(11<<11)|(2<<7)
- spVectorMemory(mut s,stv,0x120,true)
- assert spByte(s,0x120)==1 && spByte(s,0x122)==2 && spByte(s,0x12e)==8
+ for d in 0..8 {
+  let stv:u64=(58<<26)|(1<<21)|(0<<16)|(11<<11)|((d*2)<<7)
+  spVectorMemory(mut s,stv,0x100+d*16,true)
+ }
+ for d in 0..8 {
+  let elem=((8-d)&7)*2
+  let ltv:u64=(50<<26)|(1<<21)|(0<<16)|(11<<11)|(elem<<7)
+  spVectorMemory(mut s,ltv,0x100+d*16,false)
+ }
+ for r in 0..8 {
+  for c in 0..8 {assert s.rsp.v[r*8+c]==(c+1)*256+(r+1)}
+ }
  // LHV v8[0], 0(r1) -> reads every 2nd byte << 7.
+ for i in 0..8 {spPut(mut s,0x200+i*2,i+1)}
  let lhv:u64=(50<<26)|(1<<21)|(8<<16)|(8<<11)
- spVectorMemory(mut s,lhv,0x100,false)
+ spVectorMemory(mut s,lhv,0x200,false)
  assert s.rsp.v[8*8+0]==(1<<7) && s.rsp.v[8*8+7]==(8<<7)
 }
 test "N64 combiner PRIM_LOD_FRAC uses G_SETPRIMCOLOR fraction in color and alpha" {
