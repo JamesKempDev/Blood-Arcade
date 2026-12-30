@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.3**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.4**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -664,9 +664,18 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - 331 of the 332 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine.
 - GoldenEye 007, Super Mario 64 and Ocarina of Time were not run again with this version.
 
+### 0.21.7.4 Perfect Dark menus
+
+- The user reported a graphics glitch at the start of Perfect Dark. In their quick save the cable beside the menu left smears over a sharp, old picture of the room. The game draws a blurred copy of the room behind its menus in every frame, exactly on the near plane. Rounding puts it 2/65536 in front of that plane, and we cut it away, so nothing covered the old picture.
+- Some graphics programs do not cut at the near plane. They only cut behind the eye and hold the depth at its least value. uNearCut in ultrasprite.blood finds them: NoN in the label, or for Fast3D the last of six planes at 0x70 of its data, which is 0,0,0,1 for the eye. Perfect Dark's program is of that kind, as its code and planes showed. g.near holds the answer. Ocarina of Time and Majora's Mask bring NoN labels too.
+- ultraVideo squeezed the 264 lines of European pictures into 240 and left out every eleventh, which cut through letters. Such pictures now have their own height (241 to 288 lines) at 320 dots. shotArea knows them.
+- Continued from the user's two saves without the cartridge: the language and Controller Pak menus look right, and Attempt Repair works. The damaged pak message is the game's answer to our new, unformatted paks. The user did not want the cartridge used for this, so the game past the menus was not checked. Look at the reddish triangles on the floor of the first room and the red square at the ammunition display. No other game was run with this version.
+- To continue a save without its cartridge, decode the JSON, call installUltra and give it an empty image. Loading from the cartridge then gives zeros.
+- 333 of the 334 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.3-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.4-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

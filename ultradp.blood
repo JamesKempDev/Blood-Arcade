@@ -232,7 +232,12 @@ priv fn ultraVideo(mut s:Ultra) {
  let yoff=(s.io[141]>>16)&4095
  let windowed=vend>vstart && yscale>0
  let outW=if pitch>320 && pitch<=640 {pitch} else {320u64}
- let outH=if pitch>=640 && (s.io[128]&64)!=0 {480u64}
+ // European machines show up to 288 lines. Leaving some out would cut
+ // through letters.
+ let lines=if vend>vstart {(((vend-vstart)/2)*yscale)>>10} else {0}
+ let europe=s.pal && windowed && pitch<=320 && yscale<=1024 && lines>240 && lines<=288
+ let outH=if europe {lines}
+ else if pitch>=640 && (s.io[128]&64)!=0 {480u64}
  else if windowed && yscale>1024 {let h=(240*yscale)>>10;if h>480 {480} else if h<240 {240} else {h}}
  else if pitch>320 && pitch<640 {let h=pitch*3/4;if h>480 {480} else {h}}
  else {240}
@@ -246,7 +251,7 @@ priv fn ultraVideo(mut s:Ultra) {
   return
  }
  let vis=if windowed {(vend-vstart)/2} else {240}
- let visOut=if windowed {vis*outH/240} else {outH}
+ let visOut=if windowed && !europe {vis*outH/240} else {outH}
  let padTop=if windowed && visOut<outH {(outH-visOut)/2} else {0}
  let padEnd=if windowed && visOut<outH {padTop+visOut} else {outH}
  let edgeAA=fmt==2 && ((s.io[128]>>8)&3)<2 && (s.io[128]&0x10010)!=0
@@ -256,7 +261,7 @@ priv fn ultraVideo(mut s:Ultra) {
    for x in 0..outW {s.pixels[y*outW+x]=0xff000000}
    continue
   }
-  let srcY=if windowed {
+  let srcY=if europe {(yoff>>10)+y} else if windowed {
    let ly=if visOut<outH {y-padTop} else {y*visOut/outH}
    (yoff+ly*240*yscale/outH)>>10
   } else {y}

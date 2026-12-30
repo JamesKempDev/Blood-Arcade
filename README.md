@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.3 for Windows x64
+# Blood Arcade 0.21.7.4 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -167,6 +167,8 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 2. Start with the defaults. Arrows control the D-pad, WASD the stick, X and Z the A and B buttons, Shift the Z trigger, Enter Start and Q / E the shoulders. The number keys 1–4 are C Up, Down, Left and Right. **F6** remaps them. On a controller use the left stick or D-pad, A, B, Start and the left trigger for Z.
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. The EEPROM size is chosen for you, but can be changed. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
+
+**0.21.7.4 Perfect Dark menus**. The blurred backdrop behind the menus of Perfect Dark is drawn now. Before, the cable beside the menu left smears over an old picture. European games that show more than 240 lines keep all of them, so letters are no longer missing rows.
 
 **0.21.7.3 more games start**. Banjo-Kazooie, Paper Mario, Majora's Mask and Perfect Dark start now. The player sets up memory the way each cartridge's security chip does, recognises the drawing program of Perfect Dark and brightens dark tones when a game asks for it, as Star Fox 64 does. The EEPROM size follows the cartridge unless you choose it with **F7**. If a game was stuck in an older version, use **Details → Restart**.
 

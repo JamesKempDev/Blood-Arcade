@@ -1789,3 +1789,53 @@ test "N64 packed corners take their colour from a list" {
  uVertices(s,mut g,0x8000,0,2)
  assert g.vertices[0].color==0x11223344 && g.vertices[1].color==0x55667788
 }
+test "N64 shapes on the near plane stay if the program does not cut there" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.sp[1014]=0x30000
+ for i in 0..1024 {uput(mut s,0x30000+i,0)}
+ let planes=[0x10000u64,1,1,1,0x10000,0xffff,1,0xffff,0,0x1ffff,0,1]
+ for i in 0..12 {upoke(mut s,0x30070+4*i,planes[i])}
+ assert !uNearCut(s,0x30000)
+ upoke(mut s,0x30098,1)
+ assert uNearCut(s,0x30000)
+ uLabel(mut s,0x31000,"RSP Gfx ucode F3DZEX.NoN  fifo 2.08I Yoshitaka")
+ assert !uNearCut(s,0x31000)
+ // Perfect Dark lays its backdrop on the near plane, which rounding puts
+ // a hair in front of it.
+ let g=uDrawState()
+ g.projection=[0.1,0.0,0.0,0.0,0.0,0.1,0.0,0.0,0.0,0.0,0.0-65667.0/65536.0,0.0-1.0,0.0,0.0,0.0-1312032.0/65536.0,0.0]
+ for i in 0..3 {
+  upoke(mut s,0x8000+16*i,if i==0 {0} else if i==1 {0x00100000} else {0x00000010})
+  upoke(mut s,0x8004+16*i,0xfff60000)
+  upoke(mut s,0x8008+16*i,0);upoke(mut s,0x800c+16*i,0xffffffff)
+ }
+ uVertices(s,mut g,0x8000,0,3)
+ assert g.vertices[0].outside==2 && g.vertices[2].outside==2
+ g.near=false
+ uVertices(s,mut g,0x8000,0,3)
+ for i in 0..3 {assert g.vertices[i].outside==0 && g.vertices[i].valid && g.vertices[i].z<16.0}
+ // Behind the eye is still outside.
+ upoke(mut s,0x8004,0x000a0000)
+ uVertices(s,mut g,0x8000,0,1)
+ assert (g.vertices[0].outside&1)==1
+}
+test "N64 European pictures keep every line" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.io[128]=2;s.io[129]=0x100000;s.io[130]=320
+ s.io[137]=0x00800300;s.io[138]=(68<<16)|596;s.io[140]=0x200;s.io[141]=0x400
+ for y in 0..264 {for x in 0..160 {upoke(mut s,0x100000+640*y+4*x,((y&31)*0x08410841)|0x10001)}}
+ s.pal=true
+ ultraVideo(mut s)
+ assert s.outW==320 && s.outH==264 && s.pixels.len()==320*264
+ for y in 0..263 {assert s.pixels[320*y+50]!=s.pixels[320*(y+1)+50]}
+ let point=ultraPoint(mut s)
+ assert validUltra(s,point)
+ let area=shotArea("Nintendo 64",320*264)
+ assert area.w==320 && area.h==264
+ // American machines keep the picture they had.
+ s.pal=false
+ ultraVideo(mut s)
+ assert s.outH==240
+}

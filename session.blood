@@ -215,6 +215,8 @@ pub fn shotArea(system:str,count:u64)->Viewport {
   let widths:Vec<u64> = [320,440,640]
   let heights:Vec<u64> = [240,330,480]
   for w in widths {for h in heights {if w*h==count {area.w=w.to_i32();area.h=h.to_i32();return area}}}
+  // European pictures have up to 288 lines.
+  if count%320==0 && count/320>240 && count/320<=288 {area.w=320;area.h=(count/320).to_i32()}
  }
  if megaFamily(system) {
   if count==57344 || count==61440 {area.w=256}

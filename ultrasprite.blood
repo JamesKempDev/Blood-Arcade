@@ -25,6 +25,17 @@ priv fn uProgram(s:Ultra,address:u64)->u64 {
  let next=text[at+3]
  if next==69 || next==76 {1} else {0}
 }
+// Some programs keep whatever is closer than the near plane, at the depth
+// of that plane, and only cut behind the eye. Their label says NoN. Fast3D
+// has no such word, but the last of its six planes tells: 0,0,0,1 is the eye.
+priv fn uNearCut(s:Ultra,address:u64)->bool {
+ let text:Vec<u64> = []
+ for i in 0..1024 {text.push(ubyte(s,address+i))}
+ if uSpot(text,".NoN")<1024 {return false}
+ let planes=[0x10000u64,1,1,1,0x10000,0xffff,1,0xffff,0,0x1ffff,0,1]
+ for i in 0..12 {if uram(s,address+0x70+4*i)!=planes[i] {return true}}
+ false
+}
 priv fn uDataSum(s:Ultra,address:u64)->u64 {
  let sum:u64=0
  for i in 0..512 {sum=(sum*31+uram(s,address+i*4))&0xffffffff}
