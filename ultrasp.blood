@@ -83,7 +83,9 @@ priv fn spMath(mut p:UltraSp,op:u64) {
   else if f==21 {r=(x+65536-y)&65535;if x<y {carry|=1<<i};if x!=y {carry|=256<<i}}
   else if f==29 {r=if e>=8 && e<=10 {((p.acc[i]>>((10-e)*16).to_i64())&65535).to_u64()} else {0}}
   else if f>=32 && f<=39 {
-   let yes=if f==32 {u<v} else if f==33 {x==y} else if f==34 {x!=y} else if f==35 {u>=v} else if f==39 {(p.cond&(1<<i))!=0} else {u+v<=0}
+   let high=(p.carry&(256<<i))!=0
+   let tie=x==y && high && bit!=0
+   let yes=if f==32 {u<v || tie} else if f==33 {x==y && !high} else if f==34 {x!=y || high} else if f==35 {u>=v && !tie} else if f==39 {(p.cond&(1<<i))!=0} else {u+v<=0}
    if yes {cond|=1<<i}
    r=if yes {x} else {y}
   } else if f==40 || f==41 {r=x&y}
@@ -204,7 +206,10 @@ priv fn spStep(mut s:Ultra) {
   v=uread(s,port)
  } else if kind==18 {
   let at=d*8+(h>>2)
-  if a>=16 {spMath(mut s.rsp,op);return}
+  if a>=16 {
+   if f==18 || f>=22 && f<=28 || f==30 || f==31 || f==46 || f==47 || f>=56 && f!=63 {s.rsp.invalid=op}
+   spMath(mut s.rsp,op);return
+  }
   if a==0 {v=low32(wide16(s.rsp.v[at]))}
   else if a==4 {s.rsp.v[at]=y&65535;return}
   else if a==2 {v=if d==0 {s.rsp.carry} else if d==1 {s.rsp.cond} else {s.rsp.extra}}

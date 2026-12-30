@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.5 for Windows x64
+# Blood Arcade 0.21.6 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -8,8 +8,29 @@ Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade appli
 
 - **F12** or **Save report** replaces Diagnostics.local.txt beside the program. It contains measurements and replay results. It omits game names, identifiers, paths, pictures, sound, inputs and saves. Nothing is uploaded.
 - **1** starts recording and resumes play. Open F8 and press 1 to stop early. **2** runs a muted replay on a private copy, comparing picture and audio checksums, processor address and fault status every frame. **3** frees it. The original game stays where you left it. The copy uses extra memory and needs the same disc available.
-- Each recording covers up to 600 emulated frames, including both players, analog sticks, light gun and clock inputs. Rewind, opening slots, quick load or setup can stop a recording. Recordings stay in memory until cleared, replaced or you leave the game. A match verifies repeatability, not hardware accuracy.
+- Each recording covers up to 600 emulated frames, including both players, analog sticks, light gun and clock inputs. Rewind, opening slots, quick load or setup can stop a recording. Recordings stay in memory unless you choose Keep case. A match verifies repeatability. Hardware accuracy needs separate checks.
 - **4** cycles your own compatibility rating. Find it again in Library → Details. Ratings live beside saves and are independent of automatic warnings.
+
+## Automated regression tests
+
+While a game is open, press **F8**. **Test demos (6)** runs 120 frames on each of the sixteen systems. **Test Games (7)** runs 600 frames per local game. The tests run in the background, so you can leave Diagnostics. **Test results** opens the Regression folder. Open `latest-demos.txt` or `latest-local.txt` to see progress and the final summary.
+
+To repeat a gameplay moment, start a recording with **1**, play, then open F8 and stop it with **1**. Use **Keep case (5)** to save the starting checkpoint and inputs. The next suite that includes the same game checks the latest case after the cold boot. It reports the first frame that differs. **Clear (3)** only clears the in-memory recording. Older saved cases remain in Regression/Cases.
+
+Each game runs in a separate process with default settings, built-in firmware, a fixed clock origin and no player battery or resume file. The runner does not use Drive. Folder runs include top-level cartridges, supported archives and disc images, plus disc images one folder down. Use unpacked games if an archive needs manual selection or extraction. Custom settings, external firmware or an incompatible checkpoint can prevent replay.
+
+For longer tests, run these commands from the Blood Arcade folder in PowerShell. Replace the example path with a local folder or file.
+
+```powershell
+Start-Process '.\Blood Arcade.exe' -ArgumentList '--regress demos 600 300' -Wait
+Start-Process '.\Blood Arcade.exe' -ArgumentList '--regress "D:\My Games" 1800 300' -Wait
+```
+
+The arguments are the source, frame count (1–36,000), screenshot interval (0 disables pictures, maximum 120 pictures per game) and an optional previous numeric run ID. By default each suite compares against its last completed run for that source and frame count. Use the same frame count for manual comparisons.
+
+- **Running** means the test reached its limit without a detected problem. Menus, fades and waiting for input can trigger static or blank warnings. Check the pictures before drawing conclusions.
+- **Changed** flags different picture or audio checksums, final CPU position, frame count or status. A fix can change these too. **Slower** means over 20% more elapsed time on a matching run previously taking at least half a second. Speed includes monitoring and excludes screenshot writing. It does not measure real-time Windows playback.
+- Each run keeps a report, JSON results and numbered BMP files. These can use considerable space. **Keep Regression private** because it includes local filenames, paths, screenshots and any saved test cases. Nothing is uploaded. Remove old numbered folders when no longer needed.
 
 ## Play
 
@@ -147,9 +168,11 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
 
+**0.21.6 update**. The core now checks more CPU exceptions, handles additional vector comparisons and display list culling, recognises S2DEX2 tasks and delays cartridge DMA completion. Timing is still approximate. Use F8 to save a repeatable test case.
+
 **0.21.5 update**. If Ocarina of Time froze during startup in 0.21.4, choose **Details → Restart**. The old quick save and automatic resume may contain the frozen state. A fresh start reached the file menu. GoldenEye keeps its high-resolution drawing and frame pacing.
 
-**0.21.3 compatibility**. The Dam sky and road now render in the tested GoldenEye save. Super Mario 64 resumes at the castle bridge. F12 separates high-level audio jobs from those sent to the signal processor (SP), and shows the pending audio duration and rendering counters. An old save can produce one audio queue trim as playback catches up. GoldenEye 007 now draws the dossier portrait and indexed mission textures with corrected palette offsets and row ordering. The Dam auto-resume reached first-person view. Check F3 for speed, then use F12 to save a report. The F8 input recording lasts only for the current session. Super Mario 64 reached the opening letter after restoring a title-screen save. GoldenEye 007 reached mission selection from a fresh boot. Use **Details → Restart** for GoldenEye if 0.21.0 froze. Resuming the frozen state can repeat the stall. Full levels and audio still need testing. The player models a post-boot cartridge entry, 8 MiB RAM, a MIPS III interpreter, the signal and display processors, two controllers, stereo output and saves. It recognises some standard graphics and audio tasks. Custom microcode, precise interrupt timing, cache and TLB effects, texture memory, lighting, blending, clipping and audio mixing are incomplete. Video is presented at 320 × 240. Games may stop, show a blank picture, draw incorrectly or have missing audio. No 64DD or Transfer Pak support.
+**0.21.3 compatibility**. The Dam sky and road now render in the tested GoldenEye save. Super Mario 64 resumes at the castle bridge. F12 separates high-level audio jobs from those sent to the signal processor (SP), and shows the pending audio duration and rendering counters. An old save can produce one audio queue trim as playback catches up. GoldenEye 007 now draws the dossier portrait and indexed mission textures with corrected palette offsets and row ordering. The Dam auto-resume reached first-person view. Check F3 for speed, then use F12 to save a report. F8 recordings can now be kept for regression tests. Super Mario 64 reached the opening letter after restoring a title-screen save. GoldenEye 007 reached mission selection from a fresh boot. Use **Details → Restart** for GoldenEye if 0.21.0 froze. Resuming the frozen state can repeat the stall. Full levels and audio still need testing. The player models a post-boot cartridge entry, 8 MiB RAM, a MIPS III interpreter, the signal and display processors, two controllers, stereo output and saves. It recognises some standard graphics and audio tasks. Custom microcode, precise interrupt timing, cache and TLB effects, texture memory, lighting, blending, clipping and audio mixing are incomplete. Video can reach 640 × 480. Games may stop, show a blank picture, draw incorrectly or have missing audio. No 64DD or Transfer Pak support.
 
 ## Saturn discs
 

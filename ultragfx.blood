@@ -223,6 +223,17 @@ priv fn uViewport(s:Ultra,mut g:UDraw,at:u64) {
  g.cx=wide16(uhalf(s,at+8)).to_f64()/4.0
  g.cy=wide16(uhalf(s,at+10)).to_f64()/4.0
 }
+// G_CULLDL ends only this list, and only when every vertex is outside
+// the same plane. Missing vertices cannot prove the bounds invisible.
+priv fn uCullList(g:UDraw,first:u64,last:u64)->bool {
+ if first>last || last>=32 {return false}
+ let planes:u64=127
+ for i in first..=last {
+  if !g.vertices[i].valid {return false}
+  planes&=g.vertices[i].outside
+ }
+ planes!=0
+}
 priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
  let startWork=s.drawWork
  let g=uDrawState()
@@ -247,7 +258,12 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
    s.metrics.embedded+=1;s.dp.commands+=1
    continue
   }
-  if op==0xdf || op==0xb8 {
+  if newer && op==3 {
+   if uCullList(g,(a&65535)>>1,(b&65535)>>1) {
+    if calls.is_empty() {break}
+    pc=calls.pop() ?? 0
+   }
+  } else if op==0xdf || op==0xb8 {
    if calls.is_empty() {break}
    pc=calls.pop() ?? 0
   } else if op==0xde || !newer && op==6 {
@@ -369,8 +385,8 @@ priv fn uTask(mut s:Ultra)->bool {
  if s.taskCount>256 {s.bad=true;return false}
  let name=uTaskName(s)
  let original=name.contains("RSP SW Version")
- if kind==1 && (original || name.contains("F3D") || name.contains("Fast3D") || name.contains("F3L")) {
-  let version=if original {0u64} else if name.contains("2.") || name.contains("F3DEX2") {2u64} else if name.contains("F3DEX") || name.contains("F3DLX") {1} else {0}
+ if kind==1 && (original || name.contains("F3D") || name.contains("Fast3D") || name.contains("F3L") || name.contains("S2DEX2")) {
+  let version=if original {0u64} else if name.contains("2.") || name.contains("F3DEX2") || name.contains("S2DEX2") {2u64} else if name.contains("F3DEX") || name.contains("F3DLX") {1} else {0}
   s.graphics+=1;uDisplay(mut s,start,version)
  } else if kind==2 && bytes<=65536 && (original || name.contains("Audio") || name.contains("audio")) {s.audioTasks+=1;uaList(mut s,start,bytes)}
  else {if kind==2 {s.metrics.audioSp+=1};return false}

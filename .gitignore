@@ -38,3 +38,5 @@ Library/
 *.slot[1-6]*
 Diagnostics.local.txt
 *.rating
+
+/Regression/

@@ -125,7 +125,8 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
   if a==0x430000c {return s.mask}
   if a==0x4400010 {return s.line}
   if a==0x4500004 {return uAudioRemaining(s)}
-  if a==0x450000c || a==0x4600010 || a==0x4800018 {return 0}
+  if a==0x4600010 {return (s.io[196]>>32)&1 | ((s.irq&16)>>1)}
+  if a==0x450000c || a==0x4800018 {return 0}
   if i<s.io.len() {return s.io[i]}
  }
  if a>=0x1fc007c0 && a<0x1fc00800 {return ngLong(s.pif,a&63)}
@@ -200,8 +201,12 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  } else if a==0x4400010 {s.irq&=55}
  else if a==0x4500004 {uaudio(mut s,v)}
  else if a==0x450000c {s.irq&=59}
- else if a==0x4600010 {if (v&2)!=0 {s.irq&=47}}
+ else if a==0x4600010 {
+  s.io[i]=if (v&1)!=0 {0} else {old}
+  if (v&2)!=0 {s.irq&=47}
+ }
  else if a==0x4600008 || a==0x460000c {
+  if (s.io[196]>>32)!=0 {return}
   let count=(v&0xffffff)+1
   s.transfers+=count
   if s.transfers>33554432 {s.bad=true;return}
@@ -217,7 +222,10 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
    for j in 0..count {s.save[(cart+j)&32767]=ubyte(s,ram+j).to_u8()}
    s.dirty=true
   }
-  s.io[192]=ram+count;s.io[193]=cart+count;s.irq|=16
+  s.io[192]=ram+count;s.io[193]=cart+count
+  // Approximate setup + halfword transfer time in Count ticks. Data is
+  // copied eagerly. A high marker distinguishes old status writes on resume.
+  s.io[196]=0x100000000+32+(count+1)/2
  } else if a==0x4800018 {s.irq&=61}
  else if a==0x4800004 || a==0x4800010 {
   let p=s.io[224]&0x7ffff8
@@ -239,6 +247,11 @@ priv fn ultraCause(mut s:Ultra) {
   utrap(mut s,pc,delay,0)
  }
 }
+priv fn piElapsed(mut s:Ultra,n:u64) {
+ let pending=s.io[196]
+ if pending<0x100000000 {return}
+ if (pending&0xffffffff)<=n {s.io[196]=0;s.irq|=16} else {s.io[196]-=n}
+}
 // Count increments every two CPU clocks. Interleave SP work with short
 // main processor slices and sample VI interrupts at the half-line counter.
 priv fn ultraFrame(mut s:Ultra) {
@@ -253,6 +266,9 @@ priv fn ultraFrame(mut s:Ultra) {
   let done:u64=0
   while done<todo && !s.bad {
    let n=if todo-done>96 {96u64} else {todo-done}
+   if s.dpDelay>0 && s.dpDelay<n {n=s.dpDelay}
+   let pi=s.io[196]
+   if pi>0x100000000 && (pi&0xffffffff)<n {n=pi&0xffffffff}
    if (s.io[4]&1)==0 && s.dpDelay==0 {
     for _ in 0..n {
      spStep(mut s)
@@ -270,6 +286,7 @@ priv fn ultraFrame(mut s:Ultra) {
      uCachedStep(mut s,mut fetch);break
     }
    }
+   if pi>=0x100000000 {piElapsed(mut s,n)}
    let distance=(s.cp[11]+4294967296-s.cp[9])&0xffffffff
    if distance>0 && distance<=n {s.cp[13]|=0x8000}
    if s.dpDelay>0 {
