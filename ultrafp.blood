@@ -1,0 +1,169 @@
+namespace orbit
+
+// Floating point of the main processor, with its rounding directions and
+// errors. What went wrong is kept in six bits: inexact, underflow, overflow,
+// division by zero, invalid and unimplemented. The control register holds
+// them three times: from bit 12 for the last instruction, from bit 7 for
+// those that interrupt the program and from bit 2 for all so far.
+priv const FP_INEXACT:u64=1
+priv const FP_UNDER:u64=2
+priv const FP_OVER:u64=4
+priv const FP_ZERO:u64=8
+priv const FP_INVALID:u64=16
+priv const FP_MISSING:u64=32
+// Notes what happened and says whether the program must be interrupted.
+priv fn fpNote(mut s:Ultra,bits:u64)->bool {
+ s.fcr=(s.fcr&0xfffc0fff)|(bits<<12)
+ if (bits&FP_MISSING)!=0 || (s.fcr&(bits<<7))!=0 {s.metrics.fpTraps+=1;s.metrics.fpLast=s.opcode;return true}
+ s.fcr|=bits<<2
+ false
+}
+// The processor leaves tiny numbers and one half of the NaNs to software.
+// The other half, with the highest bit of the fraction set, is invalid.
+@inline
+priv fn fpInput(v:u64,long:bool)->u64 {
+ let power=if long {(v>>52)&2047} else {(v>>23)&255}
+ if power!=0 && power!=(if long {2047} else {255}) {return 0}
+ let rest=if long {v&0xfffffffffffff} else {v&0x7fffff}
+ if rest==0 {return 0}
+ if power!=0 && (rest>>(if long {51} else {22}))!=0 {FP_INVALID} else {FP_MISSING}
+}
+@inline
+priv fn fpEndless(v:u64,long:bool)->bool {if long {(v&0x7fffffffffffffff)==0x7ff0000000000000} else {(v&0x7fffffff)==0x7f800000}}
+priv fn fpBad(mut s:Ultra,dest:u64,long:bool)->bool {
+ if fpNote(mut s,FP_INVALID) {return true}
+ fpWrite(mut s,dest,if long {0x7ff7ffffffffffff} else {0x7fbfffff},long)
+ false
+}
+// What a product misses of the exact one. Nothing for extreme sizes.
+priv fn fpMissing(a:f64,b:f64,p:f64)->f64 {
+ let ea=(ubits(a)>>52)&2047
+ let eb=(ubits(b)>>52)&2047
+ if ea>1900 || eb>1900 || ea+eb<1200 || ea+eb>2900 {return 0.0}
+ let k=134217729.0*a
+ let ah=k-(k-a)
+ let al=a-ah
+ let m=134217729.0*b
+ let bh=m-(m-b)
+ let bl=b-bh
+ ((ah*bh-p)+ah*bl+al*bh)+al*bl
+}
+// n is the nearest double, rest the direction in which the exact result
+// lies from there. tiny marks a result that vanished altogether.
+@overflow(wrap)
+priv fn fpFinish(mut s:Ultra,n:f64,rest:f64,tiny:bool,dest:u64,long:bool)->bool {
+ let mode=s.fcr&3
+ let raw=if long {ubits(n)} else {usbits(n)}
+ let away=rest
+ if !long {let gap=n-usfloat(raw);if gap!=0.0 {away=gap}}
+ let top=if long {63u64} else {31}
+ let limit=if long {0x7ff0000000000000u64} else {0x7f800000}
+ let below=(raw>>top)!=0
+ if mode!=0 && away!=0.0 && (raw&limit)!=limit {
+  let up=away>0.0
+  if mode==1 && up==below || mode==2 && up && below || mode==3 && !up && !below {raw-=1}
+  else if mode==2 && up || mode==3 && !up {raw+=1}
+ }
+ let bits:u64=if away!=0.0 {FP_INEXACT} else {0}
+ if (raw&limit)==0 && (tiny || n!=0.0) {
+  if (s.fcr&0x1000000)==0 || (s.fcr&0x180)!=0 {return fpNote(mut s,FP_MISSING)}
+  bits=FP_UNDER|FP_INEXACT
+  raw=(if below {1u64<<top} else {0})|(if mode==2 && !below || mode==3 && below {if long {0x10000000000000u64} else {0x800000}} else {0})
+ } else if (raw&limit)==limit {
+  bits=FP_OVER|FP_INEXACT
+  if mode==1 || mode==2 && below || mode==3 && !below {raw=(if below {1u64<<top} else {0})|(limit-1)}
+ }
+ if fpNote(mut s,bits) {return true}
+ fpWrite(mut s,dest,raw,long)
+ false
+}
+// Runs one instruction and says whether it interrupts the program. In that
+// case nothing but the control register has changed.
+@overflow(wrap)
+priv fn ultraFp(mut s:Ultra,op:u64)->bool {
+ let fmt=(op>>21)&31
+ let t=(op>>16)&31
+ let a=(op>>11)&31
+ let dest=(op>>6)&31
+ let f=op&63
+ if fmt==0 {s.r[t]=ux(fpRead(s,a,false));return false}
+ if fmt==1 {s.r[t]=fpRead(s,a,true);return false}
+ if fmt==2 {s.r[t]=if a==31 {ux(s.fcr)} else if a==0 {0xa00} else {0};return false}
+ if fmt==4 || fmt==5 {let v=s.r[t];fpWrite(mut s,a,v,fmt==5);return false}
+ if fmt==6 {
+  if a!=31 {return false}
+  s.fcr=s.r[t]&0x183ffff
+  return ((s.fcr>>12)&(((s.fcr>>7)&31)|32))!=0
+ }
+ if fmt!=16 && fmt!=17 && fmt!=20 && fmt!=21 {return fpNote(mut s,FP_MISSING)}
+ let long=fmt==17
+ let p=fpRead(s,a,(fmt&1)!=0)
+ if f==6 && fmt<20 {fpWrite(mut s,dest,p,long);return false}
+ if fmt>=20 {
+  // Whole numbers can only be converted.
+  if f!=32 && f!=33 {return fpNote(mut s,FP_MISSING)}
+  let v=if fmt==20 {signedU(ux(p))} else {signedU(p)}
+  if fmt==21 && (v>=36028797018963968 || v<0-36028797018963968) {return fpNote(mut s,FP_MISSING)}
+  let n=v.to_f64()
+  return fpFinish(mut s,n,(v-n.to_i64()).to_f64(),false,dest,f==33)
+ }
+ let x=if long {ufloat(p)} else {usfloat(p)}
+ if f>=48 || f<4 {
+  let q=fpRead(s,t,long)
+  let y=if long {ufloat(q)} else {usfloat(q)}
+  if f>=48 {
+   let unordered=x!=x || y!=y
+   if unordered && ((f&8)!=0 || fpInput(p,long)==FP_INVALID || fpInput(q,long)==FP_INVALID) {if fpNote(mut s,FP_INVALID) {return true}}
+   else {s.fcr&=0xfffc0fff}
+   let set=((f&1)!=0 && unordered) || ((f&2)!=0 && x==y) || ((f&4)!=0 && x<y)
+   s.fcr=(s.fcr&0xff7fffff)|if set {0x800000} else {0}
+   return false
+  }
+  let odd=fpInput(p,long)|fpInput(q,long)
+  if odd!=0 {return if (odd&FP_MISSING)!=0 {fpNote(mut s,FP_MISSING)} else {fpBad(mut s,dest,long)}}
+  let n=if f==0 {x+y} else if f==1 {x-y} else if f==2 {x*y} else {x/y}
+  if n!=n {return fpBad(mut s,dest,long)}
+  if fpEndless(p,long) || fpEndless(q,long) || f==3 && y==0.0 {
+   if fpNote(mut s,if f==3 && y==0.0 && !fpEndless(p,long) {FP_ZERO} else {0}) {return true}
+   fpWrite(mut s,dest,if long {ubits(n)} else {usbits(n)},long)
+   return false
+  }
+  if f<2 {
+   let z=if f==0 {y} else {0.0-y}
+   let b=n-x
+   return fpFinish(mut s,n,(x-(n-b))+(z-b),false,dest,long)
+  }
+  if f==2 {return fpFinish(mut s,n,if long {fpMissing(x,y,n)} else {0.0},n==0.0 && x!=0.0 && y!=0.0,dest,long)}
+  let back=n*y
+  let rest=if long {(x-back)-fpMissing(n,y,back)} else {x-back}
+  return fpFinish(mut s,n,if y<0.0 {0.0-rest} else {rest},n==0.0 && x!=0.0,dest,long)
+ }
+ if f<8 || f==32 || f==33 {
+  if f==32 && !long || f==33 && long {return fpNote(mut s,FP_MISSING)}
+  let odd=fpInput(p,long)
+  if odd==FP_MISSING {return fpNote(mut s,FP_MISSING)}
+  let wide=f==33 || f!=32 && long
+  if odd!=0 || f==4 && x<0.0 {return fpBad(mut s,dest,wide)}
+  if f==4 && x>0.0 && !fpEndless(p,long) {
+   let n=std.f64.sqrt(x)
+   let back=n*n
+   return fpFinish(mut s,n,if long {(x-back)-fpMissing(n,n,back)} else {x-back},false,dest,long)
+  }
+  if f==32 && !fpEndless(p,long) {return fpFinish(mut s,x,0.0,false,dest,false)}
+  s.fcr&=0xfffc0fff
+  let top=if long {0x8000000000000000u64} else {0x80000000}
+  fpWrite(mut s,dest,if f==5 {p&(top^0xffffffffffffffff)} else if f==7 {p^top} else if f==4 {p} else if wide {ubits(x)} else {usbits(x)},wide)
+  return false
+ }
+ if f<16 || f==36 || f==37 {
+  let whole=f<12 || f==37
+  let limit=if whole {9007199254740992.0} else {2147483648.0}
+  if fpInput(p,long)!=0 || !(x<limit) || x<0.0-limit {return fpNote(mut s,FP_MISSING)}
+  let v=toUltraInt(x,if f<16 {f&3} else {s.fcr&3})
+  if !whole && v==0x80000000 {return fpNote(mut s,FP_MISSING)}
+  if fpNote(mut s,if signedU(v).to_f64()!=x {FP_INEXACT} else {0}) {return true}
+  fpWrite(mut s,dest,v,whole)
+  return false
+ }
+ fpNote(mut s,FP_MISSING)
+}

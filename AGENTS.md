@@ -2,9 +2,17 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7, 30 December 2026)
+## Where things stand (0.21.7.8, 30 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
+- 0.21.7.8 gives the N64 signal processor the timing of its pipeline (spPlan in ultrafast.blood) and rewrites its quick path with eight lanes at once. Changes to an instruction belong in spGo and in spStep, and a test compares them.
+- 0.21.7.7 fills in most of what exact graphics lacked and draws on several cores (ultracrew.blood, ultrascreen.blood). Results must not depend on the number of workers, and a test checks that.
+- 0.21.7.6 adds **F4 → Exact graphics** for the Nintendo 64: the game's own graphics program runs on the signal processor (ultrafast.blood) and ultraexact.blood draws with the console's arithmetic. Full accuracy is the user's goal, so read the list of what is missing in CLAUDE.md.
+- 0.21.7.5 makes Conker's Bad Fur Day start (ultrabright.blood holds its graphics program) and draws raw lists of the display processor in full quality (ultraraw.blood).
+- 0.21.7.4 follows graphics programs that do not cut at the near plane (uNearCut), which brings back the backdrop of Perfect Dark's menus, and shows all lines of European pictures.
+- 0.21.7.3 makes Banjo-Kazooie, Paper Mario, Majora's Mask and Perfect Dark start and gives Star Fox 64 its brightness. What each security chip leaves behind matters. See CLAUDE.md.
+- 0.21.7.2 adds the caches and 64-bit addresses of the N64 processor (ultracache.blood). Addresses in pc and the control registers are full 64-bit numbers now. Read its section in CLAUDE.md first.
+- 0.21.7.1 finishes the open parts of the 0.21.6 plan: floating point errors, all vector instructions, transfer times for controllers, sound and the signal processor, and changes between graphics programs with sprites. New files: ultrafp.blood, ultratime.blood and ultrasprite.blood. Read its section in CLAUDE.md before touching the N64 core. Main holds everything since PR 14, so start from there and not from the older feature branches.
 - The 0.21.7 merge combines main at 39977f5 with c800805. Keep ultrarun.blood in sync with ultracpu.blood. Preserve uStale invalidation in the cached texture path. Both triangles and primitive rectangles now use packed depth. Compare old snapshots with fresh starts because the in-memory depth representation changed.
 - 0.21.7 on feature/n64-graphics-0.21.7 follows 6869393. N64 changes cover shared edges, primitive depth, framebuffer blending, generated texture coordinates, flat shading, vertex edits, midpoint filtering, scaled backgrounds and paired YUV. See CLAUDE.md for test coverage and limits. Keep comparison runs private and use explicit 0.21.6 run IDs for comparisons with that release.
 - 0.21.7 passed 301 release tests, check and lint. All 16 demos and the previous Ion Run recording matched 0.21.6. Both N64 commercial startup runs changed video checksums with identical audio. Check water, shadows, cutscenes and reflections during actual play before claiming a visual improvement for a specific game.

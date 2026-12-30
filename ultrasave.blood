@@ -9,6 +9,17 @@ priv struct UltraStore {
  flash:bool=false,mode:u64=0,page:u64=0,status:u64=0x11118004,
  latch:Vec<u8> = [],pak:bool=false,large:bool=false
 }
+// Cartridges with the larger EEPROM, by the two letters of their game code.
+// Nothing else on a cartridge tells. The player can choose the other size.
+priv fn uBigSave(rom:Vec<u8>)->bool {
+ if rom.len()<64 {return false}
+ let codes=["B7","GT","FU","CW","CZ","D6","DO","D2","3D","MX","GC","IM","NB","MV","M8","EV","PP","UB","PD","RZ","R7","EP","YS"]
+ for c in codes {
+  let w=std.bytes.of_str(c)
+  if rom[60]==w[0] && rom[61]==w[1] {return true}
+ }
+ false
+}
 priv fn pakCrc(v:Vec<u8>,at:u64)->u8 {
  let crc:u64=0
  for i in 0..32 {

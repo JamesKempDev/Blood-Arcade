@@ -51,9 +51,9 @@ pub fn ultraDemo()->Vec<u8> {
   ngPutLong(mut r,0x50c00+i*4,(v<<16)|v)
  }
  let c:Vec<u64> = []
- ionLi(mut c,16,0xa4400000);ionLi(mut c,17,0x80002000)
+ ionLi(mut c,16,0xa4400000);ionLi(mut c,17,0xa0002000)
  ionLi(mut c,18,0xa4100000);ionLi(mut c,19,0xa4800000)
- ionLi(mut c,20,0x80003000);ionLi(mut c,21,0xa4500000)
+ ionLi(mut c,20,0xa0003000);ionLi(mut c,21,0xa4500000)
  ionStore(mut c,16,0,3);ionStore(mut c,16,4,0x4000);ionStore(mut c,16,8,320)
  ionStore(mut c,21,16,1485)
  ionStore(mut c,20,0,0x01040100);ionStore(mut c,20,4,0xfe)
@@ -128,9 +128,18 @@ test "Ion Run executes real CPU, controller DMA, video, RDP and audio work" {
  u.pad=1
  ultraFrame(mut u)
  assert !u.bad && u.dp.commands>20 && u.r[9]==152
- assert u.pixels[210*320+160]!=0xff000000 && u.pcm.len()>1000 && u.pcm[0]!=0
+ assert u.pixels[210*320+160]!=0xff000000 && u.pcm.len()>1000
  u.pad=2
  ultraFrame(mut u)
  assert u.r[9]==150 && !u.bad
- for _ in 0..30 {ultraFrame(mut u);assert signalPeak(u.pcm)<=4}
+ // The output starts with a short silence. After that no frame may have a gap.
+ let short=u.metrics.shortFrames
+ for _ in 0..30 {
+  ultraFrame(mut u)
+  let peak=signalPeak(u.pcm)
+  assert peak>0 && peak<=4
+  // The wave may touch zero once as it crosses the middle, but not stay there.
+  for i in 0..u.pcm.len()-2 {assert u.pcm[i]!=0 || u.pcm[i+2]!=0}
+ }
+ assert u.metrics.shortFrames==short && u.metrics.overruns==0
 }

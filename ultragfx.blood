@@ -8,17 +8,19 @@ priv struct UDraw {
  model:Vec<f64> = [],projection:Vec<f64> = [],models:Vec<Vec<f64>> = [],
  cx:f64=160.0,cy:f64=120.0,sx:f64=160.0,sy:f64=120.0,
  us:i64=65535,vs:i64=65535,tex:bool=false,geom:u64=0,
- newer:bool=false,tile:u64=0,levels:u64=0,tiles:Vec<UTile> = [],memory:Vec<u8> = [],swap:Vec<bool> = [],palette:Vec<u64> = [],loaded:bool=false,
+ newer:bool=false,tile:u64=0,levels:u64=0,tiles:Vec<UTile> = [],memory:Vec<u8> = [],loaded:bool=false,nine:bool=false,
  lights:Vec<u64> = [],dirs:Vec<u64> = [],lightCount:u64=8,mux0:u64=0,mux1:u64=0,
  lookX:u64=0,lookY:u64=0,fog:u64=0,fm:i64=0,fo:i64=0,blend:u64=0,
  primDepth:u64=0,budget:u64=8000000,sz:f64=511.0,cz:f64=511.0,
- texels:Vec<u64> = [],mark:u64=1,look:u64=0
+ texels:Vec<u64> = [],mark:u64=1,look:u64=0,
+ sheet:USheet=USheet{},whole:bool=false,half:u64=0,
+ short:bool=false,bright:bool=false,places:Vec<f64> = [],reach:Vec<f64> = [],room:[u64;12]=[0;12],plain:bool=false,normals:[u64;32]=[0;32],hues:u64=0,near:bool=true
 }
 priv fn uIdentity()->Vec<f64> {
  [1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
 }
 priv fn uDrawState()->UDraw {
- UDraw{texels:Vec.filled<u64>(8192,0),tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0),swap:Vec.filled<bool>(512,false),palette:Vec.filled<u64>(256,0),lights:Vec.filled<u64>(8,0),dirs:Vec.filled<u64>(8,0),segments:Vec.filled<u64>(16,0),vertices:Vec.filled<UVertex>(80,UVertex{}),model:uIdentity(),projection:uIdentity()}
+ UDraw{texels:Vec.filled<u64>(8192,0),tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0),lights:Vec.filled<u64>(8,0),dirs:Vec.filled<u64>(8,0),segments:Vec.filled<u64>(16,0),vertices:Vec.filled<UVertex>(80,UVertex{}),model:uIdentity(),projection:uIdentity()}
 }
 priv fn uPointer(g:UDraw,p:u64)->u64 {(g.segments[(p>>24)&15]+(p&0xffffff))&0x7fffff}
 priv fn uMatrix(s:Ultra,mut g:UDraw,address:u64,projection:bool,load:bool,push:bool) {
@@ -51,7 +53,9 @@ priv fn uReflect(dot:f64,scale:i64,linear:bool)->i64 {
 priv fn uVertices(s:Ultra,mut g:UDraw,addr:u64,first:u64,count:u64) {
  if first+count>80 {return}
  for i in 0..count {
-  let p=addr+i*16
+  // Perfect Dark packs a corner into 12 bytes. Its colour or direction is
+  // a place in a list of its own.
+  let p=addr+i*(if g.short {12u64} else {16})
   let x=wide16(uhalf(s,p)).to_f64()
   let y=wide16(uhalf(s,p+2)).to_f64()
   let z=wide16(uhalf(s,p+4)).to_f64()
@@ -65,18 +69,24 @@ priv fn uVertices(s:Ultra,mut g:UDraw,addr:u64,first:u64,count:u64) {
   let clipZ=uTransform(g.projection,mx,my,mz,mw,2)
   let u=wide16(uhalf(s,p+8))*g.us/65536
   let v=wide16(uhalf(s,p+10))*g.vs/65536
-  let rgba=uram(s,p+12)
+  let rgba=if g.short {uram(s,g.hues+(uhalf(s,p+6)&255))} else {uram(s,p+12)}
   let color=rgba
   if (g.geom&0x20000)!=0 {
-   let nx=uNormal(rgba>>24)
-   let ny=uNormal(rgba>>16)
-   let nz=uNormal(rgba>>8)
+   let facing=rgba
+   if g.bright && !g.plain {facing=(g.normals[(first+i)&31]<<16)|((uhalf(s,p+6)&255)<<8)}
+   let nx=uNormal(facing>>24)
+   let ny=uNormal(facing>>16)
+   let nz=uNormal(facing>>8)
    let lx=uTransform(g.model,nx,ny,nz,0.0,0)
    let ly=uTransform(g.model,nx,ny,nz,0.0,1)
    let lz=uTransform(g.model,nx,ny,nz,0.0,2)
    let mag=std.f64.sqrt(lx*lx+ly*ly+lz*lz)
+   if g.bright && (uhalf(s,p+6)&0x8000)==0 {
+    let k=if mag>0.000001 {1.0/mag} else {0.0}
+    color=uBrightLit(g,[clipX,clipY,clipZ,w],[lx*k,ly*k,lz*k],rgba)
+   }
    if mag>0.000001 {
-    color=uLit(g,lx/mag,ly/mag,lz/mag,rgba&255)
+    if !g.bright {color=uLit(g,lx/mag,ly/mag,lz/mag,rgba&255)}
     if (g.geom&0x40000)!=0 {
      let tx=uLook(g.lookX,lx/mag,ly/mag,lz/mag,lx/mag)
      let ty=uLook(g.lookY,lx/mag,ly/mag,lz/mag,ly/mag)
@@ -87,7 +97,7 @@ priv fn uVertices(s:Ultra,mut g:UDraw,addr:u64,first:u64,count:u64) {
    }
   }
   let vert=UVertex{cx:clipX,cy:clipY,cz:clipZ,cw:w,u,v,color,valid:true}
-  for k in 0..11 {if uDistance(vert,k)<0.0 {vert.outside|=1<<k}}
+  for k in 0..11 {if (k!=1 || g.near) && uDistance(vert,k)<0.0 {vert.outside|=1<<k}}
   if (vert.outside&U_CUT)==0 {vert=uScreen(g,vert)}
   g.vertices[first+i]=move vert
  }
@@ -172,7 +182,7 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,first:UVertex,last:UVertex) {
  g.budget-=cost
  s.drawWork+=cost
  if s.drawWork>32000000 {s.bad=true;return}
- let pipe=uPipe(s,mut g,g.tile,g.tex,false)
+ let pipe=uPipe(s.dp,mut g,g.tile,g.tex,g.whole && (s.dp.other&0x200000)!=0)
  let fogged=(g.geom&0x10000)!=0 && (s.dp.mode&0xc0000000)==0xc0000000
  if fogged {s.metrics.fog+=1}
  if pipe.filter {s.metrics.filtered+=1}
@@ -184,9 +194,11 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,first:UVertex,last:UVertex) {
  // Evaluate coverage, color and texture at sample centers.
  let px=left*16+8
  let py=top*16+8
- let e0=uEdge(b,c,px,py,!pipe.blend)
- let e1=uEdge(c,a,px,py,!pipe.blend)
- let e2=uEdge(a,b,px,py,!pipe.blend)
+ // Sprites end exactly at their edges.
+ let wide=!pipe.blend && !g.whole
+ let e0=uEdge(b,c,px,py,wide)
+ let e1=uEdge(c,a,px,py,wide)
+ let e2=uEdge(a,b,px,py,wide)
  let k=1.0/(area.to_f64()/256.0)
  let f=UFrame{
   bx:(b.x-a.x).to_f64()*0.0625*k,by:(b.y-a.y).to_f64()*0.0625*k,
@@ -324,13 +336,19 @@ priv fn uModifyVertex(mut g:UDraw,a:u64,b:u64)->bool {
  else {return false}
  true
 }
-priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
+// program is the number that uProgram gives. A list may change it halfway.
+priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
+ let sprites=program>4
+ let version=if program==5 {1} else if program==6 {2} else if program==3 {0u64} else if program==4 {2} else {program}
  let startWork=s.drawWork
  let g=uDrawState()
+ g.bright=program==4
+ g.plain=g.bright && uBackdrop(s,s.sp[1014].to_u64()&0x7fffff)
  let calls:Vec<u64> = []
  let pc=at
  let newer=version==2
- g.newer=newer
+ g.newer=newer;g.short=program==3
+ g.near=uNearCut(s,s.sp[1014].to_u64()&0x7fffff)
  let div=if version==0 {10u64} else {2}
  for _ in 0..50000 {
   if g.budget==0 || s.bad {break}
@@ -339,16 +357,54 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
   pc+=8
   let op=a>>24
   let ptr=uPointer(g,b)
-  if op==0 {continue}
+  if op==0 || newer && op==0xe0 {continue}
+  if op==0xe1 || !newer && op==0xb4 {g.half=ptr}
+  if newer && op==0xdd || version==1 && op==0xaf {
+   // Another program takes over. Its data was named just before.
+   let next=uProgram(s,g.half)
+   s.dp.commands+=1
+   if next==9 {s.metrics.skipped+=1;s.metrics.last=op;continue}
+   g.bright=next==4
+   g.plain=g.bright && uBackdrop(s,g.half)
+   if (next>4)!=sprites || (next==2 || next==4 || next==6)!=newer {g.geom=0;g.models=[]}
+   sprites=next>4
+   version=if next==5 {1} else if next==6 || next==4 {2} else {next}
+   newer=version==2;g.newer=newer;g.near=uNearCut(s,g.half)
+   div=if version==0 {10} else {2}
+   continue
+  }
+  if sprites {
+   let choose=if newer {4u64} else {0xb0}
+   if op==0xe4 && uram(s,pc)>>24==choose {
+    // A list that is only needed if something is not loaded yet.
+    let next=uram(s,pc)
+    let mask=uram(s,pc+4)
+    pc+=8
+    s.dp.commands+=2
+    if uFresh(mut g.sheet,(a>>16)&255,b,mask) {
+     if (next&0x10000)==0 {if calls.len()>=32 {break};calls.push(pc)}
+     pc=uPointer(g,((next&65535)<<16)|(a&65535))
+    }
+    continue
+   }
+   if (op==0xdb || op==0xbc) && (if newer {(a>>16)&255} else {a&255})==8 {
+    g.sheet.notes[((if newer {a} else {a>>8})>>2)&3]=b
+    s.dp.commands+=1
+    continue
+   }
+   if uSprite(mut s,mut g,a,b,!newer) {s.dp.commands+=1;continue}
+  }
   if op==0xb4 && (b>>24)>=0xc8 && (b>>24)<=0xcf && uram(s,pc)>>24==0xb2 {
    let packet=uPacket(s,pc,b)
    if packet.is_empty() {s.metrics.skipped+=1;s.metrics.last=op;continue}
    pc+=8*(packet.len()-1)
-   uPacketDraw(mut s,mut g,packet)
+   dpShape(mut s,mut g,packet)
    s.metrics.embedded+=1;s.dp.commands+=1
    continue
   }
-  if newer && op==2 || version==1 && op==0xb2 {
+  if g.bright && op>=16 && op<=31 {uFourTris(mut s,mut g,a,b)}
+  else if g.bright && uBrightState(s,mut g,op,a,b,ptr) {}
+  else if newer && op==2 || version==1 && op==0xb2 {
    if !uModifyVertex(mut g,a,b) {s.metrics.skipped+=1;s.metrics.last=op}
   } else if newer && op==3 {
    if uCullList(g,(a&65535)>>1,(b&65535)>>1) {
@@ -378,7 +434,6 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
    let ix=if newer {((a>>8)&255)/3-2} else {(((a>>16)&255)-134)/2}
    if ix<8 {g.lights[ix]=uram(s,ptr);g.dirs[ix]=uram(s,ptr+8)}
   }
-  else if op==0xdd {}
   else if newer && (op==0x09 || op==0x0a) {uBgDraw(mut s,mut g,ptr,op==0x09)}
   else if op==0xda || !newer && op==1 {
    let flags=if newer {a&255} else {(a>>16)&255}
@@ -393,7 +448,8 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
   } else if !newer && op==4 {
    if version==0 {uVertices(s,mut g,ptr,(a>>16)&15,((a>>20)&15)+1)}
    else {uVertices(s,mut g,ptr,(a>>17)&127,(a>>10)&63)}
-  } else if op==0xd9 {g.geom=(g.geom&(a&0xffffff))|b}
+  } else if g.short && op==7 {g.hues=ptr}
+  else if op==0xd9 {g.geom=(g.geom&(a&0xffffff))|b}
   else if op==0xb6 {g.geom&=0xffffffff^b}
   else if op==0xb7 {g.geom|=b}
   else if op==0xbb || op==0xd7 {g.tile=(a>>8)&7;g.levels=(a>>11)&7;g.tex=(a&255)!=0;g.us=(b>>16).to_i64();g.vs=(b&65535).to_i64()}
@@ -422,26 +478,20 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
    let d=uram(s,pc+12)
    if op!=0xf6 {pc+=16}
    let before=s.drawWork
-   dpRect(mut s,g,a,b,c,d,op&63)
+   dpRect(mut s,mut g,a,b,c,d,op&63)
    let area=s.drawWork-before
    if area>g.budget {break}
    g.budget-=area
   } else if op>=0xe6 {
    let id=(b>>24)&7
-   if op==0xf5 || op==0xf2 {uStale(mut g)}
+   if op==0xf5 {uStale(mut g)}
    if op==0xee {g.primDepth=b;s.dp.commands+=1;continue}
    if op==0xf8 {g.fog=b;s.dp.commands+=1;continue}
    if op==0xf9 {g.blend=b;s.dp.commands+=1;continue}
    if op==0xfc {g.mux0=a&0xffffff;g.mux1=b;continue}
    if op==0xf0 {uPalette(s,mut g,a,b);continue}
    if op==0xf5 {g.tiles[id].desc=a;g.tiles[id].flags=b;if id!=0 {s.dp.commands+=1;continue}}
-   if op==0xf2 {
-    let x=(a>>12)&4095
-    let y=a&4095
-    g.tiles[id].left=x.to_i64()*8;g.tiles[id].top=y.to_i64()*8
-    g.tiles[id].width=((((b>>12)+4096-x)&4095)>>2)+1
-    g.tiles[id].height=(((b+4096-y)&4095)>>2)+1
-   }
+   if op==0xf2 {uTileSize(mut g,a,b)}
    if op==0xf3 || op==0xf4 {uLoadTile(s,mut g,a,b,op==0xf3);continue}
    // FullSync in a Fast3D list completes with the scheduled RDP work.
    // Raw FIFO commands still signal directly in dpSetting.
@@ -460,29 +510,30 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
  }
 }
 // Task identification is based on the microprogram's own data label.
-priv fn uTaskName(s:Ultra)->str {
- let addr=s.sp[1014].to_u64()&0x7fffff
- let name:Vec<u8> = []
- for i in 0..1024 {
-  let c=ubyte(s,addr+i)
-  name.push(if c>=32 && c<127 {c.to_u8()} else {32})
- }
- std.text.from_utf8(name) ?? ""
+priv fn uAudioProgram(s:Ultra,address:u64)->bool {
+ let text:Vec<u64> = []
+ for i in 0..1024 {text.push(ubyte(s,address+i))}
+ uSpot(text,"RSP SW Version")<1024 || uSpot(text,"Audio")<1024 || uSpot(text,"audio")<1024
 }
 priv fn uTask(mut s:Ultra)->bool {
  let kind=s.sp[1008]
  if kind!=1 && kind!=2 {return false}
  let start=s.sp[1020].to_u64()&0x7fffff
  let bytes=s.sp[1021].to_u64()
- if bytes==0 || bytes>0x100000 || start==0 {return false}
+ // A drawing list ends by itself. Some games leave its length empty.
+ if start==0 || bytes>0x100000 || (kind==2 && bytes==0) {return false}
  s.taskCount+=1
  if s.taskCount>256 {s.bad=true;return false}
- let name=uTaskName(s)
- let original=name.contains("RSP SW Version")
- if kind==1 && (original || name.contains("F3D") || name.contains("Fast3D") || name.contains("F3L") || name.contains("S2DEX2")) {
-  let version=if original {0u64} else if name.contains("2.") || name.contains("F3DEX2") || name.contains("S2DEX2") {2u64} else if name.contains("F3DEX") || name.contains("F3DLX") {1} else {0}
-  s.graphics+=1;uDisplay(mut s,start,version)
- } else if kind==2 && bytes<=65536 && (original || name.contains("Audio") || name.contains("audio")) {s.audioTasks+=1;uaList(mut s,start,bytes)}
+ let data=s.sp[1014].to_u64()&0x7fffff
+ // The exact route leaves every program to the signal processor.
+ if s.exact {
+  if kind==1 {s.graphics+=1} else {s.metrics.audioSp+=1}
+  return false
+ }
+ let program=if kind==1 {uProgram(s,data)} else {9}
+ if program<9 {
+  s.graphics+=1;xFlush(mut s);uDisplay(mut s,start,program)
+ } else if kind==2 && bytes<=65536 && uAudioProgram(s,data) {s.audioTasks+=1;uaList(mut s,start,bytes)}
  else {if kind==2 {s.metrics.audioSp+=1};return false}
  if s.dpDelay==0 {
   s.io[4]|=0x203
@@ -511,7 +562,7 @@ priv fn uBgTexel(s:Ultra,g:UDraw,src:u64,fmt:u64,siz:u64,pal:u64,idx:u64)->u64 {
  let n=if siz==1 {b} else {(b>>((1-(idx&1))*4))&15}
  if fmt==2 {
   let ci=if siz==1 {n} else {(pal&15)*16+n}
-  let c=g.palette[ci&255]
+  let c=uColour(g,ci)
   if (s.dp.other&0xc000)==0xc000 {return (c>>8)*0x01010100+(c&255)}
   return (rgbUltra(c)<<8)|((c&1)*255)
  }

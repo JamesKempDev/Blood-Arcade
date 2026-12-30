@@ -1,0 +1,485 @@
+namespace orbit
+
+// Tests for lists made by a game's own graphics program, Conker's program,
+// the constants of the combiner and interlaced Nintendo 64 pictures.
+priv fn rawTest()->Ultra {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x100000;s.dp.width=320;s.dp.size=2;s.dp.x0=0;s.dp.y0=0;s.dp.x1=320;s.dp.y1=240
+ s
+}
+priv fn rawRun(mut s:Ultra,words:Vec<u64>) {
+ for i in 0..words.len() {upoke(mut s,0x300000+4*i,words[i])}
+ s.io[34]=0x300000
+ dpList(mut s,0x300000+4*words.len())
+ xFlush(mut s)
+}
+test "N64 starts with the time that starting up takes" {
+ let s=rawTest()
+ assert s.cp[9]==15000000
+}
+test "N64 pictures of one byte a pixel stay inside their own memory" {
+ let s=rawTest()
+ s.dp.size=1;s.dp.width=64;s.dp.other=3<<20;s.dp.fill=0x11223344
+ upoke(mut s,0x100000+64*8,0x55667788)
+ rawRun(mut s,[0xf60fc01c,0])
+ assert uram(s,0x100000)==0x11223344
+ assert uram(s,0x100000+60)==0x11223344
+ assert uram(s,0x100000+64*7+60)==0x11223344
+ // The byte after the picture still belongs to the game.
+ assert uram(s,0x100000+64*8)==0x55667788
+ dpPixelCov(mut s,3,2,0x9a0000ff,1)
+ assert uram(s,0x100000+128)==0x1122339a
+ assert dpUnder(s,131)==0x9a9a9aff
+}
+test "N64 small textures use the palette whenever it is switched on" {
+ let s=rawTest()
+ let g=uDrawState()
+ g.loaded=true;g.memory[0]=0x21;uColourPut(mut g,0x21,0xf801)
+ g.tiles[0].desc=(4<<21)|(1<<19)|(1<<9)
+ g.tiles[0].width=8;g.tiles[0].height=1
+ assert uTexel(s,g,g.tiles[0],0,0)==0x21212121
+ s.dp.other=0x8000
+ assert uTexel(s,g,g.tiles[0],0,0)==0xff0000ff
+}
+test "N64 loading goes by the picture and not by a tile set in between" {
+ let s=rawTest()
+ for i in 0..8 {upoke(mut s,0x200000+4*i,0x01010101*(i+1))}
+ rawRun(mut s,[0xfd100000,0x200000,0xf5680200,0,0xf5100000,0x07000000,0xf3000000,0x0700f000])
+ assert s.raw.memory[0]==1
+ assert s.raw.memory[31]==8
+ assert s.raw.loaded
+}
+test "N64 unswizzled loads of four byte texels swap pairs on odd lines" {
+ let s=rawTest()
+ let g=uDrawState()
+ s.dp.texture=0x200000;s.dp.depth=3;s.dp.grain=3;s.dp.pitch=1
+ g.tiles[7].desc=3<<19
+ for i in 0..8 {upoke(mut s,0x200000+4*i,i*256+255)}
+ uLoadTile(s,mut g,0,(7<<24)|(7<<12),true)
+ let t=UTile{desc:(3<<19)|(1<<9),width:4,height:2}
+ assert uTexel(s,g,t,1,0)==0x1ff
+ // The second line is stored as 6 7 4 5.
+ assert uTexel(s,g,t,0,1)==0x6ff
+ assert uTexel(s,g,t,3,1)==0x5ff
+}
+test "N64 combiner constants come from the key and conversion commands" {
+ let s=rawTest()
+ // K4 is 64, K5 is 32. The sign makes a constant count as nothing.
+ rawRun(mut s,[0xec000000,(64<<9)|32])
+ assert s.dp.k4==64 && s.dp.k5==32
+ rawRun(mut s,[0xec000000,(300<<9)|32])
+ assert dpConstant(s.dp.k4)==0
+ s.dp.k4=64
+ // (1-K4)*K5+0 for the colours, and the plain alpha of the primitive.
+ s.dp.prim=0x000000ff
+ let plain=uCycle(s,(6<<5)|15,(7<<24)|(7<<18)|(7<<6),0,0,0,0,0)
+ assert ((plain>>8)&255)==(255-64)*32/255
+ rawRun(mut s,[0xea000000,0x00001122,0xeb000000,0x00003344])
+ assert s.dp.keyAt==0x330011ff
+ assert s.dp.keyBy==0x440022ff
+}
+test "N64 raw lists keep textures from one piece to the next" {
+ let s=rawTest()
+ for i in 0..8 {upoke(mut s,0x200000+4*i,0xf801f801)}
+ rawRun(mut s,[0xef200000,0,0xfd100000,0x200000,0xf5100000,0x07000000,0xf3000000,0x0700f000])
+ rawRun(mut s,[0xf5100200,0,0xf2000000,0x0000c00c])
+ assert s.raw.tiles[0].width==4 && s.raw.tiles[0].height==4
+ assert validRaw(s.raw)
+ rawRun(mut s,[0xe400c00c,0,0,0x10000400])
+ assert uhalf(s,0x100000)==0xf801
+ assert uhalf(s,0x100000+2*(3*320+3))==0xf801
+ assert uhalf(s,0x100000+2*4)!=0xf801
+ let bad=s.raw.clone()
+ bad.memory=[1]
+ assert !validRaw(bad)
+}
+test "N64 raw shapes follow their edges, colours and depth" {
+ let s=rawTest()
+ s.dp.zbuf=0x180000
+ for i in 0..320*240/2 {upoke(mut s,0x180000+4*i,0xfffcfffc)}
+ let x0=10u64<<16
+ let x1=30u64<<16
+ // Lines 10 to 19, dots 10 to 29, first filled and then shaded.
+ s.dp.other=3<<20;s.dp.fill=0x07c107c1
+ rawRun(mut s,[0x08800050,(80<<16)|40,x1,0,x0,0,x1,0])
+ assert uhalf(s,0x100000+2*(10*320+10))==0x07c1
+ assert uhalf(s,0x100000+2*(19*320+29))==0x07c1
+ assert uhalf(s,0x100000+2*(20*320+10))==0
+ assert uhalf(s,0x100000+2*(12*320+30))==0
+ s.dp.other=0;s.dp.mode=0x30
+ let flat:Vec<u64> = [0x0d800050,(80<<16)|40,x1,0,x0,0,x1,0,0x00ff0000,0x000000ff]
+ while flat.len()<24 {flat.push(0)}
+ for z in [0x20000000u64,0,0,0] {flat.push(z)}
+ rawRun(mut s,[0xfcffffff,0xfffe793c])
+ rawRun(mut s,flat)
+ assert (uhalf(s,0x100000+2*(12*320+12))&0xfffe)==0xf800
+ // A blue one further back stays hidden, and one in front does not.
+ flat[8]=0;flat[9]=0x00ff00ff;flat[24]=0x30000000
+ rawRun(mut s,flat)
+ assert (uhalf(s,0x100000+2*(12*320+12))&0xfffe)==0xf800
+ flat[24]=0x10000000
+ rawRun(mut s,flat)
+ assert (uhalf(s,0x100000+2*(12*320+12))&0xfffe)==0x003e
+}
+test "N64 invisible pixels only vanish if their own alpha weighs them" {
+ let s=rawTest()
+ let g=uDrawState()
+ // Colour times shade alpha: the texel's alpha of 0 says nothing.
+ s.dp.mode=0x4000|(2<<26)|(2<<24)
+ assert !uReject(s,g,0x11223300)
+ s.dp.mode=0x4000
+ assert uReject(s,g,0x11223300)
+ s.dp.mode=0
+ assert !uReject(s,g,0x11223300)
+}
+test "N64 four triangles share one command" {
+ let s=rawTest()
+ let g=uDrawState()
+ g.newer=true;g.budget=100000
+ let at=[(160i64,160i64),(480,160),(160,480),(1600,160),(1920,160),(1600,480),(160,1600),(480,1600),(160,1920),(1600,1600),(1920,1600),(1600,1920)]
+ for i in 0..12 {g.vertices[i]=UVertex{x:at[i].0,y:at[i].1,z:100.0,color:0xffffffff,valid:true}}
+ let bits:u64=0
+ for i in 0..12 {bits=(bits<<5)|i}
+ let head=bits>>45
+ uFourTris(mut s,mut g,(1<<28)|((head>>2)<<15)|((bits>>30)&0x7fff),((head&3)<<30)|(bits&0x3fffffff))
+ for (x,y) in [(12u64,12u64),(102,12),(12,102),(102,102)] {assert uhalf(s,0x100000+2*(y*320+x))!=0}
+ // Equal corners mean that there is no shape.
+ let before=g.budget
+ uFourTris(mut s,mut g,1<<28,0)
+ assert g.budget==before
+}
+test "N64 lamps lose light with distance and only reach what faces them" {
+ let g=uDrawState()
+ g.places=Vec.filled<f64>(32,0.0);g.reach=Vec.filled<f64>(8,0.0)
+ // The factors are 1 and the shifts 0.
+ for i in 0..2 {g.room[i]=0x00010001}
+ g.lightCount=2
+ g.lights[0]=0xff000000;g.reach[0]=2.0;g.dirs[0]=0x007f0000
+ g.lights[1]=0x00400000;g.dirs[1]=0x7f000000
+ g.lights[2]=0x00000800
+ let up:[f64;3]=[0.0,1.0,0.0]
+ let near=uBrightLit(g,[10.0,0.0,0.0,0.0],up,0xffffffff)
+ let far=uBrightLit(g,[512.0,0.0,0.0,0.0],up,0xffffffff)
+ assert near==0xff0008ff
+ assert (far>>24)>=62 && (far>>24)<=64
+ // The last light is a direction, so it needs a side that faces it.
+ assert ((uBrightLit(g,[512.0,0.0,0.0,0.0],[1.0,0.0,0.0],0xffffffff)>>16)&255)==0x40
+ // With this switch lamps mind the side too.
+ g.geom=0x400000
+ assert (uBrightLit(g,[10.0,0.0,0.0,0.0],[0.0,0.0-1.0,0.0],0xffffffff)>>24)==0
+}
+test "N64 interlaced pictures join both halves" {
+ let s=rawTest()
+ let fb:u64=0x100000
+ for y in 0..440 {for x in 0..512 {uputHalf(mut s,fb+2*(y*512+x),if (y&1)==0 {0xf801} else {0x07c1})}}
+ s.io[128]=0x42;s.io[130]=1024
+ s.io[137]=(108<<16)|748;s.io[140]=820;s.io[138]=(37<<16)|477;s.io[141]=1024
+ for i in 0..4 {
+  s.frame=i;s.io[129]=fb+1024*(i&1)
+  ultraVideo(mut s)
+  assert s.outW==512 && s.outH==440
+  assert s.pixels[512*100+50]==0xffff0000
+  assert s.pixels[512*101+50]==0xff00ff00
+ }
+}
+// A program of random instructions, without ports and stops.
+priv fn spDice(mut seed:u64)->u64 {
+ let kinds=[0u64,0,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,18,18,18,18,18,32,33,35,36,37,39,40,41,43,50,50,58,58]
+ let kind=kinds[ultraDice(mut seed)%36]
+ let op=(kind<<26)|((ultraDice(mut seed)&0x1fff)<<13)|(ultraDice(mut seed)&0x1fff)
+ if kind==0 {
+  let f=[0u64,2,3,4,6,7,8,9,32,33,34,35,36,37,38,39,42,43][ultraDice(mut seed)%18]
+  return (op&0xffffffc0)|f
+ }
+ if kind>=50 {return (op&0xffff07ff)|((ultraDice(mut seed)%12)<<11)}
+ op
+}
+test "N64 quick signal processor programs agree with single steps" {
+ let seed:u64=11
+ for _ in 0..60 {
+  let a=rawTest()
+  for i in 0..1024 {a.sp[i]=(ultraDice(mut seed)&0xffffffff).to_u32();a.sp[1024+i]=spDice(mut seed).to_u32()}
+  for i in 1..32 {a.rsp.r[i]=ultraDice(mut seed)&0xffffffff}
+  for i in 0..256 {a.rsp.v[i]=(ultraDice(mut seed)&65535).to_i32()}
+  let b=a.clone()
+  for _ in 0..50 {
+   let r=spGo(mut a,1+ultraDice(mut seed)%400,0xffffffff)
+   for _ in 0..r.count {spStep(mut b)}
+   assert a.rsp.pc==b.rsp.pc && a.rsp.next==b.rsp.next && a.rsp.r==b.rsp.r
+   assert a.rsp.v==b.rsp.v && a.rsp.acc==b.rsp.acc && a.rsp.carry==b.rsp.carry && a.rsp.cond==b.rsp.cond
+   assert a.sp==b.sp && a.rsp.invalid==b.rsp.invalid && a.rsp.extra==b.rsp.extra
+  }
+ }
+}
+priv fn xTest()->Ultra {
+ let s=rawTest()
+ s.dp.zbuf=0x180000
+ for i in 0..320*240/2 {upoke(mut s,0x180000+4*i,0xfffcfffc)}
+ s
+}
+priv fn xTry(mut s:Ultra,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
+ if s.hidden.is_empty() {s.hidden=Vec.filled<u8>(4194304,0)}
+ let w=XWork{dp:s.dp.clone(),wide:320,tall:240,c:Vec.filled<u32>(76800,0),heldC:Vec.filled<u8>(240,0),heldZ:Vec.filled<u8>(240,0)}
+ xRect(s.ram,s.hidden,mut w,mut g,a,b,c,d,op)
+ xStore(mut s,w)
+}
+test "N64 exact colours keep nine bits until the end" {
+ // One is 256, so a full factor changes nothing.
+ assert xMix(256,0,200,0)==200
+ assert xMix(200,100,128,30)==80
+ assert xMix(0,255,255,0)==(512-254)
+ assert xHold(300)==255 && xHold(400)==0 && xHold(255)==255
+ assert xClamp(0x012c019000ff0010)==0x00ff000000ff0010
+ // Weights count in 32nds, and sums wrap round.
+ assert xWeigh(0x00ff000000000000,31,0x00ff000000000000,1)==0x00ff000000000000
+ assert xWeigh(0x00c8000000000000,31,0x00c8000000000000,32)==(((200*63/32)&255)<<48)
+ assert xShare(0x0064000000000000,16,0,16)==0x0032000000000000
+}
+test "N64 exact shapes count samples and store coverage" {
+ let s=xTest()
+ s.dp.prim=0xff0000ff
+ // Half a pixel at each side of a rectangle from 10.5 to 20.5.
+ s.dp.mode=8
+ let g=uDrawState()
+ xTry(mut s,mut g,(82<<12)|80,(42<<12)|40,0,0,54)
+ let row=0x100000+2*10*320
+ assert (uhalf(s,row+2*12)&0xfffe)==0xf800
+ assert uhalf(s,row+2*9)==0 && uhalf(s,row+2*21)==0
+ // All eight samples are stored as 7, four as 3.
+ assert (uhalf(s,row+2*12)&1)==1 && xExtra(s,row+2*12,uhalf(s,row+2*12))==3
+ assert (uhalf(s,row+2*10)&1)==0 && xExtra(s,row+2*10,uhalf(s,row+2*10))==3
+ // A write of the processor makes the extra bits follow the lowest one.
+ uputHalf(mut s,row+2*12,0x1234)
+ assert xExtra(s,row+2*12,0x1234)==0
+}
+test "N64 exact depth hides, and decals need the same place" {
+ let s=xTest()
+ let g=uDrawState()
+ s.dp.mode=0x34;s.dp.prim=0xff0000ff
+ g.primDepth=0x10000000
+ xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
+ let at=0x100000+2*(12*320+12)
+ assert (uhalf(s,at)&0xfffe)==0xf800
+ g.primDepth=0x20000000;s.dp.prim=0x00ff00ff
+ xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
+ assert (uhalf(s,at)&0xfffe)==0xf800
+ s.dp.mode=0xc14
+ xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
+ assert (uhalf(s,at)&0xfffe)==0xf800
+ g.primDepth=0x10000000
+ xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
+ assert (uhalf(s,at)&0xfffe)==0x07c0
+ // Where nothing was drawn there is nothing to stick to.
+ xTry(mut s,mut g,(120<<12)|80,(100<<12)|40,0,0,54)
+ assert uhalf(s,0x100000+2*(12*320+27))==0
+}
+test "N64 exact route leaves drawing tasks to the signal processor" {
+ let s=rawTest()
+ s.sp[1008]=1;s.sp[1020]=0x200000;s.sp[1021]=8
+ upoke(mut s,0x200000,0xb8000000)
+ s.exact=true
+ assert !uTask(mut s) && s.graphics==1
+}
+// A list with clearing, see-through shapes, noise and a texture that is taken
+// from what the same list has drawn.
+priv fn crewList(mut seed:u64)->Vec<u64> {
+ let w:Vec<u64> = [0xed000000,(1280<<12)|960,0xff10013f,0x180000,0xef300000,0,0xf7000000,0xfffcfffc,0xf64fc3bc,0,
+  0xff10013f,0x100000,0xfe000000,0x180000,0xf7000000,0x18c718c7,0xf64fc3bc,0,0xe7000000,0]
+ for i in 0..40 {
+  w.push(0xef000000|(ultraDice(mut seed)&0xf0));w.push(if i%3==0 {0x00504a50} else if i%3==1 {0x00552078} else {0x00504a53})
+  w.push(0xfa000000);w.push(ultraDice(mut seed)&0xffffffff)
+  w.push(0xee000000);w.push((ultraDice(mut seed)&0x7fff)<<16)
+  let x=ultraDice(mut seed)%900
+  let y=ultraDice(mut seed)%600
+  w.push(0xf6000000|((x+80+ultraDice(mut seed)%300)<<12)|(y+60+ultraDice(mut seed)%300));w.push((x<<12)|y)
+ }
+ w.push(0xe7000000);w.push(0)
+ w.push(0xfd10013f);w.push(0x100000)
+ w.push(0xf5101000);w.push(0x07000000)
+ w.push(0xf4000000|(100<<14)|(100<<2));w.push(0x07000000|(131<<14)|(115<<2))
+ w.push(0xf5101000);w.push(0)
+ w.push(0xf2000000|(100<<14)|(100<<2));w.push((131<<14)|(115<<2))
+ w.push(0xef200000);w.push(0)
+ w.push(0xe4000000|(231<<14)|(195<<2));w.push((200<<14)|(180<<2))
+ w.push((100*32<<16)|(100*32));w.push(0x10000400)
+ w.push(0xe9000000);w.push(0)
+ w
+}
+test "N64 exact pictures do not depend on the number of workers" {
+ let seed:u64=5
+ let a=rawTest()
+ a.dp.prim=0xffffffff
+ let list=crewList(mut seed)
+ for i in 0..list.len() {upoke(mut a,0x300000+4*i,list[i])}
+ a.io[34]=0x300000
+ dpList(mut a,0x300000+4*list.len())
+ assert a.queueDue && !a.queue.is_empty() && xParts(a).len()==3
+ let b=a.clone()
+ xFlush(mut a)
+ provide {std.tasks.PoolTasks} {xFlushCrew(mut b)}
+ assert a.ram==b.ram && a.hidden==b.hidden && a.raw.memory==b.raw.memory && a.dp.seed==b.dp.seed && b.queue.is_empty()
+ // Five workers by hand, whatever this computer has.
+ let c=rawTest()
+ c.dp.prim=0xffffffff
+ for i in 0..list.len() {upoke(mut c,0x300000+4*i,list[i])}
+ c.io[34]=0x300000
+ dpList(mut c,0x300000+4*list.len())
+ let g=xBegin(mut c)
+ for p in xParts(c) {
+  let next=g.clone()
+  for k in 0..5 {
+   let r=xPlay(c.ram,c.hidden,c.queue,p,g,k,5)
+   xStore(mut c,r.w)
+   if k==0 {next=r.g.clone()}
+  }
+  g=move next
+ }
+ assert a.ram==c.ram && a.hidden==c.hidden
+ // The copied square shows what the list drew before.
+ for y in 0..16 {for x in 0..32 {
+  assert (uhalf(a,0x100000+2*((180+y)*320+200+x))&0xfffe)==(uhalf(a,0x100000+2*((100+y)*320+100+x))&0xfffe)
+ }}
+}
+test "N64 exact see-through shapes mix with the picture in memory" {
+ let s=xTest()
+ let g=uDrawState()
+ for i in 0..76800 {uputHalf(mut s,0x100000+2*i,0xfac1)}
+ // Colour times alpha plus memory times the rest, without dither.
+ s.dp.other=0xf0;s.dp.mode=0x00504a40;s.dp.prim=0x00000080
+ xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
+ let v=uhalf(s,0x100000+2*(12*320+12))
+ assert ((v>>11)&31)==15 && ((v>>6)&31)==5 && ((v>>1)&31)==0
+}
+test "N64 exact picture output rebuilds edges and cut colours" {
+ let w=320
+ let s=rawTest()
+ s.outW=w;s.outH=6
+ s.pixels=Vec.filled<u32>(w*6,0xff000000)
+ let marks=Vec.filled<u8>(w*6,7)
+ // Bright on the left, dark on the right, and an edge covered by half.
+ for y in 0..6 {for x in 0..100 {s.pixels[y*w+x]=0xffffffff}}
+ for y in 0..6 {marks[y*w+99]=3}
+ s.pixels=vExact(s.pixels,marks,w,0,6,false,false)
+ assert (s.pixels[2*w+99]&255)==128 && s.pixels[2*w+98]==0xffffffff && s.pixels[2*w+100]==0xff000000
+ // A pattern of two neighbouring steps becomes the step between them.
+ for y in 0..6 {for x in 0..w {s.pixels[y*w+x]=if ((x+y)&1)==0 {0xff848484} else {0xff8c8c8c}}}
+ s.pixels=vExact(s.pixels,Vec.filled<u8>(w*6,7),w,0,6,true,false)
+ let a=s.pixels[2*w+50]&255
+ let b=s.pixels[2*w+51]&255
+ assert a==b && a==136
+ // One stray dot beside an edge gives way to its neighbours.
+ assert vMiddle(0xff101010,0xffffffff,0xff202020)==0xff202020
+}
+test "N64 exact film colours, keys and one over distance" {
+ let dp=UltraDp{k0:175,k1:512-43,k2:512-89,k3:222}
+ // Without colour differences only the brightness is left.
+ assert xFilm(dp,0x0080008000640064)==0x0064006400640064
+ let v=xFilm(dp,0x008000c000640064)
+ assert (v>>48)==100+88 && ((v>>32)&511)==56 && ((v>>16)&511)==100
+ assert xKey(0,300)==255 && xKey(100,120)==20 && xKey(512-100,120)==20 && xKey(200,120)==0
+ for w in [1i64,3,100,127,128,2047,2048,16384,20000,32767] {
+  let exact=(1000*32768)/w
+  let got=xPlace(1000,xPart(w))
+  let far=if got>exact {got-exact} else {exact-got}
+  assert exact>65535 && got==65535 || far<=exact/2000+1
+ }
+ assert xPlace(5,xPart(0))==32767 && xPlace(0-5,xPart(0-3))==0-32768
+}
+test "N64 exact levels follow sharpen and detail" {
+ let g=uDrawState()
+ let dp=UltraDp{}
+ let p=UPipe{top:3}
+ assert xLevel(dp,g,mut p,16)==0 && p.near.id==0
+ assert xLevel(dp,g,mut p,48)==128 && p.near.id==0 && p.far.id==1
+ assert xLevel(dp,g,mut p,160)==64 && p.near.id==2 && p.far.id==3
+ dp.other=0x20000
+ assert xLevel(dp,g,mut p,16)==512-128
+ dp.other=0x40000;dp.least=4
+ p.level=99
+ assert xLevel(dp,g,mut p,2)==32 && p.near.id==0 && p.far.id==1
+ assert xLevel(dp,g,mut p,48)==128 && p.near.id==1 && p.far.id==2
+}
+test "N64 drawing takes time before it reports its end" {
+ let s=rawTest()
+ s.irq=0
+ rawRun(mut s,[0xf7000000,0xffffffff,0xef300000,0,0xf64fc3bc,0,0xe9000000,0])
+ assert s.time.sync && (s.irq&32)==0 && s.time.dp>14000 && s.time.dp<16000
+ dpElapsed(mut s,14000)
+ assert (s.irq&32)==0
+ dpElapsed(mut s,4000)
+ assert (s.irq&32)!=0 && !s.time.sync && s.time.dp==0
+ s.irq=0
+ rawRun(mut s,[0xe9000000,0])
+ assert (s.irq&32)!=0
+}
+test "N64 signal processor pairs, waits and forgets like its pipeline" {
+ let s=rawTest()
+ let list:Vec<u64> = [
+  0x4a031040,  // v1 = v2 * v3
+  0x24210001,  // beside it: register 1 plus 1
+  0x4a010910,  // v4 = v1 + v1 waits for the product
+  0x8c020000,  // beside it: a load
+  0x00421821,  // waits for the load
+  0xac030000,  // a store one step later
+  0x8c020000,0x24a50001,0xac030000, // a store two steps after a load
+  0x4a031040,0x4a0521c0, // two of a kind do not pair
+  0x10000001,0x4a031040,0x4a0521c0 // a branch does, but not the place after it
+ ]
+ for i in 0..list.len() {uwrite(mut s,0x4001000+4*i,list[i])}
+ assert s.plan.is_empty()
+ spPlan(mut s)
+ let want:Vec<u64> = [1,0,4,0,3,1,1,1,2,0,1,0,1,1]
+ for i in 0..want.len() {assert (s.plan[i]>>8).to_u64()==want[i]}
+ // A new program is looked at again.
+ uwrite(mut s,0x4001004,0)
+ assert s.plan.is_empty()
+}
+test "N64 signal processor time does not depend on how it is cut" {
+ let seed:u64=11
+ let a=rawTest()
+ // Additions of both kinds and a jump back to the start.
+ for i in 0..40 {
+  let r=1+ultraDice(mut seed)%30
+  let v=ultraDice(mut seed)&0x1fffc0
+  uwrite(mut a,0x4001000+4*i,if ultraDice(mut seed)%2==0 {0x24000001|(r<<21)|(r<<16)} else {0x4a000010|v})
+ }
+ uwrite(mut a,0x4001000+160,0x08000000)
+ a.rsp.pc=0;a.rsp.next=4
+ let b=a.clone()
+ assert spRun(mut a,1000)==1000
+ let left:u64=1000
+ while left>0 {
+  let n=1+ultraDice(mut seed)%17
+  if n>left {n=left}
+  assert spRun(mut b,n)==n
+  left-=n
+ }
+ assert a.rsp.pc==b.rsp.pc && a.rsp.r==b.rsp.r && a.rsp.v==b.rsp.v && a.time.skew==b.time.skew
+}
+test "N64 exact picture output does not depend on the number of workers" {
+ let seed:u64=9
+ let a=rawTest()
+ a.exact=true
+ a.hidden=Vec.filled<u8>(4194304,0)
+ for i in 0..0xa000 {upoke(mut a,0x200000+4*i,ultraDice(mut seed)&0xffffffff)}
+ for i in 0..5 {
+  // Both filters, each alone, none, and a picture of 32 bits.
+  a.io[128]=match i {0 => 0x10012,1 => 0x10002,2 => 0x12,3 => 2,_ => 0x13}
+  a.io[129]=0x200000;a.io[130]=if i==4 {160} else {320}
+  let b=a.clone()
+  ultraVideo(mut a)
+  provide {std.tasks.PoolTasks} {ultraVideoCrew(mut b)}
+  assert a.pixels==b.pixels
+  let v=vOpen(mut b)
+  assert v.on && v.exact
+  let at=v.padTop*v.outW
+  for k in 0..7 {
+   let tall=v.padEnd-v.padTop
+   let part=vRows(b.ram,b.hidden,v,v.padTop+tall*k/7,v.padTop+tall*(k+1)/7)
+   vPlace(mut b,at,part);at+=part.len()
+  }
+  vClose(mut b,v)
+  assert a.pixels==b.pixels
+ }
+}

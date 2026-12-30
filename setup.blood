@@ -29,7 +29,8 @@ pub fn wantsPal(s:Setup,w:Wanted)->bool {if s.tv==0 {w.pal} else {s.tv==2}}
 // Later choices have a file of their own, as older versions would refuse new
 // fields in the other one. For the pad of a Mega Drive game 1 is six buttons
 // and 2 is three, and for a PC Engine game six and two. For FM sound and the
-// multitap 1 is on and 2 is off.
+// multitap 1 is on and 2 is off. For a Nintendo 64 game tap 1 means that its
+// own graphics program draws (the exact route).
 @derive(std.Json)
 pub struct PadChoice {key:str="",pad:u64=0,fm:u64=0,tap:u64=0}
 pub fn padPath()->str {"more.local.json"}
@@ -72,7 +73,7 @@ priv fn wantsSix(a:App)->bool {
 priv fn applySetup(a:App,mut m:Session) {
  if m.kind==.N64 {
   let choice=padFor(a.pads,a.nes.key)
-  m.ultra.store.pak=choice.pad==1;m.ultra.store.large=choice.fm==1
+  m.ultra.store.pak=choice.pad==1;m.ultra.store.large=choice.fm==1 || choice.fm==0 && uBigSave(m.ultra.rom)
  }
  tune(mut m,Wanted{gun:wantsGun(a.nes,a.wanted),pal:wantsPal(a.nes,a.wanted),home:a.wanted.home,three:if m.system=="Neo Geo" {padFor(a.pads,a.nes.key).pad==1} else {wantsThree(a)},fm:padFor(a.pads,a.nes.key).fm!=2,kind:a.wanted.kind,six:wantsSix(a),tap:padFor(a.pads,a.nes.key).tap!=2})}
 priv fn aiming(a:App,m:Session)->bool {a.active>=0 && !a.paused && !a.rewinding && hasGun(m)}
@@ -138,8 +139,9 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
    keepPad(mut a.pads,more);changed=true
   }
   y+=58
-  if settingsButton(p,y,"EEPROM",if more.fm==1 {"16 Kbit"} else {"4 Kbit"}) {
-   more.fm=if more.fm==1 {0} else {1}
+  let large=more.fm==1 || more.fm==0 && uBigSave(m.ultra.rom)
+  if settingsButton(p,y,"EEPROM",if large {"16 Kbit"} else {"4 Kbit"}) {
+   more.fm=if large {2} else {1}
    keepPad(mut a.pads,more);changed=true
   }
   y+=58

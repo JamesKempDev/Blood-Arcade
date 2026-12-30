@@ -5,7 +5,13 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  let rom=std.mem.replace(mut u.rom,[])
  let ram=std.mem.replace(mut u.ram,[])
  let audio=std.mem.replace(mut u.pcm,[])
+ let texels=std.mem.replace(mut u.texels,[])
+ let hidden=std.mem.replace(mut u.hidden,[])
+ let plan=std.mem.replace(mut u.plan,[])
  let state=u.clone()
+ u.plan=move plan
+ u.texels=move texels
+ u.hidden=move hidden
  u.rom=move rom;u.pcm=move audio
  for i in 0..2048 {
   let first=i*1024
@@ -19,13 +25,14 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  state
 }
 priv fn validUltra(u:Ultra,v:Ultra)->bool {
- if v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
+ if !validRaw(v.raw) || !v.texels.is_empty() || !v.hidden.is_empty() || !v.plan.is_empty() || !v.queue.is_empty() || v.queueDue || v.low>0xffffffff || !uCacheFits(v.cache) || !uTimes(v.time) || v.ahead!=0 || v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
  if u.identity!=v.identity || u.name!=v.name || u.pal!=v.pal || v.bad {return false}
  if !v.rom.is_empty() || !v.ram.is_empty() || v.packed.len()%1025!=0 || v.packed.len()>2048*1025 {return false}
+ for x in v.rsp.v {if x<0 || x>65535 {return false}}
  for j in 0..v.packed.len()/1025 {if v.packed[j*1025]>=2048 {return false}}
- v.outW>=160 && v.outW<=640 && v.outH>=120 && v.outH<=480 && v.pixels.len()==v.outW*v.outH && v.dpDelay<=2000000 && v.save.len()==U_SAVE && v.store.page<=130944 && v.store.latch.len()==128 && v.dp.pitch>0 && v.dp.pitch<=1024 && v.dp.x1<=1024 && v.dp.y1<=1024 && v.sp.len()==2048 && v.io.len()==256 &&
+ v.outW>=160 && v.outW<=640 && v.outH>=120 && v.outH<=480 && v.pixels.len()==v.outW*v.outH && v.dpDelay<=2000000 && v.save.len()==U_SAVE && v.store.page<=130944 && v.store.latch.len()==128 && v.dp.pitch>0 && v.dp.pitch<=1024 && v.dp.depth<4 && v.dp.x1<=1024 && v.dp.y1<=1024 && v.sp.len()==2048 && v.io.len()==256 &&
  v.r.len()==32 && v.cp.len()==32 && v.fp.len()==32 && v.tlb.len()==128 && v.pif.len()==64 &&
- v.rsp.r.len()==32 && v.rsp.v.len()==256 && v.rsp.acc.len()==8 && v.samples.len()<=16384 &&
+ v.rsp.r.len()==32 && v.rsp.v.len()==256 && v.rsp.acc.len()==8 && v.samples.len()<=65536 &&
  v.soundAt<=v.samples.len() && v.cp[9]<=0xffffffff && v.cp[11]<=0xffffffff && v.frame<100000000000
 }
 priv fn installUltra(mut u:Ultra,move state:Ultra) {
@@ -39,6 +46,13 @@ priv fn installUltra(mut u:Ultra,move state:Ultra) {
   let at=1025*i
   let first=u.packed[at].to_u64()*1024
   for j in 0..1024 {u.ram[first+j]=u.packed[at+1+j]}
+ }
+ if u.cache.itag.is_empty() {
+  // Older snapshots have no caches and keep addresses in 32 bits.
+  u.cache=uCaches()
+  u.pc=ux(u.pc);u.next=ux(u.next)
+  for i in [4u64,8,10,14,30] {u.cp[i]=ux(u.cp[i])}
+  for i in 0..32 {u.tlb[i*4+1]=ux(u.tlb[i*4+1])}
  }
  u.packed=[];u.dirty=true
 }

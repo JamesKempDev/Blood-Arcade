@@ -1,32 +1,50 @@
 namespace orbit
 
-// Fast3D keeps the image source independent of the eight render/load
-// tiles. Store texels in logical scanline order (no hardware bank swaps).
-@derive(Copy)
+// Texture memory as in the console: 512 words of 8 bytes. Odd lines have the
+// halves of their words exchanged. Texels of four bytes keep red and green in
+// the lower 2 KB and blue and alpha in the upper, and film pictures the
+// colour below and the brightness above. Palettes stand in the upper half,
+// each colour four times.
+@derive(Copy, std.Json)
 priv struct UTile {
  desc:u64=0,flags:u64=0,left:i64=0,top:i64=0,width:u64=1,height:u64=1
 }
 // A palette can follow texels in the same image. Coordinates use quarter
 // texels, including the row component when the image pitch is one.
-priv fn uPalette(s:Ultra,mut g:UDraw,a:u64,b:u64) {
+priv fn uPalette(s:Ultra,mut g:UDraw,a:u64,b:u64) {tPalette(s.ram,s.dp,mut g,a,b)}
+priv fn tPalette(ram:Vec<u32>,dp:UltraDp,mut g:UDraw,a:u64,b:u64) {
  uStale(mut g)
  let left=(a>>14)&1023
  let right=(b>>14)&1023
  if right<left {return}
- let address=s.dp.texture+2*(left+((a>>2)&1023)*s.dp.pitch)
- let base=g.tiles[(b>>24)&7].desc&255
+ let address=dp.texture+2*(left+((a>>2)&1023)*dp.pitch)
+ let base=g.tiles[(b>>24)&7].desc&511
  for i in 0..right-left+1 {
-  if base+i>=256 {break}
-  g.palette[base+i]=uhalf(s,address+2*i)
+  if i>=256 {break}
+  let c=tHalf(ram,address+2*i)
+  for j in 0..4 {uTmem(mut g,(base+i)*8+2*j,c)}
  }
 }
-priv fn uLoadTile(s:Ultra,mut g:UDraw,a:u64,b:u64,block:bool) {
+@inline
+priv fn uTmem(mut g:UDraw,at:u64,v:u64) {
+ g.memory[at&4094]=((v>>8)&255).to_u8();g.memory[(at&4094)|1]=(v&255).to_u8()
+}
+// One colour of a palette.
+@inline
+priv fn uColour(g:UDraw,i:u64)->u64 {
+ let at=2048+8*(i&255)
+ (g.memory[at].to_u64()<<8)|g.memory[at+1].to_u64()
+}
+priv fn uColourPut(mut g:UDraw,i:u64,v:u64) {for j in 0..4 {uTmem(mut g,2048+8*(i&255)+2*j,v)}}
+priv fn uLoadTile(s:Ultra,mut g:UDraw,a:u64,b:u64,block:bool) {tLoad(s.ram,s.dp,mut g,a,b,block)}
+priv fn tLoad(ram:Vec<u32>,dp:UltraDp,mut g:UDraw,a:u64,b:u64,block:bool) {
  uStale(mut g)
  let tile=g.tiles[(b>>24)&7]
- let scale=if s.dp.depth==3 {2u64} else {1}
- let start=(tile.desc&511)*8*scale
- let stride=((tile.desc>>9)&511)*8*scale
- let bytes=4u64<<s.dp.depth
+ let size=if dp.grain<4 {dp.grain} else {dp.depth}
+ let split=size==3 || ((tile.desc>>21)&7)==1 && size==2
+ let start=(tile.desc&511)*8
+ let stride=((tile.desc>>9)&511)*8
+ let bytes=4u64<<size
  let x=(a>>12)&4095
  let y=a&4095
  let right=(b>>12)&4095
@@ -34,29 +52,44 @@ priv fn uLoadTile(s:Ultra,mut g:UDraw,a:u64,b:u64,block:bool) {
  if right<x || (!block && bottom<y) {return}
  let rows=if block {1u64} else {1+(bottom-y)/4}
  let cols=if block {1+right-x} else {1+(right-x)/4}
- let origin=if block {y*s.dp.pitch+x} else {(y/4)*s.dp.pitch+x/4}
+ let origin=if block {y*dp.pitch+x} else {(y/4)*dp.pitch+x/4}
  let span=(cols*bytes+7)/8
  if span*rows>8192 || g.budget<span*rows {return}
  g.budget-=span*rows
  for row in 0..rows {
-  let base=s.dp.texture+((origin+row*s.dp.pitch)*bytes)/8
-  // Block loads advance the bank parity with the DXT accumulator.
+  let base=dp.texture+((origin+row*dp.pitch)*bytes)/8
   for k in 0..(span+7)/8 {
-   let word=((start+row*stride)/8+k)&511
-   g.swap[word]=if block {((k*bottom)&2048)!=0} else {(row&1)!=0}
-  }
-  let to=start+row*stride
-  let j:u64=0
-  while j<span {
-   let word=uram(s,base+j)
-   if ((base+j)&3)==0 && j+4<=span {
-    g.memory[(to+j)&4095]=(word>>24).to_u8();g.memory[(to+j+1)&4095]=((word>>16)&255).to_u8()
-    g.memory[(to+j+2)&4095]=((word>>8)&255).to_u8();g.memory[(to+j+3)&4095]=(word&255).to_u8()
-    j+=4
-   } else {g.memory[(to+j)&4095]=ubyte(s,base+j).to_u8();j+=1}
+   // In blocks a running sum tells which words belong to odd lines.
+   let turn=if (if block {((k*bottom)&2048)!=0} else {(row&1)!=0}) {4u64} else {0}
+   let from=base+8*k
+   if split {
+    let to=start+row*stride+4*k
+    for j in 0..2 {
+     let v=uWords(ram,from+4*j)
+     let at=((to+2*j)^turn)&2046
+     if size==3 {uTmem(mut g,at,v>>16);uTmem(mut g,at|2048,v)}
+     else {uTmem(mut g,at,((v>>16)&0xff00)|((v>>8)&255));uTmem(mut g,at|2048,((v>>8)&0xff00)|(v&255))}
+    }
+   } else {
+    let to=start+row*stride+8*k
+    for j in 0..2 {
+     let v=uWords(ram,from+4*j)
+     let at=(to+4*j)^turn
+     uTmem(mut g,at,v>>16);uTmem(mut g,at+2,v)
+    }
+   }
   }
  }
  g.loaded=true
+}
+@inline
+priv fn tWord(ram:Vec<u32>,at:u64)->u64 {ram[(at>>2)&0x1fffff].to_u64()}
+@inline
+priv fn tHalf(ram:Vec<u32>,at:u64)->u64 {(tWord(ram,at)>>((2-(at&2))*8))&65535}
+// Four bytes from any place.
+priv fn uWords(ram:Vec<u32>,at:u64)->u64 {
+ let n=(at&3)*8
+ if n==0 {tWord(ram,at)} else {((tWord(ram,at&0xfffffc)<<n)|(tWord(ram,(at&0xfffffc)+4)>>(32-n)))&0xffffffff}
 }
 priv fn uTileSpace(value:i64,origin:i64,mode:u64)->i64 {
  let shift=(mode&15).to_i64()
@@ -96,33 +129,39 @@ priv fn uYuv(y:u64,u:u64,v:u64)->u64 {
  let b=uChannel(l+((454*cb+128)>>8))
  (r<<24)|(g<<16)|(b<<8)|255
 }
-priv fn uYuvPair(s:Ultra,start:u64,index:u64)->u64 {
+priv fn uYuvPair(s:Ultra,start:u64,index:u64)->u64 {tYuvPair(s.ram,start,index)}
+priv fn tByte(ram:Vec<u32>,at:u64)->u64 {(tWord(ram,at)>>((3-(at&3))*8))&255}
+priv fn tYuvPair(ram:Vec<u32>,start:u64,index:u64)->u64 {
  let at=start+4*(index>>1)
- uYuv(ubyte(s,at+1+2*(index&1)),ubyte(s,at),ubyte(s,at+2))
+ uYuv(tByte(ram,at+1+2*(index&1)),tByte(ram,at),tByte(ram,at+2))
 }
-priv fn uTexel(s:Ultra,g:UDraw,t:UTile,x:u64,y:u64)->u64 {
+// With palettes switched on, all small texels are numbers of colours, whatever
+// kind of texture they were declared as.
+priv fn uTexel(s:Ultra,g:UDraw,t:UTile,x:u64,y:u64)->u64 {tTexel(s.dp,g,t,x,y)}
+priv fn tTexel(dp:UltraDp,g:UDraw,t:UTile,x:u64,y:u64)->u64 {
  let depth=(t.desc>>19)&3
  let fmt=(t.desc>>21)&7
- let scale=if depth==3 {2u64} else {1}
- let stride=((t.desc>>9)&511)*8*scale
- let at=(t.desc&511)*8*scale+y*stride+((x<<depth)>>1)
- if depth<3 && g.swap[(at>>3)&511]!=((y&1)!=0) {at^=4}
- let hi=g.memory[at&4095].to_u64()
+ let split=depth==3 || depth==2 && fmt==1
+ let turn=(y&1)*4
+ let at=((((t.desc&511)+y*((t.desc>>9)&511))*8+(if depth==3 {2*x} else if split {x} else {(x<<depth)>>1}))^turn)&(if split {2047} else {4095})
+ let hi=g.memory[at].to_u64()
  if depth>=2 {
-  let c=(hi<<8)|g.memory[(at+1)&4095].to_u64()
-  if depth==3 {return (c<<16)|(g.memory[(at+2)&4095].to_u64()<<8)|g.memory[(at+3)&4095].to_u64()}
+  if depth==3 {return (hi<<24)|(g.memory[at|1].to_u64()<<16)|(g.memory[at|2048].to_u64()<<8)|g.memory[at|2049].to_u64()}
   if fmt==1 {
-   let pair=at&4092
-   return uYuv(c&255,g.memory[pair].to_u64(),g.memory[pair+2].to_u64())
+   let u=g.memory[at&2046].to_u64()
+   let v=g.memory[at|1].to_u64()
+   let l=g.memory[at|2048].to_u64()
+   if (g.look&1)!=0 {return (u<<24)|(v<<16)|(l*257)}
+   return uYuv(l,u,v)
   }
+  let c=(hi<<8)|g.memory[at|1].to_u64()
   if fmt==3 {return hi*0x01010100+(c&255)}
   return (rgbUltra(c)<<8)|((c&1)*255)
  }
  let n=if depth==1 {hi} else {(hi>>((1-(x&1))*4))&15}
- if fmt==2 {
-  let idx=if depth==1 {n} else {((t.flags>>20)&15)*16+n}
-  let c=g.palette[idx]
-  if (s.dp.other&0xc000)==0xc000 {return (c>>8)*0x01010100+(c&255)}
+ if fmt==2 || (dp.other&0x8000)!=0 {
+  let c=uColour(g,if depth==1 {n} else {((t.flags>>20)&15)*16+n})
+  if (dp.other&0xc000)==0xc000 {return (c>>8)*0x01010100+(c&255)}
   return (rgbUltra(c)<<8)|((c&1)*255)
  }
  if fmt==3 {
@@ -194,10 +233,10 @@ priv fn uCycle(s:Ultra,a:u64,b:u64,tex:u64,tex1:u64,shade:u64,combined:u64,lod:u
  let alpha=uSource(b&7,tex,tex1,shade,s.dp.prim,s.dp.env,combined)&255
  if (a&31)==31 && ((b>>18)&7)==7 {return (d&0xffffff00)|alpha}
  let first=uSource((a>>5)&15,tex,tex1,shade,s.dp.prim,s.dp.env,combined)
- let sub=uSource((b>>24)&15,tex,tex1,shade,s.dp.prim,s.dp.env,combined)
+ let sub=if ((b>>24)&15)==6 {s.dp.keyAt} else if ((b>>24)&15)==7 {dpConstant(s.dp.k4)*0x01010101} else {uSource((b>>24)&15,tex,tex1,shade,s.dp.prim,s.dp.env,combined)}
  let cc=a&31
  let ac=(b>>18)&7
- let weight=if cc==13 {lod*0x01010101} else if cc==14 {s.dp.primLod*0x01010101} else if cc>=7 && cc<=12 {(uSource(cc-7,tex,tex1,shade,s.dp.prim,s.dp.env,combined)&255)*0x01010101} else {uSource(cc,tex,tex1,shade,s.dp.prim,s.dp.env,combined)}
+ let weight=if cc==6 {s.dp.keyBy} else if cc==15 {dpConstant(s.dp.k5)*0x01010101} else if cc==13 {lod*0x01010101} else if cc==14 {s.dp.primLod*0x01010101} else if cc>=7 && cc<=12 {(uSource(cc-7,tex,tex1,shade,s.dp.prim,s.dp.env,combined)&255)*0x01010101} else {uSource(cc,tex,tex1,shade,s.dp.prim,s.dp.env,combined)}
  let result:u64=0
  for j in 0..4 {
   let shift=j*8
@@ -223,7 +262,7 @@ priv fn uComposite(s:Ultra,g:UDraw,x:u64,y:u64,color:u64,shade:u64)->u64 {
  let b=mux&3
  if (mux&0x3333)==0 || p==0 && a==0 && m==1 && (b==0 || b==2) {return uBlend(s,x,y,color)}
  let pos=y*s.dp.width+x
- let old=if s.dp.size==3 {uram(s,s.dp.image+4*pos)} else {(rgbUltra(uhalf(s,s.dp.image+2*pos))<<8)|255}
+ let old=dpUnder(s,pos)
  let first=if p==1 {old} else if p==2 {g.blend} else if p==3 {g.fog} else {color}
  let second=if m==1 {old} else if m==2 {g.blend} else if m==3 {g.fog} else {color}
  let factor=if a==1 {g.fog&255} else if a==2 {shade&255} else if a==3 {0u64} else {color&255}
@@ -245,7 +284,7 @@ priv fn uBlend(s:Ultra,x:u64,y:u64,color:u64)->u64 {
  let additive=p==0 && m==1 && b==2
  if (s.dp.mode&0x4000)==0 || (!additive && alpha==255) {return color}
  let at=y*s.dp.width+x
- let old=if s.dp.size==3 {uram(s,s.dp.image+4*at)} else {rgbUltra(uhalf(s,s.dp.image+2*at))<<8}
+ let old=dpUnder(s,at)
  let result:u64=255
  for j in 1..4 {
   let k=j*8
@@ -271,7 +310,12 @@ priv fn uDiscard(s:Ultra,g:UDraw,color:u64,x:u64,y:u64)->bool {
 priv fn uReject(s:Ultra,g:UDraw,color:u64)->bool {
  let alpha=color&255
  if (s.dp.mode&3)==1 && alpha<(g.blend&255) {return true}
- alpha==0 && (s.dp.mode&0x5001)!=0
+ if alpha!=0 {return false}
+ if (s.dp.mode&0x1001)!=0 {return true}
+ // An invisible pixel only counts for nothing if its own alpha is its weight.
+ if (s.dp.mode&0x4000)==0 {return false}
+ let offset=if ((s.dp.other>>20)&3)==1 {24u64} else {26}
+ ((s.dp.mode>>offset)&3)==0
 }
 // Three-point filtering splits the unit square along the anti-diagonal.
 // Address neighbours independently so a seam still wraps or mirrors.

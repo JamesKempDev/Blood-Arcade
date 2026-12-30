@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.8**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -102,10 +102,15 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | scsp.blood, scudsp.blood, satcd.blood | Saturn sound, small signal processor, disc unit |
 | satbios.blood, satsave.blood, satshow.blood | Our own Saturn BIOS: calls and starting discs, save library, opening show |
 | satstate.blood, satdemo.blood, sattest.blood | Saturn snapshots and save files, the Dusk Rings demo, tests |
-| ultra.blood, ultracpu.blood, ultrarun.blood | Nintendo 64 memory, ports and frame loop, its processor, and the quick path through it |
+| ultra.blood, ultracpu.blood, ultrarun.blood, ultrafp.blood | Nintendo 64 memory, ports and frame loop, its processor, the quick path through it, and floating point |
+| ultracache.blood | Caches of the Nintendo 64 processor, the windows of its addresses |
+| ultratime.blood, ultrasprite.blood | What is still under way (controllers, transfers, sound buffers), telling graphics programs apart and the sprite program |
 | ultrasp.blood, ultraaudio.blood | Nintendo 64 signal processor and recognised sound tasks |
 | ultragfx.blood, ultraclip.blood, ultrapipe.blood, ultratile.blood, ultrapacket.blood, ultradp.blood | Nintendo 64 display lists and shapes, clipping, pixels, texture memory, embedded triangles, display processor and finished picture |
-| ultrasave.blood, ultrastate.blood, ultrademo.blood, ultratest.blood | Nintendo 64 save chips, snapshots, the Ion Run demo, tests |
+| ultrafast.blood, ultraexact.blood | Quick path of the Nintendo 64 signal processor, drawing with the console's own arithmetic |
+| ultracrew.blood, ultrascreen.blood | Lists of exact graphics drawn by several workers, the console's picture output |
+| ultraraw.blood, ultrabright.blood | Lists made by a game's own graphics program, the graphics program of Conker's Bad Fur Day |
+| ultrasave.blood, ultrastate.blood, ultrademo.blood, ultratest.blood, ultramore.blood | Nintendo 64 save chips, snapshots, the Ion Run demo, tests |
 | diagnostics.blood, regression.blood | Reports, input recordings and their replay, and runs of many games in a row |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
@@ -620,9 +625,117 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - The scanline renderer uses the wider clipping planes and packed depth from main, canonical intersections, centre sampling and 0.21.7 coverage, blending and dither. Primitive depth now uses the same packed representation as triangles. Old snapshots retain their previous depth words until the game clears the buffer. Check with a fresh boot.
 - ultrapipe.blood caches texture samples and prepares the combiner. Preserve tile, palette and texture invalidation, midpoint averaging, both texture inputs and the second-cycle swap. The VI repeats the two border pixels at native width. Regression results live outside Git.
 
+### 0.21.7.1 the rest of the 0.21.6 plan
+
+- The number stays below 0.21.8, which the user's plan reserves for sound. package.blood holds it as 0.21.7+1, because the Windows build refuses four parts. The player shows 0.21.7.1. Branch claude/project-thread-gft7gd after PR 14, which merged 0.21.5 to 0.21.7 into main.
+- ultrafp.blood: ultraFp returns true if the instruction interrupts the program (cause 15), and then only the control register has changed. Both processor paths rely on that, as the quick one runs it a second time through uCachedStep. Tiny inputs and half of the NaNs are left to software by the console (FP_MISSING). fpFinish takes the nearest double and the direction of the exact result, which covers all rounding directions.
+- Unknown instructions cause exception 10 instead of stopping the player, so s.bad now only comes from the work limits. metrics.reserved and metrics.fpTraps count both kinds. Look there in F12 first if a game hangs: a correct game has none.
+- ucontrol keeps the fixed bits (uFixed). s.ahead is the progress inside a slice, so that Count moves with every instruction. It is always 0 between slices.
+- spMathAll describes every vector instruction. Reserved ones give zero. spInverse and spRoot calculate the two tables. The clips (VCL, VCH, VCR) need carry, cond and extra from each other. spMath clamps from the wrapped 48 bits like the full version.
+- ultratime.blood holds the time that is left for the controllers (si), the signal processor's transfer (sp, one more may wait) and the two sound buffers (ai). Data is still copied at the start. Slices in ultraFrame end at the next of these moments. A running signal processor counts its own transfers.
+- The sound interrupt comes as a buffer begins. aiLead compares what waits for the host with what the console has yet to play and nudges the length of a buffer by 1/512. It replaces the reserve of two pictures in AI_LEN. Keep both in step when the sound work of 0.21.8 starts.
+- uProgram reads the label of a graphics program: 0 Fast3D, 1 F3DEX, 2 F3DEX2, 5 and 6 the sprite programs of the last two. The real label of the newer one is S2DEX with version 2, which 0.21.7 sent to the interpreter. uDisplay changes the program at 0xdd or 0xaf if the label named before is known, otherwise it counts a skipped command. Sprites are two triangles (g.whole: no wider edges, copy mode allowed). Render mode flags of sprites are ignored.
+- Three commercial games lent by the user ran 2,400 frames from a cold start with scripted buttons, without a reserved instruction, floating point error or skipped command. None of them uses the sprite program or changes programs, so that part has only generated tests. The copies were deleted. Ask again for any other game.
+- 319 of the 320 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos for 120 frames under Wine.
+- Not written: the watch exception, and stopping the main processor while a transfer runs.
+
+### 0.21.7.2 caches and 64-bit addresses
+
+- ultracache.blood holds both caches (16 KB of instructions in lines of 32 bytes, 8 KB of data in lines of 16, written back late) and every CACHE instruction. Lines are picked by the program's address and compared by the place in memory. Only the main memory is cached. Other devices read memory itself, so a program that forgets to write back shows old bytes there, as on the console.
+- The lines live in UFetch while a frame runs. uTake and uGive move them from and to s.cache, which is what snapshots hold. Tests that change the program or look at memory use uPlain (no caches) or uFlush.
+- A miss costs no time. One instruction still counts as one step of Count, which is two cycles and stands for the average with misses.
+- utlb answers with the place in memory, the mark U_HOT if it goes through the caches, or U_MISS, U_INVALID, U_LOCKED or U_WRONG. uWindow knows the address map, uMode the level of the program and its 32 or 64 bits. In 32-bit mode an address must carry on its top bit, otherwise it is an address error.
+- pc, next and the control registers 4, 8, 10, 14, 20 and 30 are full 64-bit numbers now, so 0x80000400 is written 0xffffffff80000400. installUltra widens those of older snapshots, which it knows by their missing caches.
+- The quick path only runs kernel programs. Everything else goes through uCachedStep.
+- c.wait remembers a branch to itself, so later slices return at once until an interrupt moves the program counter. Copying the registers in and out 8,400 times a frame had cost more than the caches do.
+- ultraVideo shows black while the register for the horizontal range has no width. Games do that at start-up and between scenes. loadUltra sets the usual range, because the start-up program would have.
+- GoldenEye 007, Super Mario 64 and Ocarina of Time ran 3,900 frames with the same sound in every one of the first 1,800 and the same pictures, apart from frames that are black now. Per frame on the build machine: 8.5 to 8.2 ms, 7.2 to 6.6 ms and 12.3 to 12.3 ms.
+- 326 of the 327 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine.
+- The user allowed these three for this work. The copies were deleted. Ask again for any other game.
+
+### 0.21.7.3 five more Nintendo 64 games
+
+- The user reported black screens in Banjo-Kazooie, Paper Mario and Majora's Mask and scrambled pictures in Star Fox 64, and lent these four and Perfect Dark (Europe). The copies were deleted afterwards. Ask again for any other game.
+- uChip in ultra.blood tells the security chip by the CRC32 of the startup program (bytes 0x40 to 0xfff). Chips 6103 and 6106 start the program 0x100000 and 0x200000 below the address in the header.
+- Games check what the startup program leaves behind. uLeave copies the part it moves to the bottom of the memory, whose range is read from its own code. Chip 6103 also fills the signal processor's memory with ones and puts 6103 at the start of its program memory, chip 6105 fills it with 0xa4002000. Each leaves its number at 0x310. Without these, Banjo-Kazooie has no sound program and a view cut off near and far, and Perfect Dark stops. The state for 6106 is a guess, as its program is enciphered.
+- A drawing task may have an empty list length (Majora's Mask).
+- uProgram returns 3 for Perfect Dark's version of Fast3D, known by a sum of its data (uDataSum). Corners take 12 bytes, and command 7 names the list of colours (g.short, g.hues). Another edition of the game may have another sum. Then it falls back to the slow path, whose colours are wrong.
+- ultraVideo follows the gamma switch (bit 3 of the status). Star Fox 64 is the only one of the five that sets it.
+- uBigSave lists the games with 16 Kbit EEPROM by the two letters of their code. PadChoice.fm is 0 for automatic, 1 for 16 and 2 for 4 Kbit. The list is from memory apart from Perfect Dark, so a missing game needs F7.
+- To tell whether a drawing fault is ours, let uTask answer 9 for every program. The interpreter then runs the game's own program, with rough colours but true shapes. This showed that the walls missing in Banjo-Kazooie came from the game's own numbers.
+- Run headless with scripted buttons: Banjo-Kazooie into Spiral Mountain, Paper Mario into the castle, Majora's Mask through its opening, Star Fox through part of Corneria, Perfect Dark into a combat arena. No faults were counted. Sound was only checked for level. Majora's Mask takes up to 20 ms a frame in its file menu on the build machine, which is over the 16.7 it has.
+- 331 of the 332 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine.
+- GoldenEye 007, Super Mario 64 and Ocarina of Time were not run again with this version.
+
+### 0.21.7.4 Perfect Dark menus
+
+- The user reported a graphics glitch at the start of Perfect Dark. In their quick save the cable beside the menu left smears over a sharp, old picture of the room. The game draws a blurred copy of the room behind its menus in every frame, exactly on the near plane. Rounding puts it 2/65536 in front of that plane, and we cut it away, so nothing covered the old picture.
+- Some graphics programs do not cut at the near plane. They only cut behind the eye and hold the depth at its least value. uNearCut in ultrasprite.blood finds them: NoN in the label, or for Fast3D the last of six planes at 0x70 of its data, which is 0,0,0,1 for the eye. Perfect Dark's program is of that kind, as its code and planes showed. g.near holds the answer. Ocarina of Time and Majora's Mask bring NoN labels too.
+- ultraVideo squeezed the 264 lines of European pictures into 240 and left out every eleventh, which cut through letters. Such pictures now have their own height (241 to 288 lines) at 320 dots. shotArea knows them.
+- Continued from the user's two saves without the cartridge: the language and Controller Pak menus look right, and Attempt Repair works. The damaged pak message is the game's answer to our new, unformatted paks. The user did not want the cartridge used for this, so the game past the menus was not checked. Look at the reddish triangles on the floor of the first room and the red square at the ammunition display. No other game was run with this version.
+- To continue a save without its cartridge, decode the JSON, call installUltra and give it an empty image. Loading from the cartridge then gives zeros.
+- 333 of the 334 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures.
+
+### 0.21.7.5 Conker's Bad Fur Day and Rogue Squadron
+
+- The user reported a black screen in Conker's Bad Fur Day and broken graphics in Star Wars: Rogue Squadron (Europe), with a save of each, and lent Conker. The copy was deleted. Rogue Squadron was not in the Games folder, so only its language menu was seen, continued from the save. Ask again for any other game.
+- Conker measures the time since the console was switched on. Count began at 0, so its waits never ended. loadUltra sets it to 15,000,000, about what the original startup takes.
+- Conker draws into pictures of one byte a pixel. They were written as two bytes and overran its memory. dpFill, dpUnder and dpPixelCov know all sizes now.
+- ultrabright.blood: its F3DEX2 packs four triangles into a command (0x10 to 0x1f) and has lamps with a place and a reach. uProgram returns 4 for it, known by two entries of its table. The formulas were read from its program and agree with the exact route in the pictures compared.
+- The exact route is a game's own program run by the signal processor, whose lists dpList draws. dpShape draws those triangles with the same pixels as the short route. s.raw keeps textures and combiner between pieces and is part of a snapshot. s.texels is not.
+- Loading goes by the texel size of the picture (dp.grain), not by a tile set in between. All small texels go through the palette while it is switched on. Four byte texels swap pairs on odd lines as the others swap halves (the torn PAUSED sign). K4, K5 and the key constants reach the combiner.
+- A pixel with alpha 0 is only left out if its own alpha is its weight in the blender (uReject). The backdrop of Rogue Squadron has alpha 0 everywhere and was never drawn.
+- Interlaced pictures: ultraVideo joins both halves if a line of memory is twice as wide as the picture (laced, vWeave). s.low remembers the first half.
+- Conker ran 9,000 frames with scripted buttons without a skipped command: logos, opening film, pause menu and a wooden passage. On the build machine a frame takes 12 to 14 ms on average and 44 at worst, and 20 ms on the exact route. Sound was only checked for level. A few white dots near Conker's eyebrows remain unexplained.
+- 345 of the 346 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine. No other commercial game was run with this version, although the texture and blending fixes reach all of them.
+- The user asked on 30 December 2026 to make the exact route faster next and to aim for full accuracy, before the sound work of 0.21.8.
+
+### 0.21.7.6 the exact route
+
+- The user wants the most accurate emulation possible. **F4 → Exact graphics** (PadChoice.tap 1 for a Nintendo 64 game, s.exact) leaves every task to the signal processor. It is off at the start. main.blood sets s.exact in every frame, and a snapshot carries it so that replays agree.
+- ultrafast.blood: spRun is to spStep what uRun is to uCachedStep. It returns early after a port was used, as that may stop the program or start a transfer. A test runs random programs through both. spPick holds the sums and comparisons that spMathAll describes.
+- ultraexact.blood draws all lists of the display processor in one and two cycle mode, also on the usual route when a game's program is not known. Fill and copy mode still go to dpShape and dpRect. Facts come from chapter 15 of the Nintendo 64 Programming Manual, the n64brew wiki and the fast64 notes. No emulator source was read.
+- What it does as the console: nine bit colours in the combiner (256 is one, up to 383 counts as 255, more as 0), five bit weights in the blender without holding the sum, both blender cycles, eight samples of coverage for a pixel in a checkerboard, coverage in memory, depth of 14 bits with a slope of 4 bits and the Nearer, Farther and InFront tests.
+- s.hidden stands for the ninth bits of the memory, two for a half word, with a sum of the half word so that a write by the processor is noticed. Snapshots leave it out, so the first picture after loading can differ at edges.
+- Missing in 0.21.7.6 (see 0.21.7.7 for what is left): the order of bytes in texture memory (ours is by lines), the console's table for perspective, colours at the first covered sample, depth between crossing shapes, noise, dithered alpha, colour keys, K0 to K3, the time drawing takes, and the edge filter of the picture output, which only looks at the lowest coverage bit.
+- Compared in stills with the usual route: Banjo-Kazooie, Star Fox 64, Paper Mario, Majora's Mask and Perfect Dark from cold starts (1,200 to 3,000 frames). All drew correctly in those scenes. There was no console picture to compare with, so exact is what the documents say and not a measured match. The user allowed these games for this work, and the copies were deleted. Ask again for any other game.
+- Per frame over the first 500, on the build machine, usual and exact: Banjo-Kazooie 12.6 and 15.1 ms, Star Fox 64 8.4 and 6.9, Paper Mario 2.8 and 4.3, Majora's Mask 10.3 and 11.8. The figures swing by a quarter between runs. Single frames take up to 60 ms.
+- The Windows release is built with a profile (--pgo use=FILE), which made the Linux build 10 to 20% faster. The profile comes from a headless build (--pgo generate=DIR) that ran the games both ways and is not in the repo. A plain build is correct, only slower. The compiler drops the profile of functions whose code differs on Windows, spRun among them.
+- 350 of the 351 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures.
+
+### 0.21.7.7 more of the exact route, on several cores
+
+- dpList only collects. s.queue holds the commands and s.queueDp the settings before the first. A FullSync or a full queue sets queueDue, ultraSome returns, and xFlush or xFlushCrew draws. Both also run at the end of a frame, so snapshots never hold a queue. uTask flushes before the usual route draws.
+- xParts cuts a list where it changes the picture or depth buffer, or loads a texture from what it has drawn. Each worker (xPlay) goes through the whole stretch with its own texture memory and draws strips of 16 lines, y/16 modulo the number of workers. It keeps lines in w.c and w.z (value times 4 plus the two extra bits), and xStore puts them back. Results must not depend on the number of workers: noise comes from the place of the command and the pixel (salt), never from a running number.
+- Threads come from std.tasks. Only main and tests can provide PoolTasks, so main.blood calls advanceCrew. Everything else (replays, the regression runner) uses advance, which draws alone and gives the same.
+- Texture memory is now laid out as on the console: odd lines with exchanged halves, four byte texels and film pictures split over both halves, palettes four times in the upper half (uTmem, uColour). There is no palette list and no swap list any more. rawTake converts those of older snapshots.
+- ultrascreen.blood follows two patents. US 5742277: six neighbours, second brightest plus second darkest minus the pixel's own colour is the background, and the middle of three beside an edge. US 5699079: every brighter neighbour adds one and every darker one takes one. It is only used with s.exact.
+- xDraw starts its values at the exact place of the long edge. 0.21.7.6 dropped the fraction, which shifted lines by up to a pixel and let hidden sides shine through in Banjo-Kazooie.
+- Film pictures only convert with the filter bits of the mode off, K0 to K3 count in 128ths (Programming Manual, gDPSetConvert). Keys replace the alpha and pass on the first input of the combiner, which is our reading. X_PART holds our own sums for one over distance.
+- dpTicks is an estimate of the drawing time, and s.time.dp what is left of it. FullSync reports its end only then. The signal processor never waits for it.
+- Copy mode leaves out holes only if the comparison of alpha is on.
+- Still missing or guessed: the drawing time and waiting for a full queue, the console's own noise and its table for one over distance, the place of the first covered sample for textures, crossing shapes (kind 1) are our own formula, the horizontal and vertical scaling of the picture output, its gamma noise.
+- Five games lent by the user ran 2,600 to 4,200 frames each on this route without a skipped command and were compared in stills. The copies were deleted. Ask again for any other game. No console picture was at hand.
+- Per frame over the first 900 on the build machine with four threads, usual and exact: Banjo-Kazooie 14.3 and 13.5 ms, Star Fox 64 7.1 and 10.5, Majora's Mask 12.3 and 10.1, Paper Mario 4.8 and 4.0, Perfect Dark 9.4 and 13.1.
+- 356 of the 357 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures, and Ion Run was played there with exact graphics on.
+
+### 0.21.7.8 timing of the signal processor
+
+- The user reported that Conker's Bad Fur Day slows down with exact graphics as he walks into the main menu, and wants such faults fixed in the hardware model, never for one game. Their save showed the cause: the signal processor ran one instruction for each step of Count and was busy all the time, so 240 frames held 48 new pictures.
+- spPlan in ultrafast.blood goes through the program memory once after it changed and notes for every instruction its number to branch on and the steps since the one before (0 means both start together). Whoever writes program memory must clear s.plan. Snapshots leave it out.
+- The rules come from the page on the pipeline at n64brew.dev: 62.5 MHz, one plain and one vector instruction together unless they share a register or flag, vector results after 4 steps, loads after 3, a taken branch loses a step, a store exactly two steps after a load waits one. The plan knows only the order in memory, so waits across a taken branch are not counted. That a branch not taken loses nothing, and that the store waits a single step, are our reading.
+- Four units are a tick of Count and three a step of the chip. s.time.skew keeps the rest, so the result does not depend on how time is cut into slices. A test checks that.
+- spGo runs the program with std.simd: eight lanes in one register, the accumulator as top (32 bits) and low (16), flags as 0 or all ones. s.rsp.v holds i32 lanes for that. spMathAll is the one full description of the vector maths. spMath and spPick are gone.
+- vRows in ultrascreen.blood makes some lines of the finished exact picture, so ultraVideoCrew can share them out. ultraVideo does the same alone.
+- Continued from the user's save, 240 frames now hold 75 to 76 new pictures (19 a second). The usual route shows 121, because it does its work in no time. The console's own rate in this room is not known. Per frame on the build machine with four threads: 27.8 ms before and 24.4 now, although far more is drawn. The usual route takes 17.1. Of the 24.4, 21 are both processors, which run on one thread.
+- The room looks the same as with 0.21.7.7. The usual route draws its walls much brighter, so the lamps of ultrabright.blood are probably too strong there. Not examined.
+- No other commercial game was run with this version. The faster chip changes the pace of every game in exact mode, and of those whose sound program runs on it in both modes.
+
+- 359 of the 360 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures, and Ion Run was played there with exact graphics on.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.8-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

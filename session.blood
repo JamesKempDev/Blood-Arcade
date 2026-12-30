@@ -215,6 +215,12 @@ pub fn shotArea(system:str,count:u64)->Viewport {
   let widths:Vec<u64> = [320,440,640]
   let heights:Vec<u64> = [240,330,480]
   for w in widths {for h in heights {if w*h==count {area.w=w.to_i32();area.h=h.to_i32();return area}}}
+  // Interlaced pictures, the likeliest width first.
+  for w in [512u64,640,576,384,400] {
+   if count%w==0 && count/w>=400 && count/w<=480 && (count/w)%2==0 {area.w=w.to_i32();area.h=(count/w).to_i32();return area}
+  }
+  // European pictures have up to 288 lines.
+  if count%320==0 && count/320>240 && count/320<=288 {area.w=320;area.h=(count/320).to_i32()}
  }
  if megaFamily(system) {
   if count==57344 || count==61440 {area.w=256}
@@ -511,6 +517,19 @@ pub fn feedSession(mut s:Session) needs {std.sys.Fs} {
  if s.kind==.Psx {
   let place=if s.psx.kern.want!=0 {s.psx.kern.want} else {s.psx.cd.place}
   fillDisc(mut s.psx.disc,place)
+ }
+}
+// Like advance, but exact Nintendo 64 graphics may use several processor
+// cores. The result is the same.
+pub fn advanceCrew(mut session:Session,buttons:u64,palette:i32,count:u64) needs {std.tasks.Tasks} {
+ if session.kind!=.N64 || !session.ultra.exact {advance(mut session,buttons,palette,count);return}
+ for _ in 0..count {
+  if session.fault {break}
+  rememberFrame(mut session)
+  session.ultra.pad=buttons
+  ultraFrameCrew(mut session.ultra)
+  fitPicture(mut session)
+  session.frames+=1;session.fault=session.ultra.bad
  }
 }
 pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {

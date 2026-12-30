@@ -2,13 +2,16 @@ namespace orbit
 
 // The display processor consumes pairs of big-endian words from RDRAM
 // or the signal processor. Raster operations write the actual colour image.
+// depth is the size of a texel as last named, by the picture or by tile 0.
+// grain is the one of the picture in memory, which loading goes by.
 @derive(std.Json)
 pub struct UltraDp {
  image:u64=0,width:u64=320,size:u64=2,fill:u64=0,prim:u64=0xffffffff,
  texture:u64=0,pitch:u64=1,format:u64=0,depth:u64=2,
  x0:u64=0,y0:u64=0,x1:u64=640,y1:u64=480,other:u64=0,
  tw:u64=0,th:u64=0,palette:u64=0,bank:u64=0,zbuf:u64=0,mode:u64=0,env:u64=0xffffffff,primLod:u64=0,
- commands:u64=0,unknown:u64=0
+ commands:u64=0,unknown:u64=0,grain:u64=9,
+ k0:u64=0,k1:u64=0,k2:u64=0,k3:u64=0,k4:u64=0,k5:u64=0,least:u64=0,seed:u64=1,keyR:u64=0,keyG:u64=0,keyB:u64=0,keyAt:u64=255,keyBy:u64=255
 }
 priv fn rgbUltra(c:u64)->u64 {
  let v=((c&0xf800)<<8)|((c&0x7c0)<<5)|((c&62)<<2)
@@ -40,30 +43,46 @@ priv fn dpPixelCov(mut s:Ultra,x:u64,y:u64,v:u64,cov:u64) {
   let sel=if s.dp.other==0 {3u64} else {(s.dp.other>>6)&3}
   uputHalf(mut s,s.dp.image+p*2,(rgbaDither(v,x,y,sel)&0xfffe)|(cov&1))
  }
+ else if s.dp.size==1 {uput(mut s,s.dp.image+p,v>>24)}
+}
+// Fills one pixel. The colour holds four bytes, for one, two or four pixels.
+priv fn dpFill(mut s:Ultra,p:u64) {
+ if s.dp.size==3 {upoke(mut s,s.dp.image+4*p,s.dp.fill)}
+ else if s.dp.size==2 {uputHalf(mut s,s.dp.image+2*p,s.dp.fill>>((1-(p&1))*16))}
+ else if s.dp.size==1 {uput(mut s,s.dp.image+p,s.dp.fill>>((3-(p&3))*8))}
+}
+// What is already drawn at a place.
+priv fn dpUnder(s:Ultra,p:u64)->u64 {
+ if s.dp.size==3 {uram(s,s.dp.image+4*p)}
+ else if s.dp.size==2 {(rgbUltra(uhalf(s,s.dp.image+2*p))<<8)|255}
+ else if s.dp.size==1 {ubyte(s,s.dp.image+p)*0x01010100+255}
+ else {255}
 }
 priv fn dpPixel(mut s:Ultra,x:u64,y:u64,v:u64) {dpPixelCov(mut s,x,y,v,1)}
 priv fn dpValue(s:Ultra,a:u64)->u64 {
  if (s.io[35]&1)!=0 {s.sp[(a>>2)&1023].to_u64()} else {uram(s,a)}
 }
-priv fn dpTexel(s:Ultra,x:u64,y:u64)->u64 {
- let w=if s.dp.tw==0 {s.dp.pitch} else {s.dp.tw}
- let index=(if s.dp.th==0 {y} else {y%s.dp.th})*(if s.dp.pitch==1 {w} else {s.dp.pitch})+x%w
- let a=s.dp.texture
- if s.dp.depth==3 {return uram(s,a+index*4)}
- if s.dp.depth==2 {
-  if s.dp.format==1 {return uYuvPair(s,a,index)}
-  let v=uhalf(s,a+index*2)
-  if s.dp.format==3 {return (v>>8)*0x01010100+(v&255)}
+priv fn dpTexel(s:Ultra,x:u64,y:u64)->u64 {tRaw(s.ram,s.dp,x,y)}
+// Lists that never load texture memory are drawn from the picture itself.
+priv fn tRaw(ram:Vec<u32>,dp:UltraDp,x:u64,y:u64)->u64 {
+ let w=if dp.tw==0 {dp.pitch} else {dp.tw}
+ let index=(if dp.th==0 {y} else {y%dp.th})*(if dp.pitch==1 {w} else {dp.pitch})+x%w
+ let a=dp.texture
+ if dp.depth==3 {return tWord(ram,a+index*4)}
+ if dp.depth==2 {
+  if dp.format==1 {return tYuvPair(ram,a,index)}
+  let v=tHalf(ram,a+index*2)
+  if dp.format==3 {return (v>>8)*0x01010100+(v&255)}
   return (rgbUltra(v)<<8)|((v&1)*255)
  }
- let b=ubyte(s,a+if s.dp.depth==1 {index} else {index/2})
- if s.dp.format==3 && s.dp.depth==1 {return (b>>4)*0x11111100+(b&15)*17}
- let v=if s.dp.depth==1 {b} else {((b>>((1-(index&1))*4))&15)*17}
- if s.dp.format==2 {
-  let c=uhalf(s,s.dp.palette+2*(if s.dp.depth==1 {v} else {s.dp.bank*16+v/17}))
+ let b=tByte(ram,a+if dp.depth==1 {index} else {index/2})
+ if dp.format==3 && dp.depth==1 {return (b>>4)*0x11111100+(b&15)*17}
+ let v=if dp.depth==1 {b} else {((b>>((1-(index&1))*4))&15)*17}
+ if dp.format==2 {
+  let c=tHalf(ram,dp.palette+2*(if dp.depth==1 {v} else {dp.bank*16+v/17}))
   return (rgbUltra(c)<<8)|((c&1)*255)
  }
- if s.dp.format==3 {return (v/34)*0x24242400+((v/17)&1)*255}
+ if dp.format==3 {return (v/34)*0x24242400+((v/17)&1)*255}
  v*0x01010101
 }
 // Convert integral primitive depth to the same 15.3 units as triangle depth.
@@ -89,7 +108,7 @@ priv fn uRectDepth(mut s:Ultra,g:UDraw,x:u64,y:u64)->bool {
  if (s.dp.mode&32)!=0 {uputHalf(mut s,addr,packed<<2)}
  true
 }
-priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
+priv fn dpRect(mut s:Ultra,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
  let left=(b>>14)&1023
  let top=(b>>2)&1023
  let add=if (s.dp.other&0x200000)!=0 {1u64} else {0}
@@ -104,15 +123,19 @@ priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
  if s.drawWork>32000000 {s.bad=true;return}
  let du=wide16(d>>16)/if add==1 {4} else {1}
  let dv=wide16(d&65535)
+ let id=(b>>24)&7
+ let mixed=op!=54 && add==0 && g.loaded
+ let pipe=if mixed {uPipe(s.dp,mut g,id,true,false)} else {UPipe{}}
+ // Nothing but the combiner decides the colour of a plain rectangle.
+ let plain=if op==54 && add==0 && (g.mux0!=0 || g.mux1!=0) {uCombine(s,g,0xffffffff,0xffffffff)} else {s.dp.prim}
  for y in startY..endY {
   for x in startX..endX {
    if op==54 {
     if add!=0 {
      let p=y*s.dp.width+x
-     if s.dp.size==3 {upoke(mut s,s.dp.image+4*p,s.dp.fill)}
-     else {uputHalf(mut s,s.dp.image+2*p,s.dp.fill>>((1-(p&1))*16))}
-    } else if !uDiscard(s,g,s.dp.prim,x,y) && uRectDepth(mut s,g,x,y) {
-     let color=uComposite(s,g,x,y,s.dp.prim,255)
+     dpFill(mut s,p)
+    } else if !uDiscard(s,g,plain,x,y) && uRectDepth(mut s,g,x,y) {
+     let color=uComposite(s,g,x,y,plain,255)
      dpPixel(mut s,x,y,color)
     }
    } else {
@@ -120,114 +143,135 @@ priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
     let dy=(y-top).to_i64()
     let u=((wide16(c>>16)*32+du*(if op==36 {dx} else {dy}))>>5)
     let v=((wide16(c&65535)*32+dv*(if op==36 {dy} else {dx}))>>5)
-    let id=(b>>24)&7
-    let color=if (s.dp.other&0x202000)==0x2000 && g.loaded {uFilter(s,g,id,u,v)} else {uSample(s,g,id,u,v)}
-    if (s.dp.other&0x200000)==0 && g.loaded {
-     let id1=(id+1)&7
-     let color1=if uUsesTex1(g,s.dp.other) && g.tiles[id1].desc!=0 {if (s.dp.other&0x202000)==0x2000 {uFilter(s,g,id1,u,v)} else {uSample(s,g,id1,u,v)}} else {color}
-     color=uCombine2(s,g,color,color1,0xffffffff)
-     if uDiscard(s,g,color,x,y) {continue}
-     color=uComposite(s,g,x,y,color,255)
-     if (color&255)==0 || !uRectDepth(mut s,g,x,y) {continue}
+    if !mixed {
+     let texel=uSample(s,g,id,u,v)
+     if (texel&255)!=0 {dpPixel(mut s,x,y,texel)}
+     continue
     }
-    if (color&255)!=0 {dpPixel(mut s,x,y,color)}
+    pipeTexture(s,mut g,mut pipe,u,v)
+    let color=pipeColourOf(mut pipe,0xffffffff)
+    if uDiscard(s,g,color,x,y) {continue}
+    color=uComposite(s,g,x,y,color,255)
+    if !uRectDepth(mut s,g,x,y) {continue}
+    dpPixel(mut s,x,y,color)
    }
   }
  }
 }
 priv fn dpEdge(v:u64)->i64 {if (v&0x80000000)!=0 {v.to_i64()-4294967296} else {v.to_i64()}}
-priv fn dpTriangle(mut s:Ultra,at:u64,op:u64) {
- let a=dpValue(s,at)
- let b=dpValue(s,at+4)
- let y0=wide16(((b&16383)<<2))>>4
- let ym=wide16(((b>>16)&16383)<<2)>>4
- let y1=wide16((a&16383)<<2)>>4
- let xl=dpEdge(dpValue(s,at+8))
- let dl=dpEdge(dpValue(s,at+12))
- let xh=dpEdge(dpValue(s,at+16))
- let dh=dpEdge(dpValue(s,at+20))
- let xm=dpEdge(dpValue(s,at+24))
- let dm=dpEdge(dpValue(s,at+28))
- let color=s.dp.prim
- if (op&4)!=0 {
-  let rg=dpValue(s,at+32)
-  let ba=dpValue(s,at+36)
-  color=((rg&0xff0000)<<8)|((rg&255)<<16)|((ba>>8)&0xff00)|(ba&255)
- }
- let first=if y0<s.dp.y0.to_i64() {s.dp.y0} else {y0.to_u64()}
- let last=if y1>s.dp.y1.to_i64() {s.dp.y1.to_i64()} else {y1}
- if last<=first.to_i64() {return}
- s.drawWork+=(last.to_u64()-first)*s.dp.x1
- if s.drawWork>32000000 {s.bad=true;return}
- for y in first..last.to_u64() {
-  let row=y.to_i64()
-  let major=(xh+dh*(row-y0))>>16
-  let minor=if row<ym {(xm+dm*(row-y0))>>16} else {(xl+dl*(row-ym))>>16}
-  let left=if major<minor {major} else {minor}
-  let right=if major>minor {major} else {minor}
-  if left<s.dp.x0.to_i64() {left=s.dp.x0.to_i64()}
-  if right>s.dp.x1.to_i64() {right=s.dp.x1.to_i64()}
-  if left<right {for x in left.to_u64()..right.to_u64() {dpPixel(mut s,x,y,color)}}
- }
-}
-priv fn dpSetting(mut s:Ultra,op:u64,a:u64,b:u64) {
- if op==63 {s.dp.image=b&0xffffff;s.dp.width=(a&1023)+1;s.dp.size=(a>>19)&3}
- else if op==62 {s.dp.zbuf=b&0xffffff}
- else if op==61 {s.dp.texture=b&0xffffff;s.dp.pitch=(a&1023)+1;s.dp.format=(a>>21)&7;s.dp.depth=(a>>19)&3;s.dp.tw=0;s.dp.th=0}
- else if op==59 {s.dp.env=b}
- else if op==55 {s.dp.fill=b}
- else if op==58 {s.dp.prim=b;s.dp.primLod=a&255}
- else if op==47 {s.dp.other=a&0xffffff;s.dp.mode=b}
- else if op==48 {s.dp.palette=s.dp.texture}
- else if op==53 && (b>>24&7)==0 {s.dp.format=(a>>21)&7;s.dp.depth=(a>>19)&3;s.dp.bank=(b>>20)&15}
+priv fn dpConstant(v:u64)->u64 {if (v&256)!=0 {0} else {v&255}}
+priv fn dpSetting(mut s:Ultra,op:u64,a:u64,b:u64) {if op==41 {s.irq|=32} else {dpSet(mut s.dp,op,a,b)}}
+priv fn dpSet(mut dp:UltraDp,op:u64,a:u64,b:u64) {
+ if op==63 {dp.image=b&0xffffff;dp.width=(a&1023)+1;dp.size=(a>>19)&3}
+ else if op==62 {dp.zbuf=b&0xffffff}
+ else if op==61 {dp.texture=b&0xffffff;dp.pitch=(a&1023)+1;dp.format=(a>>21)&7;dp.depth=(a>>19)&3;dp.grain=dp.depth;dp.tw=0;dp.th=0}
+ else if op==59 {dp.env=b}
+ else if op==55 {dp.fill=b}
+ else if op==58 {dp.prim=b;dp.primLod=a&255;dp.least=(a>>8)&31}
+ else if op==47 {dp.other=a&0xffffff;dp.mode=b}
+ else if op==48 {dp.palette=dp.texture}
+ else if op==53 && (b>>24&7)==0 {dp.format=(a>>21)&7;dp.depth=(a>>19)&3;dp.bank=(b>>20)&15}
  else if op==50 {
   let l=(a>>14)&1023
   let t=(a>>2)&1023
   let r=(b>>14)&1023
   let bot=(b>>2)&1023
-  if r>=l && bot>=t {s.dp.tw=r-l+1;s.dp.th=bot-t+1}
+  if r>=l && bot>=t {dp.tw=r-l+1;dp.th=bot-t+1}
  }
- else if op==45 {s.dp.x0=(a>>14)&1023;s.dp.y0=(a>>2)&1023;s.dp.x1=(b>>14)&1023;s.dp.y1=(b>>2)&1023}
- else if op==41 {s.irq|=32}
- else if op!=0 && op!=38 && op!=39 && op!=40 {s.dp.unknown=op}
+ else if op==45 {dp.x0=(a>>14)&1023;dp.y0=(a>>2)&1023;dp.x1=(b>>14)&1023;dp.y1=(b>>2)&1023}
+ // Constants of the combiner. Nine bits, of which the highest is a sign.
+ else if op==44 {dp.k0=(a>>13)&511;dp.k1=(a>>4)&511;dp.k2=((a&15)<<5)|((b>>27)&31);dp.k3=(b>>18)&511;dp.k4=(b>>9)&511;dp.k5=b&511}
+ else if op==42 {
+  dp.keyAt=(dp.keyAt&0xff0000ff)|((b>>8)&0xff0000)|(b&0xff00)
+  dp.keyBy=(dp.keyBy&0xff0000ff)|(b&0xff0000)|((b&255)<<8)
+  dp.keyG=(a>>12)&4095;dp.keyB=a&4095
+ }
+ else if op==43 {
+  dp.keyAt=(dp.keyAt&0xffffff)|((b&0xff00)<<16)
+  dp.keyBy=(dp.keyBy&0xffffff)|((b&255)<<24)
+  dp.keyR=(b>>16)&4095
+ }
+ else if op!=0 && op!=38 && op!=39 && op!=40 {dp.unknown=op}
 }
-priv fn dpList(mut s:Ultra,end:u64) {
- let g=UDraw{}
- let at=s.io[34]&0xfffff8
- let work:u64=0
- while at<end && work<32768 && !s.bad {
-  let a=dpValue(s,at)
-  let b=dpValue(s,at+4)
-  let op=a>>24&63
-  let n:u64=8
-  if op>=8 && op<=15 {n=32+((op>>2)&1)*64+((op>>1)&1)*64+(op&1)*16}
-  if op==36 || op==37 {n=16}
-  if at+n>end {break}
-  if op==54 || op==36 || op==37 {
-   let c=dpValue(s,at+8)
-   let d=dpValue(s,at+12)
-   dpRect(mut s,g,a,b,c,d,op)
-  } else if op==46 {g.primDepth=b}
-  else if op==56 {g.fog=b}
-  else if op==57 {g.blend=b}
-  else if op>=8 && op<=15 {dpTriangle(mut s,at,op)}
-  else {dpSetting(mut s,op,a,b)}
-  at+=n;s.dp.commands+=1;work+=1
- }
- s.io[34]=at
+// The square root of the tone, from 0 to 255 like the tone itself.
+priv fn uGamma(v:u64)->u32 {
+ let root=std.f64.sqrt((v*64).to_f64()).to_u64()*2
+ if root>=254 {255} else {root.to_u32()}
+}
+// The first line of an interlaced picture. The two halves start one line
+// apart, and low remembers which came first: its lowest two bits are 2 once
+// that is known, plus the lowest bit of the frames that show the second half.
+priv fn vWeave(mut s:Ultra,at:u64,row:u64)->u64 {
+ let was=s.low&0xfffffffc
+ let half=s.frame&1
+ let base=if at==was || at==was+row {was} else if at+row==was {at} else if (s.low&3)==(2|half) && at>=row {at-row} else {at}
+ let note=if at==was+row {2|half} else if at+row==was {2|(half^1)} else {s.low&3}
+ s.low=(base&0xfffffffc)|note
+ base
+}
+// The finished picture as it is taken from memory.
+priv struct VShow {
+ on:bool=false,exact:bool=false,edgeAA:bool=false,laced:bool=false,europe:bool=false,windowed:bool=false,
+ fmt:u64=0,base:u64=0,pitch:u64=0,outW:u64=0,outH:u64=0,
+ yscale:u64=0,yoff:u64=0,visOut:u64=0,padTop:u64=0,padEnd:u64=0,restore:bool=false,stray:bool=false
+}
+// The line of the memory behind a line of the picture.
+priv fn vSource(v:VShow,y:u64)->u64 {
+ if v.laced {y} else if v.europe {(v.yoff>>10)+y} else if v.windowed {
+  let ly=if v.visOut<v.outH {y-v.padTop} else {y*v.visOut/v.outH}
+  (v.yoff+ly*240*v.yscale/v.outH)>>10
+ } else {y}
 }
 priv fn ultraVideo(mut s:Ultra) {
+ let v=vOpen(mut s)
+ if !v.on {return}
+ if v.exact {vPlace(mut s,v.padTop*v.outW,vRows(s.ram,s.hidden,v,v.padTop,v.padEnd))}
+ vClose(mut s,v)
+}
+// The same with a crew: each worker takes a strip of an exact picture.
+priv fn ultraVideoCrew(mut s:Ultra) needs {std.tasks.Tasks} {
+ let v=vOpen(mut s)
+ if !v.on {return}
+ if v.exact {
+  let n=std.tasks.Tasks.width()
+  if n>6 {n=6}
+  if n<1 {n=1}
+  let tall=v.padEnd-v.padTop
+  let lots:Vec<u64> = []
+  for i in 0..n {lots.push(i)}
+  let all=std.tasks.par_map(lots,|k| vRows(s.ram,s.hidden,v,v.padTop+tall*k/n,v.padTop+tall*(k+1)/n))
+  let at=v.padTop*v.outW
+  for part in all {vPlace(mut s,at,part);at+=part.len()}
+ }
+ vClose(mut s,v)
+}
+priv fn vPlace(mut s:Ultra,at:u64,part:Vec<u32>) {
+ for i in 0..part.len() {s.pixels[at+i]=part[i]}
+}
+priv fn vOpen(mut s:Ultra)->VShow {
  let fmt=s.io[128]&3
  let base=s.io[129]&0xffffff
  let pitch=s.io[130]&4095
- if fmt<2 || pitch==0 {return}
+ if fmt<2 || pitch==0 {return VShow{}}
  let vstart=(s.io[138]>>16)&1023
  let vend=s.io[138]&1023
  let yscale=s.io[141]&4095
  let yoff=(s.io[141]>>16)&4095
  let windowed=vend>vstart && yscale>0
+ // Interlaced pictures leave out every other line of the memory. The two
+ // halves together make one picture of twice the height.
+ let wide=((((s.io[137]&1023)+1024-((s.io[137]>>16)&1023))&1023)*(s.io[140]&4095)+512)/1024
+ let laced=(s.io[128]&64)!=0 && windowed && wide>320 && wide<=641 && pitch>=2*wide-2 && pitch<=2*wide+2 && pitch<=1280
+ if laced {wide=pitch/2}
+ if laced {base=vWeave(mut s,base,wide*(if fmt==3 {4} else {2}));pitch=wide}
  let outW=if pitch>320 && pitch<=640 {pitch} else {320u64}
- let outH=if pitch>=640 && (s.io[128]&64)!=0 {480u64}
+ // European machines show up to 288 lines. Leaving some out would cut
+ // through letters.
+ let lines=if vend>vstart {(((vend-vstart)/2)*yscale)>>10} else {0}
+ let europe=s.pal && windowed && pitch<=320 && yscale<=1024 && lines>240 && lines<=288
+ let outH=if laced {if lines>240 {480} else if lines<120 {240} else {lines*2}}
+ else if europe {lines}
+ else if pitch>=640 && (s.io[128]&64)!=0 {480u64}
  else if windowed && yscale>1024 {let h=(240*yscale)>>10;if h>480 {480} else if h<240 {240} else {h}}
  else if pitch>320 && pitch<640 {let h=pitch*3/4;if h>480 {480} else {h}}
  else {240}
@@ -235,26 +279,41 @@ priv fn ultraVideo(mut s:Ultra) {
   s.outW=outW;s.outH=outH
   s.pixels=Vec.filled<u32>(outW*outH,0xff000000)
  }
+ // Games make the picture no dots wide while there is nothing to show.
+ if ((s.io[137]>>16)&1023)>=(s.io[137]&1023) {
+  for i in 0..s.pixels.len() {s.pixels[i]=0xff000000}
+  return VShow{}
+ }
  let vis=if windowed {(vend-vstart)/2} else {240}
- let visOut=if windowed {vis*outH/240} else {outH}
+ let visOut=if windowed && !europe && !laced {vis*outH/240} else {outH}
  let padTop=if windowed && visOut<outH {(outH-visOut)/2} else {0}
  let padEnd=if windowed && visOut<outH {padTop+visOut} else {outH}
- let edgeAA=fmt==2 && ((s.io[128]>>8)&3)<2 && (s.io[128]&0x10010)!=0
+ let exact=s.exact && ((s.io[128]>>8)&3)<2
+ let edgeAA=!exact && fmt==2 && ((s.io[128]>>8)&3)<2 && (s.io[128]&0x10010)!=0
+ VShow{on:true,exact,edgeAA,laced,europe,windowed,fmt,base,pitch,outW,outH,yscale,yoff,visOut,padTop,padEnd,
+  restore:fmt==2 && (s.io[128]&0x10000)!=0,stray:(s.io[128]&16)!=0}
+}
+priv fn vClose(mut s:Ultra,show:VShow) {
+ let exact=show.exact
+ let edgeAA=show.edgeAA
+ let fmt=show.fmt
+ let pitch=show.pitch
+ let outW=show.outW
+ let outH=show.outH
+ let padTop=show.padTop
+ let padEnd=show.padEnd
  let edges=if edgeAA {Vec.filled<u8>(outW*outH,0)} else {Vec.new<u8>()}
  for y in 0..outH {
   if y<padTop || y>=padEnd {
    for x in 0..outW {s.pixels[y*outW+x]=0xff000000}
    continue
   }
-  let srcY=if windowed {
-   let ly=if visOut<outH {y-padTop} else {y*visOut/outH}
-   (yoff+ly*240*yscale/outH)>>10
-  } else {y}
-  let row=srcY*pitch
+  if exact {continue}
+  let row=vSource(show,y)*pitch
   for x in 0..outW {
-   let index=row+x*pitch/outW
-   let rgb=if fmt==3 {uram(s,base+index*4)>>8} else {
-    let h=uhalf(s,base+index*2)
+   let index=row+(if pitch==outW {x} else {x*pitch/outW})
+   let rgb=if fmt==3 {uram(s,show.base+index*4)>>8} else {
+    let h=uhalf(s,show.base+index*2)
     if edgeAA && (h&1)==0 {edges[y*outW+x]=1}
     rgbUltra(h)
    }
@@ -262,7 +321,7 @@ priv fn ultraVideo(mut s:Ultra) {
   }
  }
  // VI dither filter smooths adjacent 5-bit dithered steps while keeping edges sharp.
- if fmt==2 && (s.io[128]&0x10000)!=0 {
+ if !exact && fmt==2 && (s.io[128]&0x10000)!=0 {
   let copy=s.pixels.clone()
   for y in padTop..padEnd {
    let row=y*outW
@@ -331,5 +390,16 @@ priv fn ultraVideo(mut s:Ultra) {
   let row=y*outW
   s.pixels[row]=s.pixels[row+1]
   s.pixels[row+outW-1]=s.pixels[row+outW-2]
+ }
+ // Bit 3 brightens the dark tones, as a television expects them.
+ if (s.io[128]&8)!=0 {
+  let table:Vec<u32> = []
+  for v in 0..256 {table.push(uGamma(v))}
+  for y in padTop..padEnd {
+   for x in 0..outW {
+    let c=s.pixels[y*outW+x]
+    s.pixels[y*outW+x]=0xff000000|(table[((c>>16)&255).to_u64()]<<16)|(table[((c>>8)&255).to_u64()]<<8)|table[(c&255).to_u64()]
+   }
+  }
  }
 }

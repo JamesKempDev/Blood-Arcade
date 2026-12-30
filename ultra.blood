@@ -5,13 +5,14 @@ namespace orbit
 @derive(std.Json)
 pub struct Ultra {
  rom:Vec<u8> = [],name:str="",identity:str="",ram:Vec<u32> = [],packed:Vec<u32> = [],
- store:UltraStore=UltraStore{},save:Vec<u8> = [],dirty:bool=false,sp:Vec<u32> = [],pif:Vec<u8> = [],
+ store:UltraStore=UltraStore{},save:Vec<u8> = [],dirty:bool=false,sp:Vec<u32> = [],plan:Vec<u16> = [],pif:Vec<u8> = [],
  tlb:Vec<u64> = [],r:Vec<u64> = [],cp:Vec<u64> = [],fp:Vec<u64> = [],fcr:u64=0,lo:u64=0,hi:u64=0,
  pc:u64=0,next:u64=0,delay:bool=false,bad:bool=false,opcode:u64=0,
  ticks:u64=0,line:u64=0,frame:u64=0,irq:u64=0,mask:u64=0,pal:bool=false,
  io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
  pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
- metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{}
+ metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{},
+ time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},texels:Vec<u64> = [],low:u64=0,hidden:Vec<u8> = [],exact:bool=false,queue:Vec<u32> = [],queueDp:UltraDp=UltraDp{},queueDue:bool=false
 }
 priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
 priv fn ultraOrder(data:Vec<u8>)->u64 {
@@ -29,20 +30,52 @@ priv fn uput(mut s:Ultra,a:u64,v:u64) {
  let x=(uram(s,a)&(0xffffffff^(255<<n)))|((v&255)<<n)
  upoke(mut s,a,x)
 }
+// Cartridges carry one of several security chips. Each goes with its own
+// startup program, which is known by the CRC32 of its bytes. The answer is
+// the number the chip leaves in register 22.
+priv fn uChip(sum:u64)->u64 {
+ if sum==0x0b050ee0 {0x78} else if sum==0x98bc2c86 {0x91} else if sum==0xacc8580a {0x85} else {0x3f}
+}
+priv fn uSum(v:Vec<u8>,from:u64,to:u64)->u64 {
+ let crc:u64=0xffffffff
+ for j in from..to {
+  crc^=v[j].to_u64()
+  for k in 0..8 {crc=(crc>>1)^if (crc&1)!=0 {0xedb88320} else {0}}
+ }
+ crc^0xffffffff
+}
+// The startup program copies a part of itself to the bottom of the memory
+// and goes on there. Where that part begins and ends is written in it.
+priv fn uLeave(mut s:Ultra,chip:u64) {
+ for i in 16..1022 {
+  let a=ngLong(s.rom,i*4)
+  let b=ngLong(s.rom,i*4+4)
+  let from=a&65535
+  let to=b&65535
+  if a>>16!=0x2508 || b>>16!=0x256b || from%4!=0 || to%4!=0 || from<64 || to<=from || to>4096 || to-from>1000 {continue}
+  let place=if chip==0x91 {1u64} else {0}
+  for j in 0..(to-from)/4 {s.ram[place+j]=ngLong(s.rom,from+j*4).to_u32()}
+  return
+ }
+}
 priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  let order=ultraOrder(data)
  if order>3 {return false}
  s=Ultra{}
  s.rom=data.clone()
  if order!=0 {for i in 0..data.len() {s.rom[i]=data[i^order]}}
+ // Two of the chips have the program start lower than the header says.
+ let chip=uChip(uSum(s.rom,64,4096))
+ let down=if chip==0x78 {0x100000u64} else if chip==0x85 {0x200000} else {0}
  let entry=ngLong(s.rom,8)
+ if entry>=0x80000000+down {entry-=down}
  let dest=entry&0x1fffffff
  if dest>=8388608 || entry%4!=0 || entry<0x80000000 {return false}
  s.name=slot(data);s.identity=s.name.clone()
  s.ram=Vec.filled<u32>(2097152,0)
  s.sp=Vec.filled<u32>(2048,0);s.io=Vec.filled<u64>(256,0)
  s.tlb=Vec.filled<u64>(128,0)
- s.rsp.r=Vec.filled<u64>(32,0);s.rsp.v=Vec.filled<u64>(256,0);s.rsp.acc=Vec.filled<i64>(8,0)
+ s.rsp.r=Vec.filled<u64>(32,0);s.rsp.v=Vec.filled<i32>(256,0);s.rsp.acc=Vec.filled<i64>(8,0)
  s.r=Vec.filled<u64>(32,0);s.fp=Vec.filled<u64>(32,0);s.cp=Vec.filled<u64>(32,0)
  s.pif=Vec.filled<u8>(64,0);s.save=Vec.filled<u8>(U_SAVE,255);s.store.latch=Vec.filled<u8>(128,255)
  s.pixels=Vec.filled<u32>(320*240,0xff000000)
@@ -50,16 +83,27 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  s.pal=code==68 || code==70 || code==73 || code==80 || code==83 || code==85 || code==88 || code==89
  // Our startup routine supplies a post-boot environment to the cartridge.
  // No system ROM or third party startup program is needed.
- for i in 0..1024 {s.sp[i]=ngLong(s.rom,i*4).to_u32()}
+ // Some games look for what it leaves in the memory of the signal processor
+ // and at the bottom of the main memory, and misbehave if it is missing.
+ let left:u32=if chip==0x78 {0xffffffff} else if chip==0x91 {0xa4002000} else {0}
+ for i in 0..2048 {s.sp[i]=left}
+ uLeave(mut s,chip)
+ if chip==0x78 {s.sp[1024]=6103;s.ram[0xc4]=6103}
+ if chip==0x91 {s.ram[0xc4]=6105}
+ if chip==0x85 {s.ram[0xc4]=6106}
  let words=(s.rom.len()-4096)/4
  for i in 0..if words>262144 {262144} else {words} {
   s.ram[((dest>>2)+i)&0x1fffff]=ngLong(s.rom,4096+i*4).to_u32()
  }
- s.pc=entry;s.next=entry+4
+ // The startup program sets the clock to zero, prepares the memory, copies
+ // a megabyte and adds it up, which takes about a third of a second. Some
+ // games wait until half a second has passed, and do so badly.
+ s.cp[9]=15000000
+ s.pc=ux(entry);s.next=s.pc+4;s.cache=uCaches()
  s.cp[12]=0x34000000;s.cp[15]=0xb22;s.cp[16]=0x7006e463
- s.r[20]=if s.pal {0} else {1};s.r[22]=0x3f;s.r[29]=ux(0xa4001ff0);s.r[31]=ux(0xa4001550)
+ s.r[20]=if s.pal {0} else {1};s.r[22]=chip;s.r[29]=ux(0xa4001ff0);s.r[31]=ux(0xa4001550)
  s.ram[0xc0]=s.r[20].to_u32();s.ram[0xc2]=0xb0000000;s.ram[0xc6]=8388608;s.ram[0xfc]=8388608
- s.io[4]=1;s.io[130]=320;s.io[131]=2;s.io[134]=if s.pal {625} else {525}
+ s.io[4]=1;s.io[130]=320;s.io[131]=2;s.io[134]=if s.pal {625} else {525};s.io[137]=0x6c02ec
  true
 }
 // RCP register banks use 32 words per device.
@@ -119,14 +163,16 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
  if a==0x4080000 {return s.rsp.pc}
  if a>=0x4040000 && a<0x4900000 {
   let i=ureg(a)
-  if a==0x410000c {return s.io[35]|128}
+  if a==0x410000c {return s.io[35]|128|(if s.time.dp>0 {96u64} else {0})}
   if a==0x4300004 {return 0x02020102}
   if a==0x4300008 {return s.irq}
   if a==0x430000c {return s.mask}
-  if a==0x4400010 {return s.line}
-  if a==0x4500004 {return uAudioRemaining(s)}
+  // With interlace the lowest bit tells which half of the lines is due.
+  if a==0x4400010 {return if (s.io[128]&64)!=0 {(s.line&1022)|(s.frame&1)} else {s.line}}
+  if a==0x4500004 {return aiRemaining(s)}
   if a==0x4600010 {return (s.io[196]>>32)&1 | ((s.irq&16)>>1)}
-  if a==0x450000c || a==0x4800018 {return 0}
+  if a==0x450000c {return 0x1100000|(if s.time.ai>0 {0x40000000u64} else {0})|(if s.time.aiMore>0 {0x80000001u64} else {0})}
+  if a==0x4800018 {return (if s.time.si>0 {1u64} else {0})|((s.irq&2)<<11)}
   if i<s.io.len() {return s.io[i]}
  }
  if a>=0x1fc007c0 && a<0x1fc00800 {return ngLong(s.pif,a&63)}
@@ -136,50 +182,15 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
 priv fn uClockRate(s:Ultra)->u64 {
  (if s.pal {49656530u64} else {48681812})*65536/((s.io[164]&16383)+1)/32768
 }
-// AI_LEN is in source bytes. The host queue is interleaved at 32768 Hz.
-priv fn uAudioRemaining(s:Ultra)->u64 {
- let pending=s.samples.len()-s.soundAt
- // Two frames are reserved for host playback, outside the AI FIFO.
- let reserve=if s.pal {2624u64} else {2186}
- if pending<=reserve {return 0}
- let size=((pending-reserve)*2*uClockRate(s))>>16
- if size>0x3fff8 {0x3fff8} else {size&0x3fff8}
-}
-priv fn uaudio(mut s:Ultra,n:u64) {
- let addr=s.io[160]&0x7ffff8
- let count=(n&0x3fff8)>>2
- let step=uClockRate(s)
- let pos=s.metrics.phase
- s.metrics.dma+=1
- if s.soundAt!=0 {s.samples=s.samples.slice(s.soundAt,s.samples.len());s.soundAt=0}
- // Drop stale output after restoring a backed-up queue from an old save.
- if s.samples.len()>6144 {
-  s.samples=s.samples.slice(s.samples.len()-3072,s.samples.len())
-  s.metrics.overruns+=1
- }
- while (pos>>16)<count && s.samples.len()<16384 {
-  let i=pos>>16
-  let v=uram(s,addr+4*i)
-  let next=if i+1<count {uram(s,addr+4*i+4)} else {v}
-  let f=(pos&65535).to_i64()
-  let left=wide16(v>>16)*(65536-f)+wide16(next>>16)*f
-  let right=wide16(v&65535)*(65536-f)+wide16(next&65535)*f
-  s.samples.push((left>>16).to_i16());s.samples.push((right>>16).to_i16())
-  pos+=step
- }
- if pos>=count*65536 {s.metrics.phase=pos-count*65536}
- else {s.metrics.overruns+=1;s.metrics.phase=0}
- s.irq|=4
-}
 priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  let a=addr&0x1ffffffc
  let v=value&0xffffffff
  if a<8388608 {upoke(mut s,a,v);return}
- if a>=0x4000000 && a<0x4002000 {s.sp[(a>>2)&2047]=v.to_u32();return}
+ if a>=0x4000000 && a<0x4002000 {s.sp[(a>>2)&2047]=v.to_u32();if a>=0x4001000 {s.plan=[]};return}
  if a==0x4080000 {s.rsp.pc=v&4092;s.rsp.next=(s.rsp.pc+4)&4095;return}
  if a>=0x1fc007c0 && a<0x1fc00800 {
   for i in 0..4 {s.pif[(a&63)+i]=((v>>(24-8*i))&255).to_u8()}
-  if (a&63)==60 {joyUltra(mut s);s.irq|=2}
+  if (a&63)==60 {joyUltra(mut s);siStart(mut s,600)}
   return
  }
  if a==0x8010000 {flashCommand(mut s,v);return}
@@ -228,11 +239,14 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
   s.io[196]=0x100000000+32+(count+1)/2
  } else if a==0x4800018 {s.irq&=61}
  else if a==0x4800004 || a==0x4800010 {
+  // A program that does not wait gets its first answer early.
+  if s.time.si>0 {s.irq|=2}
   let p=s.io[224]&0x7ffff8
+  let time:u64=1900
   if a==0x4800010 {for j in 0..64 {s.pif[j]=ubyte(s,p+j).to_u8()}}
-  else {joyUltra(mut s);for j in 0..64 {uput(mut s,p+j,s.pif[j].to_u64())}}
-  s.irq|=2
- } else if a==0x4040008 || a==0x404000c {spTransfer(mut s,v,a==0x4040008)}
+  else {joyUltra(mut s);time=joyTime(s);for j in 0..64 {uput(mut s,p+j,s.pif[j].to_u64())}}
+  siStart(mut s,time)
+ } else if a==0x4040008 || a==0x404000c {spAsk(mut s,v,a==0x4040008)}
  else if a==0x4040010 {spStatus(mut s,old,v)}
  else if a==0x404001c {s.io[i]=0}
  else if a==0x4100000 {s.io[34]=v&0xfffff8}
@@ -255,29 +269,67 @@ priv fn piElapsed(mut s:Ultra,n:u64) {
 // Count increments every two CPU clocks. Interleave SP work with short
 // main processor slices and sample VI interrupts at the half-line counter.
 priv fn ultraFrame(mut s:Ultra) {
- let fetch=UFetch{}
+ let f=uBegin(mut s)
+ while ultraSome(mut s,mut f) {xFlush(mut s)}
+ xFlush(mut s)
+ uGive(mut s,f.fetch)
+ ultraVideo(mut s)
+ uFinish(mut s)
+}
+// The same with several workers for exact graphics.
+priv fn ultraFrameCrew(mut s:Ultra) needs {std.tasks.Tasks} {
+ let f=uBegin(mut s)
+ while ultraSome(mut s,mut f) {xFlushCrew(mut s)}
+ xFlushCrew(mut s)
+ uGive(mut s,f.fetch)
+ ultraVideoCrew(mut s)
+ uFinish(mut s)
+}
+priv struct UPlace {fetch:UFetch,line:u64=0,done:u64=0}
+priv fn uBegin(mut s:Ultra)->UPlace {
  s.transfers=0;s.drawWork=0;s.taskCount=0
+ UPlace{fetch:uTake(s)}
+}
+// Runs until the picture is complete, or until a list has to be drawn.
+priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
  let lines=if s.pal {625u64} else {525}
  let cycles=if s.pal {937500u64} else {781250}
- for y in 0..lines {
+ while f.line<lines {
+  let y=f.line
   s.line=y
-  if y==(s.io[131]&1023) {s.irq|=8}
+  if f.done==0 && y==(s.io[131]&1023) {s.irq|=8}
   let todo=(y+1)*cycles/lines-y*cycles/lines
-  let done:u64=0
-  while done<todo && !s.bad {
-   let n=if todo-done>96 {96u64} else {todo-done}
+  while f.done<todo && !s.bad {
+   if s.queueDue {return true}
+   let n=if todo-f.done>96 {96u64} else {todo-f.done}
    if s.dpDelay>0 && s.dpDelay<n {n=s.dpDelay}
    let pi=s.io[196]
    if pi>0x100000000 && (pi&0xffffffff)<n {n=pi&0xffffffff}
+   n=uSooner(uSooner(n,s.time.si),s.time.ai)
+   if s.time.sync {n=uSooner(n,s.time.dp)}
+   // The signal processor counts its own transfers while it runs.
+   if (s.io[4]&1)!=0 || s.dpDelay>0 {n=uSooner(n,s.time.sp)}
+   let si=s.time.si>0
+   let ai=s.time.ai>0
+   let sp=if s.time.sp>0 {n} else {0}
    if (s.io[4]&1)==0 && s.dpDelay==0 {
-    for _ in 0..n {
-     spStep(mut s)
-     if (s.io[4]&1)!=0 {break}
+    let left=n
+    while left>0 && (s.io[4]&1)==0 {
+     // A transfer that starts on the way begins to count with that step.
+     let under=s.time.sp>0
+     let ran=spRun(mut s,uSooner(left,s.time.sp))
+     if s.time.sp>0 {spElapsed(mut s,if under {ran} else {1})}
+     sp=if sp>ran {sp-ran} else {0}
+     left-=ran
     }
    }
    ultraCause(mut s)
-   uRun(mut s,mut fetch,n)
+   uRun(mut s,mut f.fetch,n)
    if pi>=0x100000000 {piElapsed(mut s,n)}
+   if si {siElapsed(mut s,n)}
+   if ai {aiElapsed(mut s,n)}
+   if s.time.dp>0 {dpElapsed(mut s,n)}
+   if sp>0 {spElapsed(mut s,sp)}
    let distance=(s.cp[11]+4294967296-s.cp[9])&0xffffffff
    if distance>0 && distance<=n {s.cp[13]|=0x8000}
    if s.dpDelay>0 {
@@ -287,11 +339,15 @@ priv fn ultraFrame(mut s:Ultra) {
      s.irq|=32
     } else {s.dpDelay-=n}
    }
-   s.cp[9]=(s.cp[9]+n)&0xffffffff;s.ticks+=n;done+=n
+   s.cp[9]=(s.cp[9]+n)&0xffffffff;s.ticks+=n;f.done+=n
   }
   if s.bad {break}
+  f.done=0;f.line+=1
  }
- ultraVideo(mut s)
+ false
+}
+// The sound of a finished picture.
+priv fn uFinish(mut s:Ultra) {
  s.pcm.clear()
  let rate=if s.pal {50u64} else {60}
  let samples=((s.frame+1)*32768/rate-s.frame*32768/rate)*2
@@ -307,5 +363,6 @@ priv fn ultraFrame(mut s:Ultra) {
 @derive(std.Json)
 pub struct UltraMetrics {
  fog:u64=0,clipped:u64=0,filtered:u64=0,embedded:u64=0,skipped:u64=0,last:u64=0,
- audioSp:u64=0,dma:u64=0,phase:u64=0,overruns:u64=0,shortFrames:u64=0
+ audioSp:u64=0,dma:u64=0,phase:u64=0,overruns:u64=0,shortFrames:u64=0,
+ fpTraps:u64=0,fpLast:u64=0,reserved:u64=0,reservedLast:u64=0
 }

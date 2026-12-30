@@ -1,0 +1,190 @@
+namespace orbit
+
+// Lists for the display processor that a graphics program of the game's own
+// has made. The texture memory and the colour combiner last from one piece of
+// the list to the next, and belong to a snapshot.
+@derive(std.Json)
+priv struct URaw {
+ tiles:Vec<UTile> = [],memory:Vec<u8> = [],swap:Vec<bool> = [],palette:Vec<u64> = [],
+ mux0:u64=0,mux1:u64=0,fog:u64=0,blend:u64=0,primDepth:u64=0,mark:u64=1,look:u64=0,loaded:bool=false
+}
+priv fn validRaw(r:URaw)->bool {
+ if r.tiles.is_empty() {return r.memory.is_empty() && r.swap.is_empty() && r.palette.is_empty() && !r.loaded}
+ if r.tiles.len()!=8 || r.memory.len()!=4096 || r.swap.len()!=0 && r.swap.len()!=512 || r.palette.len()!=0 && r.palette.len()!=256 || r.mark>511 {return false}
+ for t in r.tiles {
+  if t.width==0 || t.width>4096 || t.height==0 || t.height>4096 || t.desc>0xffffffff || t.flags>0xffffffff || t.left<0 || t.left>65536 || t.top<0 || t.top>65536 {return false}
+ }
+ r.mux0<=0xffffffff && r.mux1<=0xffffffff && r.fog<=0xffffffff && r.blend<=0xffffffff && r.primDepth<=0xffffffff
+}
+priv fn rawTake(mut s:Ultra)->UDraw {
+ if s.raw.tiles.is_empty() {
+  s.raw=URaw{tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0)}
+ }
+ if s.texels.len()!=8192 {s.texels=Vec.filled<u64>(8192,0)}
+ let g=UDraw{
+  nine:true,tiles:std.mem.replace(mut s.raw.tiles,[]),memory:std.mem.replace(mut s.raw.memory,[]),
+  texels:std.mem.replace(mut s.texels,[]),
+  mux0:s.raw.mux0,mux1:s.raw.mux1,fog:s.raw.fog,blend:s.raw.blend,primDepth:s.raw.primDepth,
+  mark:s.raw.mark,look:s.raw.look,loaded:s.raw.loaded
+ }
+ // Older snapshots kept the order of the lines and the palette apart.
+ if s.raw.swap.len()==512 && s.raw.palette.len()==256 {
+  for i in 0..512 {
+   if !s.raw.swap[i] {continue}
+   for j in 0..4 {let v=g.memory[8*i+j];g.memory[8*i+j]=g.memory[8*i+j+4];g.memory[8*i+j+4]=v}
+  }
+  for i in 0..256 {if s.raw.palette[i]!=0 {uColourPut(mut g,i,s.raw.palette[i])}}
+ }
+ s.raw.swap=[];s.raw.palette=[]
+ g
+}
+priv fn rawGive(mut s:Ultra,mut g:UDraw) {
+ s.raw=URaw{
+  tiles:std.mem.replace(mut g.tiles,[]),memory:std.mem.replace(mut g.memory,[]),
+  mux0:g.mux0,mux1:g.mux1,fog:g.fog,blend:g.blend,primDepth:g.primDepth,
+  mark:g.mark,look:g.look,loaded:g.loaded
+ }
+ s.texels=std.mem.replace(mut g.texels,[])
+}
+priv fn uTileSize(mut g:UDraw,a:u64,b:u64) {
+ uStale(mut g)
+ let id=(b>>24)&7
+ let x=(a>>12)&4095
+ let y=a&4095
+ g.tiles[id].left=x.to_i64()*8;g.tiles[id].top=y.to_i64()*8
+ g.tiles[id].width=((((b>>12)+4096-x)&4095)>>2)+1
+ g.tiles[id].height=(((b+4096-y)&4095)>>2)+1
+}
+// One triangle of the display processor: three edges, then colour, texture
+// and depth with their steps, as far as the header says that they are there.
+@overflow(wrap)
+priv fn dpShape(mut s:Ultra,mut g:UDraw,w:Vec<u64>) {
+ let shaded=(w[0]&0x04000000)!=0
+ let textured=(w[0]&0x02000000)!=0
+ let deepened=(w[0]&0x01000000)!=0
+ let kind=(s.dp.other>>20)&3
+ // Upright places are quarters of a line. A line counts by its middle.
+ let top=wide16((w[1]&16383)<<2)>>2
+ let mid=wide16(((w[1]>>16)&16383)<<2)>>2
+ let bottom=wide16((w[0]&16383)<<2)>>2
+ let first=(top+1)>>2
+ let last=(bottom+1)>>2
+ if first<s.dp.y0.to_i64() {first=s.dp.y0.to_i64()}
+ if last>s.dp.y1.to_i64() {last=s.dp.y1.to_i64()}
+ if last<=first {return}
+ // Red, green, blue, alpha, then s, t, w: value, step right, step along the
+ // long edge, step down.
+ let base=[0i64;8]
+ let right=[0i64;8]
+ let along=[0i64;8]
+ let down=[0i64;8]
+ for group in 0..2 {
+  if group==0 && !shaded || group==1 && !textured {continue}
+  let from=if group==1 && shaded {24u64} else {8}
+  for j in 0..4 {
+   let k=group*4+j
+   base[k]=uCoeff(w,from,j)
+   right[k]=uCoeff(w,from+2,j)
+   along[k]=uCoeff(w,from+8,j)
+   down[k]=uCoeff(w,from+10,j)
+  }
+ }
+ let z=[0i64;4]
+ if deepened {
+  let from=8+(if shaded {16u64} else {0})+(if textured {16u64} else {0})
+  for j in 0..4 {z[j]=dpEdge(w[from+j])}
+ }
+ g.levels=(w[0]>>19)&7
+ g.tex=textured
+ let pipe=uPipe(s.dp,mut g,(w[0]>>16)&7,textured,kind==2)
+ let straight=(s.dp.other&0x80000)==0
+ let fixedZ=(s.dp.mode&4)!=0
+ let check=(fixedZ || deepened) && (s.dp.mode&16)!=0
+ let store=(fixedZ || deepened) && (s.dp.mode&32)!=0
+ let decal=(s.dp.mode&0xc00)==0xc00
+ let slope=((if z[1]<0 {0-z[1]} else {z[1]})+(if z[3]<0 {0-z[3]} else {z[3]}))>>13
+ let slack=if fixedZ {uDepthBias(s,g)} else if decal {slope*2+64} else {0}
+ let aa=(s.dp.mode&8)!=0 && s.dp.size==2
+ // Haze: the first of two passes mixes in a colour by the alpha of the shade.
+ let fogged=kind==1 && ((s.dp.mode>>30)&3)==3 && ((s.dp.mode>>26)&3)==2
+ if fogged {s.metrics.fog+=1}
+ if pipe.filter {s.metrics.filtered+=1}
+ let line=top>>2
+ let xh=dpEdge(w[4])
+ let dh=dpEdge(w[5])
+ let xm=dpEdge(w[6])
+ let dm=dpEdge(w[7])
+ let xl=dpEdge(w[2])
+ let dl=dpEdge(w[3])
+ for yy in first..last {
+  let t=yy*4+2
+  let major=xh+((dh*(t-line*4))>>2)
+  let minor=if t<mid {xm+((dm*(t-line*4))>>2)} else {xl+((dl*(t-mid))>>2)}
+  let l=((if major<minor {major} else {minor})+0x7fff)>>16
+  let r=((if major<minor {minor} else {major})+0x7fff)>>16
+  let from=if l<s.dp.x0.to_i64() {s.dp.x0.to_i64()} else {l}
+  let to=if r>s.dp.x1.to_i64() {s.dp.x1.to_i64()} else {r}
+  if to<=from {continue}
+  let span=(to-from).to_u64()
+  if span>g.budget {g.budget=0;return}
+  g.budget-=span;s.drawWork+=span
+  if s.drawWork>32000000 {s.bad=true;return}
+  let dy=yy-line
+  let dx=(from<<16)-(xh+dh*dy)
+  let cur=[0i64;8]
+  for j in 0..8 {cur[j]=base[j]+along[j]*dy+((right[j]*dx)>>16)}
+  let zz=z[0]+z[2]*dy+((z[1]*dx)>>16)
+  let y=yy.to_u64()
+  let row=y*s.dp.width
+  for xx in from..to {
+   let x=xx.to_u64()
+   let n=xx-from
+   if kind==3 {
+    dpFill(mut s,row+x)
+    continue
+   }
+   let deep=if fixedZ {uPrimitiveZ(g)} else {(zz+n*z[1])>>13}
+   if deep<0 {deep=0} else if deep>262143 {deep=262143}
+   let packed=depthPack(deep.to_u64())
+   let zAt=s.dp.zbuf+2*(row+x)
+   if check {
+    let old=uhalf(s,zAt)>>2
+    if decal {
+     let gap=deep-depthOpen(old).to_i64()
+     if gap>slack || gap<0-slack {continue}
+    } else if packed>old {continue}
+   }
+   if textured {
+    let u=(cur[4]+n*right[4])
+    let v=(cur[5]+n*right[5])
+    if straight {pipeTexture(s,mut g,mut pipe,u>>16,v>>16)}
+    else {
+     let q=(cur[6]+n*right[6]).to_f64()
+     if q<1.0 {q=1.0}
+     let rcp=1.0/q
+     let tu=u.to_f64()*32768.0*rcp
+     let tv=v.to_f64()*32768.0*rcp
+     if pipe.lod && (n&7)==0 {
+      let ax=fabs(right[4].to_f64()*32768.0-tu*right[6].to_f64())
+      let bx=fabs(right[5].to_f64()*32768.0-tv*right[6].to_f64())
+      let ay=fabs(down[4].to_f64()*32768.0-tu*down[6].to_f64())
+      let by=fabs(down[5].to_f64()*32768.0-tv*down[6].to_f64())
+      let m=if ax>bx {ax} else {bx}
+      let o=if ay>by {ay} else {by}
+      pipeLevel(g,mut pipe,(if m>o {m} else {o})*rcp)
+     }
+     pipeTexture(s,mut g,mut pipe,tu.to_i64(),tv.to_i64())
+    }
+   }
+   let shade=if shaded {
+    (uTint(cur[0]+n*right[0])<<24)|(uTint(cur[1]+n*right[1])<<16)|(uTint(cur[2]+n*right[2])<<8)|uTint(cur[3]+n*right[3])
+   } else {s.dp.prim}
+   let value=pipeColourOf(mut pipe,shade)
+   if uDiscard(s,g,value,x,y) {continue}
+   if fogged {value=uFog(value,g.fog,(shade&255).to_i64())}
+   if store {uputHalf(mut s,zAt,packed<<2)}
+   value=uComposite(s,g,x,y,value,shade)
+   dpPixelCov(mut s,x,y,value,if aa && (xx==l || xx==r-1) {0} else {1})
+  }
+ }
+}
