@@ -211,6 +211,11 @@ pub fn shotArea(system:str,count:u64)->Viewport {
   let heights:Vec<u64> = [224,240,256,448,480,512]
   for w in widths {for h in heights {if w*h==count {area.w=w.to_i32();area.h=h.to_i32();return area}}}
  }
+ if system=="Nintendo 64" {
+  let widths:Vec<u64> = [320,440,640]
+  let heights:Vec<u64> = [240,330,480]
+  for w in widths {for h in heights {if w*h==count {area.w=w.to_i32();area.h=h.to_i32();return area}}}
+ }
  if megaFamily(system) {
   if count==57344 || count==61440 {area.w=256}
   if count==76800 || count==61440 {area.h=240}
@@ -300,7 +305,7 @@ pub fn resumeSuspended(mut s:Session,now:u64) needs {std.sys.Fs} {
  if s.kind==.Nes {let _=recallNes(mut s.nes,"resume");return}
  if s.kind==.Mega {let _=recallMega(mut s.mega,"resume");fitPicture(mut s);return}
  if s.kind==.Pce {let _=recallPce(mut s.pce,"resume");fitPicture(mut s);return}
- if s.kind==.N64 {let _=recallUltra(mut s.ultra,"resume");return}
+ if s.kind==.N64 {let _=recallUltra(mut s.ultra,"resume");fitPicture(mut s);return}
  if s.kind==.Neo {let _=recallNeo(mut s.mega,"resume");fitPicture(mut s);return}
  if s.kind==.Sat {let _=recallSat(mut s.sat,"resume");syncClock(mut s,now);fitPicture(mut s);return}
  if s.kind==.Gba {let _=recallGba(mut s.gba,"resume");syncClock(mut s,now);fitPicture(mut s);return}
@@ -374,6 +379,7 @@ priv fn ready(mut session:Session,kind:Core,system:str) {
 }
 // Both televised Sega machines can change their picture during a game.
 priv fn fitPicture(mut s:Session) {
+ if s.kind==.N64 {s.width=s.ultra.outW.to_i32();s.height=s.ultra.outH.to_i32()}
  if s.kind==.Mega {s.width=s.mega.vdp.wide.to_i32();s.height=s.mega.vdp.tall.to_i32()}
  if s.kind==.Sega {s.height=segaTall(s.sega).to_i32()}
  if s.kind==.Snes {s.width=snWide(s.snes.ppu).to_i32();s.height=snTall(s.snes.ppu).to_i32()}
@@ -537,6 +543,7 @@ pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {
   if session.kind==.N64 {
    session.ultra.pad=buttons
    ultraFrame(mut session.ultra)
+   fitPicture(mut session)
    session.frames+=1;session.fault=session.ultra.bad
    continue
   }
@@ -663,7 +670,7 @@ pub fn rewindFrame(mut s:Session)->bool {
   .Card(e) => {installPce(mut s.pce,move e);fitPicture(mut s)}
   .Station(p) => {installPsx(mut s.psx,move p);fitPicture(mut s)}
   .Orbiter(p) => {installSat(mut s.sat,move p);fitPicture(mut s)}
-  .Reality(p) => {installUltra(mut s.ultra,move p);s.fault=false}
+  .Reality(p) => {installUltra(mut s.ultra,move p);s.fault=false;fitPicture(mut s)}
   .Cabinet(p) => {installNeo(mut s.mega,move p);fitPicture(mut s)}
   .Advance(p) => {installGba(mut s.gba,move p);fitPicture(mut s)}
   .Super(p) => {installSnes(mut s.snes,move p);fitPicture(mut s)}
@@ -846,7 +853,7 @@ pub fn previewSlot(s:Session,index:u64)->Preview needs {std.sys.Fs} {
  }
  if s.kind==.N64 {
   let .Some(file)=readUltraSlot(s,path) else {return Preview{occupied:true}}
-  return Preview{occupied:true,saved:file.saved,width:320,height:240,pixels:move file.point.pixels}
+  return Preview{occupied:true,saved:file.saved,width:file.point.outW.to_i32(),height:file.point.outH.to_i32(),pixels:move file.point.pixels}
  }
  if s.kind==.Neo {
   let .Some(file)=readNeoSlot(s,path) else {return Preview{occupied:true}}
@@ -887,7 +894,9 @@ pub fn previewSlot(s:Session,index:u64)->Preview needs {std.sys.Fs} {
 }
 pub fn loadSlot(mut s:Session,index:u64)->bool needs {std.sys.Fs} {
  if index>=6 {return false}
- let path=slotPath(saveKey(s),index)
+ loadCheckpoint(mut s,slotPath(saveKey(s),index))
+}
+priv fn loadCheckpoint(mut s:Session,path:str)->bool needs {std.sys.Fs} {
  if s.kind==.Mega {
   let .Some(file)=readMegaSlot(s,path) else {return false}
   installMega(mut s.mega,move file.point)
@@ -904,6 +913,7 @@ pub fn loadSlot(mut s:Session,index:u64)->bool needs {std.sys.Fs} {
  } else if s.kind==.N64 {
   let .Some(file)=readUltraSlot(s,path) else {return false}
   installUltra(mut s.ultra,move file.point)
+  fitPicture(mut s)
  } else if s.kind==.Neo {
   let .Some(file)=readNeoSlot(s,path) else {return false}
   installNeo(mut s.mega,move file.point)

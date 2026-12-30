@@ -37,9 +37,10 @@ priv fn inflate(data:Vec<u8>,limit:u64)->Vec<u8> {
  let out=Vec.with_capacity<u8>(limit)
  let done=false
  let blocks:u64=0
+ let cap=4096+limit/512
  while !done && !b.bad {
   blocks+=1
-  if blocks>4096 {return []}
+  if blocks>cap {return []}
   done=bits(mut b,1)==1
   let kind=bits(mut b,2)
   if kind==3 {return []}
@@ -186,4 +187,29 @@ test "compressed cartridge and damaged CRC" {
  assert slot(r)==slot(Vec.filled<u8>(32768,0))
  z[50+payload.len()]=0
  assert unpack(z).is_empty()
+}
+test "inflate large block count" {
+ let blocks:u64=4200
+ let chunk:u64=128
+ let total=blocks*chunk
+ let b=std.bytes.Bytes.with_capacity(blocks*(5+chunk))
+ for i in 0..blocks {
+  b.push_byte(if i+1==blocks {1} else {0})
+  b.push_u16_le(chunk.to_u16())
+  b.push_u16_le((65535-chunk).to_u16())
+  let v=(i&255).to_u8()
+  for _ in 0..chunk {b.push_byte(v)}
+ }
+ let out=inflate(std.bytes.Bytes.into_vec(move b),total)
+ assert out.len()==total && out[0]==0 && out[total-1]==((blocks-1)&255).to_u8()
+ // Streams that exceed the scaled block cap are still rejected.
+ let spam=std.bytes.Bytes.with_capacity(4097*5+1)
+ for i in 0..4097 {
+  let last=i==4096
+  spam.push_byte(if last {1} else {0})
+  spam.push_u16_le(if last {1} else {0})
+  spam.push_u16_le(if last {65534} else {65535})
+  if last {spam.push_byte(42)}
+ }
+ assert inflate(std.bytes.Bytes.into_vec(move spam),1).is_empty()
 }
