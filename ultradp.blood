@@ -21,10 +21,25 @@ priv fn uputHalf(mut s:Ultra,a:u64,v:u64) {
  let x=(uram(s,a)&(0xffffffff^(65535<<n)))|((v&65535)<<n)
  upoke(mut s,a,x)
 }
+priv fn rgbaDither(v:u64,x:u64,y:u64,sel:u64)->u64 {
+ if sel>=2 {return rgbaUltra(v)}
+ let table=if sel==0 {0x0617425335247160u64} else {0x2637627315045140}
+ let d=(table>>((((y&3)<<2)|(x&3))*4))&7
+ let r=((v>>24)&255)+d
+ let g=((v>>16)&255)+d
+ let b=((v>>8)&255)+d
+ let rr=if r>255 {255u64} else {r}
+ let gg=if g>255 {255u64} else {g}
+ let bb=if b>255 {255u64} else {b}
+ ((rr&248)<<8)|((gg&248)<<3)|((bb&248)>>2)|1
+}
 priv fn dpPixel(mut s:Ultra,x:u64,y:u64,v:u64) {
  let p=y*s.dp.width+x
  if s.dp.size==3 {upoke(mut s,s.dp.image+p*4,v)}
- else if s.dp.size==2 {uputHalf(mut s,s.dp.image+p*2,rgbaUltra(v))}
+ else if s.dp.size==2 {
+  let sel=if s.dp.other==0 {3u64} else {(s.dp.other>>6)&3}
+  uputHalf(mut s,s.dp.image+p*2,rgbaDither(v,x,y,sel))
+ }
 }
 priv fn dpValue(s:Ultra,a:u64)->u64 {
  if (s.io[35]&1)!=0 {s.sp[(a>>2)&1023].to_u64()} else {uram(s,a)}
@@ -197,6 +212,28 @@ priv fn ultraVideo(mut s:Ultra) {
    let index=row+x*pitch/320
    let rgb=if fmt==3 {uram(s,base+index*4)>>8} else {rgbUltra(uhalf(s,base+index*2))}
    s.pixels[y*320+x]=(0xff000000|rgb).to_u32()
+  }
+ }
+ // VI dither filter smooths adjacent 5-bit dithered steps while keeping edges sharp.
+ if fmt==2 && (s.io[128]&0x10000)!=0 {
+  let copy=s.pixels.clone()
+  for y in padTop..padEnd {
+   let row=y*320
+   for x in 1..319 {
+    let c=copy[row+x].to_u64()
+    let l=copy[row+x-1].to_u64()
+    let r=copy[row+x+1].to_u64()
+    let out:u64=0xff000000
+    for j in 0..3 {
+     let k=j*8
+     let cv=(c>>k)&255;let lv=(l>>k)&255;let rv=(r>>k)&255
+     let dl=if cv>=lv {cv-lv} else {lv-cv}
+     let dr=if cv>=rv {cv-rv} else {rv-cv}
+     let sum=cv*2+(if dl<=16 {lv} else {cv})+(if dr<=16 {rv} else {cv})
+     out|=((sum+2)>>2)<<k
+    }
+    s.pixels[row+x]=out.to_u32()
+   }
   }
  }
 }

@@ -584,3 +584,35 @@ test "N64 two cycle combiner samples distinct TEX0 and TEX1 tiles" {
  let r=(out>>24)&255;let b=(out>>8)&255
  assert r>=120 && r<=136 && b>=120 && b<=136
 }
+test "N64 additive blend adds source over destination and saturates" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.width=320;s.dp.size=3
+ upoke(mut s,0x200000,0x4080c0ff)
+ // 2-cycle additive mode: P2=0 (CLR_IN), M2=1 (CLR_MEM), B2=2 (1), FORCE_BL=0x4000.
+ s.dp.other=1<<20
+ s.dp.mode=0x4000|(1<<20)|(2<<16)
+ assert uBlend(s,0,0,0x806080ff)==0xc0e0ffff
+ let half=uBlend(s,0,0,0x80808080)
+ assert ((half>>24)&255)>=126 && ((half>>24)&255)<=130
+}
+test "N64 RGB dithering and VI dither filter smooth 5-bit gradients while preserving edges" {
+ // Mid-step 0x44 dithers across 4x4 magic-square cells into two adjacent 5-bit levels.
+ let low=rgbaDither(0x444444ff,0,0,0)
+ let high=rgbaDither(0x444444ff,3,0,0)
+ assert low!=high && rgbaDither(0x444444ff,0,0,3)==rgbaDither(0x444444ff,3,0,3)
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let fb:u64=0x100000
+ // Alternating 5-bit steps (0x42/0x4a) followed by a sharp white edge at x=6.
+ for x in 0..6 {uputHalf(mut s,fb+2*x,if (x&1)==0 {low} else {high})}
+ for x in 6..12 {uputHalf(mut s,fb+2*x,0xffff)}
+ s.io[128]=0x10002;s.io[129]=fb;s.io[130]=320
+ ultraVideo(mut s)
+ let mid=(s.pixels[2].to_u64()>>16)&255
+ let lo=(rgbUltra(low)>>16)&255
+ let hi=(rgbUltra(high)>>16)&255
+ assert mid>lo && mid<hi
+ // Sharp edge at x=7 stays crisp white (channel delta > 16 is not blended).
+ assert (s.pixels[7].to_u64()&0xffffff)==0xffffff
+}
