@@ -2,7 +2,8 @@ namespace orbit
 
 // Which of the common graphics programs a task brings, read from the label
 // in its own data: 0 Fast3D, 1 F3DEX, 2 F3DEX2, 5 and 6 the two sprite
-// programs that go with the last two. 9 is anything else.
+// programs that go with the last two. 3 is the version of Fast3D made for
+// Perfect Dark, which has no label. 9 is anything else.
 priv fn uProgram(s:Ultra,address:u64)->u64 {
  let text:Vec<u64> = []
  for i in 0..1024 {text.push(ubyte(s,address+i))}
@@ -12,7 +13,7 @@ priv fn uProgram(s:Ultra,address:u64)->u64 {
  if !sprites {
   at=uSpot(text,"F3D")
   if at==1024 {at=uSpot(text,"F3L")}
-  if at==1024 {return if uSpot(text,"Fast3D")<1024 {0} else {9}}
+  if at==1024 {return if uSpot(text,"Fast3D")<1024 {0} else if uDataSum(s,address)==0xf4a85669 {3} else {9}}
  }
  let newer=uSpot(text,"F3DEX2")<1024 || uSpot(text,"S2DEX2")<1024
  // The version follows the name within the same line.
@@ -23,6 +24,11 @@ priv fn uProgram(s:Ultra,address:u64)->u64 {
  if newer {return 2}
  let next=text[at+3]
  if next==69 || next==76 {1} else {0}
+}
+priv fn uDataSum(s:Ultra,address:u64)->u64 {
+ let sum:u64=0
+ for i in 0..512 {sum=(sum*31+uram(s,address+i*4))&0xffffffff}
+ sum
 }
 priv fn uSpot(text:Vec<u64>,word:str)->u64 {
  let w=std.bytes.of_str(word)

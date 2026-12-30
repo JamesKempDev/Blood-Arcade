@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.3**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -650,9 +650,23 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - 326 of the 327 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine.
 - The user allowed these three for this work. The copies were deleted. Ask again for any other game.
 
+### 0.21.7.3 five more Nintendo 64 games
+
+- The user reported black screens in Banjo-Kazooie, Paper Mario and Majora's Mask and scrambled pictures in Star Fox 64, and lent these four and Perfect Dark (Europe). The copies were deleted afterwards. Ask again for any other game.
+- uChip in ultra.blood tells the security chip by the CRC32 of the startup program (bytes 0x40 to 0xfff). Chips 6103 and 6106 start the program 0x100000 and 0x200000 below the address in the header.
+- Games check what the startup program leaves behind. uLeave copies the part it moves to the bottom of the memory, whose range is read from its own code. Chip 6103 also fills the signal processor's memory with ones and puts 6103 at the start of its program memory, chip 6105 fills it with 0xa4002000. Each leaves its number at 0x310. Without these, Banjo-Kazooie has no sound program and a view cut off near and far, and Perfect Dark stops. The state for 6106 is a guess, as its program is enciphered.
+- A drawing task may have an empty list length (Majora's Mask).
+- uProgram returns 3 for Perfect Dark's version of Fast3D, known by a sum of its data (uDataSum). Corners take 12 bytes, and command 7 names the list of colours (g.short, g.hues). Another edition of the game may have another sum. Then it falls back to the slow path, whose colours are wrong.
+- ultraVideo follows the gamma switch (bit 3 of the status). Star Fox 64 is the only one of the five that sets it.
+- uBigSave lists the games with 16 Kbit EEPROM by the two letters of their code. PadChoice.fm is 0 for automatic, 1 for 16 and 2 for 4 Kbit. The list is from memory apart from Perfect Dark, so a missing game needs F7.
+- To tell whether a drawing fault is ours, let uTask answer 9 for every program. The interpreter then runs the game's own program, with rough colours but true shapes. This showed that the walls missing in Banjo-Kazooie came from the game's own numbers.
+- Run headless with scripted buttons: Banjo-Kazooie into Spiral Mountain, Paper Mario into the castle, Majora's Mask through its opening, Star Fox through part of Corneria, Perfect Dark into a combat arena. No faults were counted. Sound was only checked for level. Majora's Mask takes up to 20 ms a frame in its file menu on the build machine, which is over the 16.7 it has.
+- 331 of the 332 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine.
+- GoldenEye 007, Super Mario 64 and Ocarina of Time were not run again with this version.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.2-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.3-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

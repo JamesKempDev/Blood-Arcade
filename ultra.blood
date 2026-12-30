@@ -30,13 +30,45 @@ priv fn uput(mut s:Ultra,a:u64,v:u64) {
  let x=(uram(s,a)&(0xffffffff^(255<<n)))|((v&255)<<n)
  upoke(mut s,a,x)
 }
+// Cartridges carry one of several security chips. Each goes with its own
+// startup program, which is known by the CRC32 of its bytes. The answer is
+// the number the chip leaves in register 22.
+priv fn uChip(sum:u64)->u64 {
+ if sum==0x0b050ee0 {0x78} else if sum==0x98bc2c86 {0x91} else if sum==0xacc8580a {0x85} else {0x3f}
+}
+priv fn uSum(v:Vec<u8>,from:u64,to:u64)->u64 {
+ let crc:u64=0xffffffff
+ for j in from..to {
+  crc^=v[j].to_u64()
+  for k in 0..8 {crc=(crc>>1)^if (crc&1)!=0 {0xedb88320} else {0}}
+ }
+ crc^0xffffffff
+}
+// The startup program copies a part of itself to the bottom of the memory
+// and goes on there. Where that part begins and ends is written in it.
+priv fn uLeave(mut s:Ultra,chip:u64) {
+ for i in 16..1022 {
+  let a=ngLong(s.rom,i*4)
+  let b=ngLong(s.rom,i*4+4)
+  let from=a&65535
+  let to=b&65535
+  if a>>16!=0x2508 || b>>16!=0x256b || from%4!=0 || to%4!=0 || from<64 || to<=from || to>4096 || to-from>1000 {continue}
+  let place=if chip==0x91 {1u64} else {0}
+  for j in 0..(to-from)/4 {s.ram[place+j]=ngLong(s.rom,from+j*4).to_u32()}
+  return
+ }
+}
 priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  let order=ultraOrder(data)
  if order>3 {return false}
  s=Ultra{}
  s.rom=data.clone()
  if order!=0 {for i in 0..data.len() {s.rom[i]=data[i^order]}}
+ // Two of the chips have the program start lower than the header says.
+ let chip=uChip(uSum(s.rom,64,4096))
+ let down=if chip==0x78 {0x100000u64} else if chip==0x85 {0x200000} else {0}
  let entry=ngLong(s.rom,8)
+ if entry>=0x80000000+down {entry-=down}
  let dest=entry&0x1fffffff
  if dest>=8388608 || entry%4!=0 || entry<0x80000000 {return false}
  s.name=slot(data);s.identity=s.name.clone()
@@ -51,14 +83,21 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  s.pal=code==68 || code==70 || code==73 || code==80 || code==83 || code==85 || code==88 || code==89
  // Our startup routine supplies a post-boot environment to the cartridge.
  // No system ROM or third party startup program is needed.
- for i in 0..1024 {s.sp[i]=ngLong(s.rom,i*4).to_u32()}
+ // Some games look for what it leaves in the memory of the signal processor
+ // and at the bottom of the main memory, and misbehave if it is missing.
+ let left:u32=if chip==0x78 {0xffffffff} else if chip==0x91 {0xa4002000} else {0}
+ for i in 0..2048 {s.sp[i]=left}
+ uLeave(mut s,chip)
+ if chip==0x78 {s.sp[1024]=6103;s.ram[0xc4]=6103}
+ if chip==0x91 {s.ram[0xc4]=6105}
+ if chip==0x85 {s.ram[0xc4]=6106}
  let words=(s.rom.len()-4096)/4
  for i in 0..if words>262144 {262144} else {words} {
   s.ram[((dest>>2)+i)&0x1fffff]=ngLong(s.rom,4096+i*4).to_u32()
  }
  s.pc=ux(entry);s.next=s.pc+4;s.cache=uCaches()
  s.cp[12]=0x34000000;s.cp[15]=0xb22;s.cp[16]=0x7006e463
- s.r[20]=if s.pal {0} else {1};s.r[22]=0x3f;s.r[29]=ux(0xa4001ff0);s.r[31]=ux(0xa4001550)
+ s.r[20]=if s.pal {0} else {1};s.r[22]=chip;s.r[29]=ux(0xa4001ff0);s.r[31]=ux(0xa4001550)
  s.ram[0xc0]=s.r[20].to_u32();s.ram[0xc2]=0xb0000000;s.ram[0xc6]=8388608;s.ram[0xfc]=8388608
  s.io[4]=1;s.io[130]=320;s.io[131]=2;s.io[134]=if s.pal {625} else {525};s.io[137]=0x6c02ec
  true

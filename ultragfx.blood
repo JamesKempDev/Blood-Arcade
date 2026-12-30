@@ -13,7 +13,8 @@ priv struct UDraw {
  lookX:u64=0,lookY:u64=0,fog:u64=0,fm:i64=0,fo:i64=0,blend:u64=0,
  primDepth:u64=0,budget:u64=8000000,sz:f64=511.0,cz:f64=511.0,
  texels:Vec<u64> = [],mark:u64=1,look:u64=0,
- sheet:USheet=USheet{},whole:bool=false,half:u64=0
+ sheet:USheet=USheet{},whole:bool=false,half:u64=0,
+ short:bool=false,hues:u64=0
 }
 priv fn uIdentity()->Vec<f64> {
  [1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
@@ -52,7 +53,9 @@ priv fn uReflect(dot:f64,scale:i64,linear:bool)->i64 {
 priv fn uVertices(s:Ultra,mut g:UDraw,addr:u64,first:u64,count:u64) {
  if first+count>80 {return}
  for i in 0..count {
-  let p=addr+i*16
+  // Perfect Dark packs a corner into 12 bytes. Its colour or direction is
+  // a place in a list of its own.
+  let p=addr+i*(if g.short {12u64} else {16})
   let x=wide16(uhalf(s,p)).to_f64()
   let y=wide16(uhalf(s,p+2)).to_f64()
   let z=wide16(uhalf(s,p+4)).to_f64()
@@ -66,7 +69,7 @@ priv fn uVertices(s:Ultra,mut g:UDraw,addr:u64,first:u64,count:u64) {
   let clipZ=uTransform(g.projection,mx,my,mz,mw,2)
   let u=wide16(uhalf(s,p+8))*g.us/65536
   let v=wide16(uhalf(s,p+10))*g.vs/65536
-  let rgba=uram(s,p+12)
+  let rgba=if g.short {uram(s,g.hues+(uhalf(s,p+6)&255))} else {uram(s,p+12)}
   let color=rgba
   if (g.geom&0x20000)!=0 {
    let nx=uNormal(rgba>>24)
@@ -330,13 +333,13 @@ priv fn uModifyVertex(mut g:UDraw,a:u64,b:u64)->bool {
 // program is the number that uProgram gives. A list may change it halfway.
 priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
  let sprites=program>4
- let version=if program==5 {1} else if program==6 {2} else {program}
+ let version=if program==5 {1} else if program==6 {2} else if program==3 {0u64} else {program}
  let startWork=s.drawWork
  let g=uDrawState()
  let calls:Vec<u64> = []
  let pc=at
  let newer=version==2
- g.newer=newer
+ g.newer=newer;g.short=program==3
  let div=if version==0 {10u64} else {2}
  for _ in 0..50000 {
   if g.budget==0 || s.bad {break}
@@ -345,7 +348,7 @@ priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
   pc+=8
   let op=a>>24
   let ptr=uPointer(g,b)
-  if op==0 {continue}
+  if op==0 || newer && op==0xe0 {continue}
   if op==0xe1 || !newer && op==0xb4 {g.half=ptr}
   if newer && op==0xdd || version==1 && op==0xaf {
    // Another program takes over. Its data was named just before.
@@ -432,7 +435,8 @@ priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
   } else if !newer && op==4 {
    if version==0 {uVertices(s,mut g,ptr,(a>>16)&15,((a>>20)&15)+1)}
    else {uVertices(s,mut g,ptr,(a>>17)&127,(a>>10)&63)}
-  } else if op==0xd9 {g.geom=(g.geom&(a&0xffffff))|b}
+  } else if g.short && op==7 {g.hues=ptr}
+  else if op==0xd9 {g.geom=(g.geom&(a&0xffffff))|b}
   else if op==0xb6 {g.geom&=0xffffffff^b}
   else if op==0xb7 {g.geom|=b}
   else if op==0xbb || op==0xd7 {g.tile=(a>>8)&7;g.levels=(a>>11)&7;g.tex=(a&255)!=0;g.us=(b>>16).to_i64();g.vs=(b&65535).to_i64()}
@@ -509,7 +513,8 @@ priv fn uTask(mut s:Ultra)->bool {
  if kind!=1 && kind!=2 {return false}
  let start=s.sp[1020].to_u64()&0x7fffff
  let bytes=s.sp[1021].to_u64()
- if bytes==0 || bytes>0x100000 || start==0 {return false}
+ // A drawing list ends by itself. Some games leave its length empty.
+ if start==0 || bytes>0x100000 || (kind==2 && bytes==0) {return false}
  s.taskCount+=1
  if s.taskCount>256 {s.bad=true;return false}
  let data=s.sp[1014].to_u64()&0x7fffff

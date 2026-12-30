@@ -1716,3 +1716,76 @@ test "N64 picture without width is black" {
  ultraVideo(mut s)
  for v in s.pixels {assert v==0xff000000}
 }
+test "N64 security chips decide where the program starts" {
+ assert uChip(0x0b050ee0)==0x78 && uChip(0x98bc2c86)==0x91 && uChip(0xacc8580a)==0x85 && uChip(0x90bb6cb5)==0x3f
+ // The usual check value of this sum.
+ let text:Vec<u8> = [0,49,50,51,52,53,54,55,56,57]
+ assert uSum(text,1,10)==0xcbf43926
+ // Four bytes at the end of a startup program can bring any sum about.
+ for i in 0..3 {
+  let rom=ultraDemo()
+  let entry=ngLong(rom,8)
+  let want=[0x0b050ee0u64,0xacc8580a,0x90bb6cb5][i]
+  let down=[0x100000u64,0x200000,0][i]
+  let first=ngLong(rom,4096)
+  forgeSum(mut rom,want)
+  let moved=entry+down
+  for j in 0..4 {rom[8+j]=((moved>>(24-8*j))&255).to_u8()}
+  let s=Ultra{}
+  assert loadUltra(mut s,rom)
+  assert s.pc==ux(entry) && s.r[22]==[0x78u64,0x85,0x3f][i]
+  assert uram(s,entry&0x7fffff)==first
+  assert uram(s,0x310)==[6103u64,6106,0][i] && s.sp[1024].to_u64()==[6103u64,0,0][i]
+  for f in 0..4 {ultraFrame(mut s)}
+  assert !s.bad && s.metrics.reserved==0
+ }
+}
+priv fn forgeSum(mut rom:Vec<u8>,want:u64) {
+ // Walk the sum backwards over the last four bytes.
+ let back=want^0xffffffff
+ for k in 0..32 {back=if (back&0x80000000)!=0 {((back^0xedb88320)<<1)|1} else {back<<1}}
+ let left=back^(uSum(rom,64,4092)^0xffffffff)
+ for j in 0..4 {rom[4092+j]=((left>>(8*j))&255).to_u8()}
+}
+test "N64 a drawing task may leave the length of its list empty" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ uLabel(mut s,0x30000,"RSP Gfx ucode F3DZEX.NoN  fifo 2.08I Yoshitaka")
+ upoke(mut s,0x8000,0xe9000000);upoke(mut s,0x8004,0)
+ upoke(mut s,0x8008,0xdf000000);upoke(mut s,0x800c,0)
+ s.sp[1008]=1;s.sp[1014]=0x80030000;s.sp[1020]=0x80008000;s.sp[1021]=0
+ assert uTask(mut s) && s.graphics==1
+ s.sp[1008]=2
+ assert !uTask(mut s)
+}
+test "N64 the video output brightens dark tones when asked" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ for i in 0..320*240/2 {upoke(mut s,0x100000+i*4,0x10851085)}
+ s.io[128]=2;s.io[129]=0x100000
+ ultraVideo(mut s)
+ let plain=s.pixels[320*100+50].to_u64()&255
+ s.io[128]=10
+ ultraVideo(mut s)
+ let bright=s.pixels[320*100+50].to_u64()
+ assert (bright&255)==uGamma(plain).to_u64() && (bright&255)>plain && (bright>>24)==255
+ assert uGamma(0)==0 && uGamma(64)==128 && uGamma(255)==255
+}
+test "N64 cartridges with the larger save chip are known by their code" {
+ let rom=Vec.filled<u8>(64,0)
+ assert !uBigSave(rom)
+ rom[60]=80;rom[61]=68
+ assert uBigSave(rom)
+}
+test "N64 packed corners take their colour from a list" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ g.short=true;g.hues=0x9000;g.geom=0
+ upoke(mut s,0x9004,0x11223344)
+ upoke(mut s,0x8000,0x00010002);upoke(mut s,0x8004,0x00030004);upoke(mut s,0x8008,0x00400080)
+ upoke(mut s,0x800c,0x00050006);upoke(mut s,0x8010,0x00070000);upoke(mut s,0x8014,0)
+ upoke(mut s,0x9000,0x55667788)
+ uVertices(s,mut g,0x8000,0,2)
+ assert g.vertices[0].color==0x11223344 && g.vertices[1].color==0x55667788
+}

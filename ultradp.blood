@@ -216,6 +216,11 @@ priv fn dpList(mut s:Ultra,end:u64) {
  }
  s.io[34]=at
 }
+// The square root of the tone, from 0 to 255 like the tone itself.
+priv fn uGamma(v:u64)->u32 {
+ let root=std.f64.sqrt((v*64).to_f64()).to_u64()*2
+ if root>=254 {255} else {root.to_u32()}
+}
 priv fn ultraVideo(mut s:Ultra) {
  let fmt=s.io[128]&3
  let base=s.io[129]&0xffffff
@@ -336,5 +341,16 @@ priv fn ultraVideo(mut s:Ultra) {
   let row=y*outW
   s.pixels[row]=s.pixels[row+1]
   s.pixels[row+outW-1]=s.pixels[row+outW-2]
+ }
+ // Bit 3 brightens the dark tones, as a television expects them.
+ if (s.io[128]&8)!=0 {
+  let table:Vec<u32> = []
+  for v in 0..256 {table.push(uGamma(v))}
+  for y in padTop..padEnd {
+   for x in 0..outW {
+    let c=s.pixels[y*outW+x]
+    s.pixels[y*outW+x]=0xff000000|(table[((c>>16)&255).to_u64()]<<16)|(table[((c>>8)&255).to_u64()]<<8)|table[(c&255).to_u64()]
+   }
+  }
  }
 }
