@@ -108,10 +108,10 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
  if area==0 {return}
  let front=if g.newer {0x200u64} else {0x1000}
  if (area>0 && (g.geom&(front<<1))!=0) || (area<0 && (g.geom&front)!=0) {return}
- let left=uMin(a.x,b.x,c.x)
- let right=uMax(a.x,b.x,c.x)
- let top=uMin(a.y,b.y,c.y)
- let bottom=uMax(a.y,b.y,c.y)
+ let left=uMin(a.x,b.x,c.x)>>2
+ let right=(uMax(a.x,b.x,c.x)+3)>>2
+ let top=uMin(a.y,b.y,c.y)>>2
+ let bottom=(uMax(a.y,b.y,c.y)+3)>>2
  if left<s.dp.x0.to_i64() {left=s.dp.x0.to_i64()}
  if top<s.dp.y0.to_i64() {top=s.dp.y0.to_i64()}
  if right>s.dp.x1.to_i64() {right=s.dp.x1.to_i64()}
@@ -126,15 +126,18 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
  if fogged {s.metrics.fog+=1}
  let filter=g.tex && (s.dp.other&0x3000)>=0x2000
  if filter {s.metrics.filtered+=1}
+ let dec=if (s.dp.mode&0xc00)==0xc00 {32i64} else {0}
  for yy in top.to_u64()..bottom.to_u64() {
+  let py=yy.to_i64()*4+2
   for xx in left.to_u64()..right.to_u64() {
-   let p=uCross(b,c,xx.to_i64(),yy.to_i64())
-   let q=uCross(c,a,xx.to_i64(),yy.to_i64())
+   let px=xx.to_i64()*4+2
+   let p=uCross(b,c,px,py)
+   let q=uCross(c,a,px,py)
    let r=area-p-q
    if area>0 && (p<0 || q<0 || r<0) || area<0 && (p>0 || q>0 || r>0) {continue}
    let z=(p*a.z+q*b.z+r*c.z)/area
    let addr=s.dp.zbuf+2*(yy*s.dp.width+xx)
-   if (g.geom&1)!=0 && (s.dp.mode&16)!=0 && z>uhalf(s,addr).to_i64() {continue}
+   if (g.geom&1)!=0 && (s.dp.mode&16)!=0 && z>uhalf(s,addr).to_i64()+dec {continue}
    let tex:u64=0xffffffff
    if g.tex {
     let pa=p.to_f64()*a.inv
@@ -156,7 +159,10 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
    if uReject(s,g,value) {continue}
    if fogged {value=uFog(value,g.fog,(z-32760)*g.fm/32760+g.fo)}
    value=uBlend(s,xx,yy,value)
-   if (g.geom&1)!=0 && (s.dp.mode&32)!=0 {uputHalf(mut s,addr,(z&65535).to_u64())}
+   if (g.geom&1)!=0 && (s.dp.mode&32)!=0 {
+    let zv=if z<0 {0u64} else if z>65535 {65535} else {z.to_u64()}
+    uputHalf(mut s,addr,zv)
+   }
    dpPixel(mut s,xx,yy,value)
   }
  }

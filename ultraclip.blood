@@ -19,12 +19,13 @@ priv fn uIntersect(a:UVertex,b:UVertex,t:f64)->UVertex {
  UVertex{cx:a.cx*f+b.cx*t,cy:a.cy*f+b.cy*t,cz:a.cz*f+b.cz*t,cw:a.cw*f+b.cw*t,
   u:(a.u.to_f64()*f+b.u.to_f64()*t).to_i64(),v:(a.v.to_f64()*f+b.v.to_f64()*t).to_i64(),color:rgba,valid:true}
 }
+priv fn uSnap(v:f64)->i64 {if v>=0.0 {(v*4.0+0.5).to_i64()} else {(v*4.0-0.5).to_i64()}}
 priv fn uScreen(g:UDraw,p:UVertex)->UVertex {
  let q=p.clone()
  if q.cw<=0.0 {q.valid=false;return q}
  q.inv=1.0/q.cw
- q.x=(g.cx+g.sx*q.cx*q.inv).to_i64()
- q.y=(g.cy-g.sy*q.cy*q.inv).to_i64()
+ q.x=uSnap(g.cx+g.sx*q.cx*q.inv)
+ q.y=uSnap(g.cy-g.sy*q.cy*q.inv)
  q.z=((1.0+q.cz*q.inv)*32760.0).to_i64()
  q
 }
@@ -39,7 +40,10 @@ priv fn uClip(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
   temp.clear()
   for cur in polygon {
    let e=uDistance(cur,k)
-   if (d<0.0)!=(e<0.0) {temp.push(uIntersect(prev,cur,d/(d-e)))}
+   if (d<0.0)!=(e<0.0) {
+    let hit=if d<0.0 {uIntersect(cur,prev,e/(e-d))} else {uIntersect(prev,cur,d/(d-e))}
+    temp.push(move hit)
+   }
    if e>=0.0 {temp.push(cur.clone())}
    prev=cur.clone();d=e
   }
