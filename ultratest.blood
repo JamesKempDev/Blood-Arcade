@@ -616,3 +616,36 @@ test "N64 RGB dithering and VI dither filter smooth 5-bit gradients while preser
  // Sharp edge at x=7 stays crisp white (channel delta > 16 is not blended).
  assert (s.pixels[7].to_u64()&0xffffff)==0xffffff
 }
+test "N64 VI silhouette AA softens coverage-marked triangle edges without blurring interior" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let fb:u64=0x100000
+ s.dp.image=fb;s.dp.width=320;s.dp.size=2;s.dp.x0=0;s.dp.y0=0;s.dp.x1=320;s.dp.y1=240
+ s.dp.mode=8 // AA_EN
+ let g=uDrawState()
+ let a=UVertex{x:40,y:40,z:100,color:0xffffffff,valid:true}
+ let b=UVertex{x:120,y:40,z:100,color:0xffffffff,valid:true}
+ let c=UVertex{x:40,y:120,z:100,color:0xffffffff,valid:true}
+ uRaster(mut s,mut g,a,b,c)
+ // Edge pixel (10,10) has partial coverage (bit 0 == 0); interior (14,14) has full coverage (bit 0 == 1).
+ assert (uhalf(s,fb+2*(10*320+10))&1)==0
+ assert (uhalf(s,fb+2*(14*320+14))&1)==1
+ s.io[128]=0x10012;s.io[129]=fb;s.io[130]=320
+ ultraVideo(mut s)
+ let edgeR=(s.pixels[10*320+10].to_u64()>>16)&255
+ let innerR=(s.pixels[14*320+14].to_u64()>>16)&255
+ assert edgeR>0 && edgeR<255 && innerR==255
+}
+test "N64 combiner PRIM_LOD_FRAC uses G_SETPRIMCOLOR fraction in color and alpha" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ dpSetting(mut s,58,128,0xffffffff)
+ assert s.dp.primLod==128
+ let g=uDrawState()
+ // 1-cycle: color = (PRIM - 0) * PRIM_LOD_FRAC(14) + 0; alpha = (PRIM - 0) * PRIM_LOD_FRAC(6) + 0.
+ g.mux0=(3<<5)|14
+ g.mux1=(15<<24)|(3<<21)|(6<<18)|(7<<6)|(7<<3)|7
+ let out=uCombine2(s,g,0xffffffff,0xffffffff,0xffffffff)
+ let r=(out>>24)&255;let a=out&255
+ assert r>=126 && r<=130 && a>=126 && a<=130
+}

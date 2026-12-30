@@ -129,6 +129,10 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
  let tile1=(g.tile+1)&7
  let multi=g.tex && uUsesTex1(g,s.dp.other) && g.tiles[tile1].desc!=0
  let dec=if (s.dp.mode&0xc00)==0xc00 {32i64} else {0}
+ let aa=(s.dp.mode&8)!=0 && s.dp.size==2
+ let eb=if aa {3*((if c.x>=b.x {c.x-b.x} else {b.x-c.x})+(if c.y>=b.y {c.y-b.y} else {b.y-c.y}))} else {0}
+ let ec=if aa {3*((if a.x>=c.x {a.x-c.x} else {c.x-a.x})+(if a.y>=c.y {a.y-c.y} else {c.y-a.y}))} else {0}
+ let ea=if aa {3*((if b.x>=a.x {b.x-a.x} else {a.x-b.x})+(if b.y>=a.y {b.y-a.y} else {a.y-b.y}))} else {0}
  for yy in top.to_u64()..bottom.to_u64() {
   let py=yy.to_i64()*4+2
   for xx in left.to_u64()..right.to_u64() {
@@ -167,7 +171,8 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
     let zv=if z<0 {0u64} else if z>65535 {65535} else {z.to_u64()}
     uputHalf(mut s,addr,zv)
    }
-   dpPixel(mut s,xx,yy,value)
+   let cov=if aa && (area>0 && (p<eb || q<ec || r<ea) || area<0 && (0-p<eb || 0-q<ec || 0-r<ea)) {0u64} else {1}
+   dpPixelCov(mut s,xx,yy,value,cov)
   }
  }
 }

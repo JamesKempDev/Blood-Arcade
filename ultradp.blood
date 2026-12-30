@@ -7,7 +7,7 @@ pub struct UltraDp {
  image:u64=0,width:u64=320,size:u64=2,fill:u64=0,prim:u64=0xffffffff,
  texture:u64=0,pitch:u64=1,format:u64=0,depth:u64=2,
  x0:u64=0,y0:u64=0,x1:u64=640,y1:u64=480,other:u64=0,
- tw:u64=0,th:u64=0,palette:u64=0,bank:u64=0,zbuf:u64=0,mode:u64=0,env:u64=0xffffffff,
+ tw:u64=0,th:u64=0,palette:u64=0,bank:u64=0,zbuf:u64=0,mode:u64=0,env:u64=0xffffffff,primLod:u64=0,
  commands:u64=0,unknown:u64=0
 }
 priv fn rgbUltra(c:u64)->u64 {
@@ -33,14 +33,15 @@ priv fn rgbaDither(v:u64,x:u64,y:u64,sel:u64)->u64 {
  let bb=if b>255 {255u64} else {b}
  ((rr&248)<<8)|((gg&248)<<3)|((bb&248)>>2)|1
 }
-priv fn dpPixel(mut s:Ultra,x:u64,y:u64,v:u64) {
+priv fn dpPixelCov(mut s:Ultra,x:u64,y:u64,v:u64,cov:u64) {
  let p=y*s.dp.width+x
  if s.dp.size==3 {upoke(mut s,s.dp.image+p*4,v)}
  else if s.dp.size==2 {
   let sel=if s.dp.other==0 {3u64} else {(s.dp.other>>6)&3}
-  uputHalf(mut s,s.dp.image+p*2,rgbaDither(v,x,y,sel))
+  uputHalf(mut s,s.dp.image+p*2,(rgbaDither(v,x,y,sel)&0xfffe)|(cov&1))
  }
 }
+priv fn dpPixel(mut s:Ultra,x:u64,y:u64,v:u64) {dpPixelCov(mut s,x,y,v,1)}
 priv fn dpValue(s:Ultra,a:u64)->u64 {
  if (s.io[35]&1)!=0 {s.sp[(a>>2)&1023].to_u64()} else {uram(s,a)}
 }
@@ -147,7 +148,7 @@ priv fn dpSetting(mut s:Ultra,op:u64,a:u64,b:u64) {
  else if op==61 {s.dp.texture=b&0xffffff;s.dp.pitch=(a&1023)+1;s.dp.format=(a>>21)&7;s.dp.depth=(a>>19)&3;s.dp.tw=0;s.dp.th=0}
  else if op==59 {s.dp.env=b}
  else if op==55 {s.dp.fill=b}
- else if op==58 {s.dp.prim=b}
+ else if op==58 {s.dp.prim=b;s.dp.primLod=a&255}
  else if op==47 {s.dp.other=a&0xffffff;s.dp.mode=b}
  else if op==48 {s.dp.palette=s.dp.texture}
  else if op==53 && (b>>24&7)==0 {s.dp.format=(a>>21)&7;s.dp.depth=(a>>19)&3;s.dp.bank=(b>>20)&15}
@@ -198,6 +199,8 @@ priv fn ultraVideo(mut s:Ultra) {
  let padTop=if windowed && vis<240 {(240-vis)/2} else {0}
  let padEnd=if windowed && vis<240 {padTop+vis} else {240}
  let height=if pitch>=640 && (s.io[128]&64)!=0 {480u64} else if pitch>320 && pitch<640 {pitch*3/4} else {240}
+ let edgeAA=fmt==2 && ((s.io[128]>>8)&3)<2 && (s.io[128]&0x10010)!=0
+ let edges=if edgeAA {Vec.filled<u8>(320*240,0)} else {Vec.new<u8>()}
  for y in 0..240 {
   if y<padTop || y>=padEnd {
    for x in 0..320 {s.pixels[y*320+x]=0xff000000}
@@ -210,7 +213,11 @@ priv fn ultraVideo(mut s:Ultra) {
   let row=srcY*pitch
   for x in 0..320 {
    let index=row+x*pitch/320
-   let rgb=if fmt==3 {uram(s,base+index*4)>>8} else {rgbUltra(uhalf(s,base+index*2))}
+   let rgb=if fmt==3 {uram(s,base+index*4)>>8} else {
+    let h=uhalf(s,base+index*2)
+    if edgeAA && (h&1)==0 {edges[y*320+x]=1}
+    rgbUltra(h)
+   }
    s.pixels[y*320+x]=(0xff000000|rgb).to_u32()
   }
  }
@@ -231,6 +238,28 @@ priv fn ultraVideo(mut s:Ultra) {
      let dr=if cv>=rv {cv-rv} else {rv-cv}
      let sum=cv*2+(if dl<=16 {lv} else {cv})+(if dr<=16 {rv} else {cv})
      out|=((sum+2)>>2)<<k
+    }
+    s.pixels[row+x]=out.to_u32()
+   }
+  }
+ }
+ // VI silhouette AA softens pixels marked with partial coverage (RGBA5551 bit 0 == 0).
+ if edgeAA && padEnd>padTop+2 {
+  let copy=s.pixels.clone()
+  for y in padTop+1..padEnd-1 {
+   let row=y*320
+   for x in 1..319 {
+    if edges[row+x]==0 {continue}
+    let c=copy[row+x].to_u64()
+    let l=copy[row+x-1].to_u64()
+    let r=copy[row+x+1].to_u64()
+    let u=copy[row-320+x].to_u64()
+    let d=copy[row+320+x].to_u64()
+    let out:u64=0xff000000
+    for j in 0..3 {
+     let k=j*8
+     let sum=((c>>k)&255)*4+((l>>k)&255)+((r>>k)&255)+((u>>k)&255)+((d>>k)&255)
+     out|=((sum+4)>>3)<<k
     }
     s.pixels[row+x]=out.to_u32()
    }
