@@ -1,12 +1,18 @@
 namespace orbit
 
+// The planes that cut a triangle: the eye, near and far, and the sides at
+// twice the size of the picture. The scissor does the rest, so neighbours
+// keep the same corners and no new edges appear at the border.
+priv const U_CUT:u64=0x787
 // Keep the position in homogeneous coordinates until every edge crossing
 // the eye or frustum has been split. UVs and shade are linear here.
 priv fn uDistance(p:UVertex,plane:u64)->f64 {
  if plane==0 {p.cw-0.00001}
  else if plane==1 {p.cw+p.cz} else if plane==2 {p.cw-p.cz}
  else if plane==3 {p.cw+p.cx} else if plane==4 {p.cw-p.cx}
- else if plane==5 {p.cw+p.cy} else {p.cw-p.cy}
+ else if plane==5 {p.cw+p.cy} else if plane==6 {p.cw-p.cy}
+ else if plane==7 {2.0*p.cw+p.cx} else if plane==8 {2.0*p.cw-p.cx}
+ else if plane==9 {2.0*p.cw+p.cy} else {2.0*p.cw-p.cy}
 }
 priv fn uIntersect(a:UVertex,b:UVertex,t:f64)->UVertex {
  let f=1.0-t
@@ -23,16 +29,24 @@ priv fn uScreen(g:UDraw,p:UVertex)->UVertex {
  let q=p.clone()
  if q.cw<=0.0 {q.valid=false;return q}
  q.inv=1.0/q.cw
- q.x=(g.cx+g.sx*q.cx*q.inv).to_i64()
- q.y=(g.cy-g.sy*q.cy*q.inv).to_i64()
- q.z=((1.0+q.cz*q.inv)*32760.0).to_i64()
+ q.x=std.f64.floor((g.cx+g.sx*q.cx*q.inv)*16.0+0.5).to_i64()
+ q.y=std.f64.floor((g.cy-g.sy*q.cy*q.inv)*16.0+0.5).to_i64()
+ let deep=q.cz*q.inv
+ let z=(g.cz+g.sz*deep)*256.0
+ q.z=if z<0.0 {0.0} else if z>262143.0 {262143.0} else {z}
+ // Haze takes the place of the alpha of the shade.
+ if (g.geom&0x10000)!=0 {
+  let f=deep*g.fm.to_f64()+g.fo.to_f64()
+  q.color=(q.color&0xffffff00)|if f<=0.0 {0} else if f>=255.0 {255} else {f.to_u64()}
+ }
  q
 }
 priv fn uClip(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
  let polygon:Vec<UVertex> = [a.clone(),b.clone(),c.clone()]
  let temp:Vec<UVertex> = []
- for k in 0..7 {
+ for k in 0..11 {
   let mask=1u64<<k
+  if (mask&U_CUT)==0 {continue}
   if ((a.outside|b.outside|c.outside)&mask)==0 {continue}
   let prev=polygon[polygon.len()-1].clone()
   let d=uDistance(prev,k)

@@ -205,8 +205,7 @@ priv fn ustep(mut s:Ultra) {
 }
 // One instruction page per frame-local cache, outside the serialized CPU.
 // Never memoize faults. TLB operations and EntryHi changes invalidate it.
-@derive(Copy)
-priv struct UFetch {tag:u64=0,base:u64=0}
+priv struct UFetch {tag:u64=0,base:u64=0,readTag:[u64;64]=[0;64],readBase:[u64;64]=[0;64],writeTag:[u64;64]=[0;64],writeBase:[u64;64]=[0;64]}
 @overflow(wrap)
 priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
  let pc=s.pc
@@ -285,7 +284,7 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
  else if kind==12 {s.r[b]=x&imm} else if kind==13 {s.r[b]=x|imm}
  else if kind==14 {s.r[b]=x^imm} else if kind==15 {s.r[b]=ux(imm<<16)}
  else if kind==16 {
-  if (a==4 || a==5) && d==10 || a>=16 && (f==1 || f==2 || f==6) {cache.tag=0}
+  if (a==4 || a==5) && d==10 || a>=16 && (f==1 || f==2 || f==6) {uForget(mut cache)}
   ucontrol(mut s,op)
  }
  else if kind==17 {ultraFp(mut s,op)}

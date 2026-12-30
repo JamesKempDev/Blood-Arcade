@@ -2,9 +2,10 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.3, 30 December 2026)
+## Where things stand (0.21.4, 30 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
+- 0.21.4 rewrites the Nintendo 64 shape drawing (no gaps, console depth format, smaller texture copies) after the user reported flickering in GoldenEye 007, and adds quick paths for both processors. New files: ultrapipe.blood and ultrarun.blood. Read its notes in CLAUDE.md before changing either, as each quick path has a complete twin. It awaits the user's try.
 - 0.21.3 on feature/n64-0.21.3 adds clipping, fog, three-point filtering, embedded RDP triangles and stereo DMA queue changes. Both 0.21.2 resumes ran 600 frames with no short audio frames after an initial backlog trim. GoldenEye showed clouds and a continuous road. Mario resumed by the castle bridge. Inspect F12 audio SP and DMA counts separately from the high-level count. All 265 tests passed with blood test --release --timeout 120. The new filtering and clipping cost speed. The busy Dam scene reached 52 to 58 FPS on Windows, Mario about 60. Check rendering cost, long play, audio quality and remaining edge artifacts next.
 - 0.21.2 on feature/n64-0.21.2 corrects palette loading and alternating texture rows. GoldenEye reached a clear dossier portrait on a fresh boot and first-person play from a Dam resume. The CPU fetch translation cache lasts one frame and must be invalidated on mapping changes. Short live samples reached 97 to 99% in the Dam. All 259 tests passed. Check sky, clipping, sustained speed and sound next. See CLAUDE.md for measurements.
 - 0.21.0 is on `feature/n64-0.21.0` based on 0.20.0. Try **Nintendo 64 → Ion Run** first. Follow-up 0.21.1 on feature/n64-0.21.1 restored Super Mario 64 through the opening letter and cold-booted GoldenEye 007 to mission selection using the two supplied games. Details → Restart is needed for the old GoldenEye stall. Gameplay and audio still need testing. Leave their games, settings and Drive connection alone. The 0.21.3 release branch includes both the diagnostics and N64 histories.
@@ -49,7 +50,7 @@ blood build --release -o "Blood Arcade.exe"
 ```
 
 - On Windows 0.20.0 passed 235 tests, 0.21.0 passed 249 and 0.21.1 passed 255. The N64 suite adds cartridge, CPU, interrupt, RSP, RDP, audio and storage cases.
-- All 198 tests passed on Windows for 0.17.1. Of the 202 in 0.17.2, 201 passed on Linux. Of the 210 in 0.18.0, 209 passed there, 211 of the 212 in 0.18.1, 212 of the 213 in 0.18.2, 224 of the 225 in 0.19.0 and 225 of the 226 in 0.19.1 and 226 of the 227 in 0.19.2 and 227 of the 228 in 0.19.3 and 230 of the 231 in 0.19.4 and 231 of the 232 in 0.19.5 and 232 of the 233 in 0.19.6. The OAuth PKCE test requires Windows libraries.
+- All 198 tests passed on Windows for 0.17.1. Of the 202 in 0.17.2, 201 passed on Linux. Of the 210 in 0.18.0, 209 passed there, 211 of the 212 in 0.18.1, 212 of the 213 in 0.18.2, 224 of the 225 in 0.19.0 and 225 of the 226 in 0.19.1 and 226 of the 227 in 0.19.2 and 227 of the 228 in 0.19.3 and 230 of the 231 in 0.19.4 and 231 of the 232 in 0.19.5 and 232 of the 233 in 0.19.6. Of the 271 in 0.21.4, 270 passed there. The OAuth PKCE test requires Windows libraries.
 - One test: `blood test --release "exact name of the test"`. While fixing something, repeat only what failed.
 - Blood compiles every .blood file below the folder. Do experiments in a copy outside the repo, or a stray file breaks the build.
 
@@ -77,7 +78,7 @@ A save made in an older version can keep the damage of an old fault. Tell the us
 
 ## Checking Nintendo 64
 
-- The core in ultra.blood starts at the cartridge entry after our own startup routine. ultracpu.blood runs the VR4300 subset. ultrasp.blood, ultradp.blood, ultragfx.blood, ultratile.blood, ultraclip.blood, ultrapacket.blood and ultraaudio.blood contain the signal processor, rasterizer and recognised graphics/audio task paths. ultrasave.blood and ultrastate.blood handle persistent storage and snapshots.
+- The core in ultra.blood starts at the cartridge entry after our own startup routine. ultracpu.blood runs the VR4300 subset, with a quick path in ultrarun.blood. ultrapipe.blood decides the colour of each pixel. ultrasp.blood, ultradp.blood, ultragfx.blood, ultratile.blood, ultraclip.blood, ultrapacket.blood and ultraaudio.blood contain the signal processor, rasterizer and recognised graphics/audio task paths. ultrasave.blood and ultrastate.blood handle persistent storage and snapshots.
 - Ask for the name, region, symptoms and F12 report. F12 replaces Diagnostics.local.txt beside the app. Its PC trace and device counters help separate startup, interrupt, graphics and sound faults. F8 replays up to 600 frames locally. Request an F5 state only if needed. Ask before borrowing any game.
 - Use the original generated Ion Run cartridge or generated fixtures. Test from a fresh boot and a checkpoint. Never add a game patch. See CLAUDE.md for current limits.
 

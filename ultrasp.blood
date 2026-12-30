@@ -46,8 +46,71 @@ priv fn spLane(e:u64,i:u64)->u64 {
 }
 priv fn spClamp(v:i64)->u64 {if v>32767 {32767} else if v<0-32768 {32768} else {(v&65535).to_u64()}}
 priv fn spUnsigned(v:i64)->u64 {if v>65535 {65535} else if v<0 {0} else {v.to_u64()}}
+// One multiplication on all eight lanes. part and add are constants where
+// this is called, so each use becomes a short loop of its own.
+@inline
+@overflow(wrap)
+priv fn spMultiply(mut acc:[i64],x:[i64;8],y:[i64;8],part:u64,add:bool)->[u64;8] {
+ let out=[0u64;8]
+ for i in 0..8 {
+  let u=(x[i]<<48)>>48
+  let v=(y[i]<<48)>>48
+  let prod=if part==0 {u*v*2+if add {0} else {32768}} else if part==4 {x[i]*y[i]>>16} else if part==5 {u*y[i]} else if part==6 {x[i]*v} else {u*v*65536}
+  let value=if add {acc[i]+prod} else {prod}
+  acc[i]=(value<<16)>>16
+  let high=value>>16
+  let r=if part==4 || part==6 {if !add {value} else if high>32767 {65535} else if high<0-32768 {0} else {value}} else if high>32767 {32767} else if high<0-32768 {0-32768} else {high}
+  out[i]=(r&65535).to_u64()
+ }
+ out
+}
 @overflow(wrap)
 priv fn spMath(mut p:UltraSp,op:u64) {
+ let kind=op&63
+ if kind>15 && (kind<40 || kind>45) || (kind&7)>0 && (kind&7)<4 && kind<16 {spMathAll(mut p,op);return}
+ let e=(op>>21)&15
+ let t=((op>>16)&31)*8
+ let a=((op>>11)&31)*8
+ let dest=((op>>6)&31)*8
+ let x=[0i64;8]
+ let y=[0i64;8]
+ let first=p.v.view_of()[a..a+8]
+ for i in 0..8 {x[i]=first[i].to_i64()}
+ let second=p.v.view_of()[t..t+8]
+ if e<2 {for i in 0..8 {y[i]=second[i].to_i64()}}
+ else if e>=8 {let one=second[e&7].to_i64();for i in 0..8 {y[i]=one}}
+ else {for i in 0..8 {y[i]=second[spLane(e,i)&7].to_i64()}}
+ let acc=[0i64;8]
+ let old=p.acc.view_of()[0..8]
+ for i in 0..8 {acc[i]=old[i]}
+ let out=[0u64;8]
+ if kind>=40 {
+  let flip=if (kind&1)!=0 {65535i64} else {0}
+  for i in 0..8 {
+   let r=(if kind<42 {x[i]&y[i]} else if kind<44 {x[i]|y[i]} else {x[i]^y[i]})^flip
+   out[i]=r.to_u64();acc[i]=(acc[i]&(0-65536))|r
+  }
+ } else {
+  out=match kind {
+   0 => spMultiply(mut acc,x,y,0,false)
+   4 => spMultiply(mut acc,x,y,4,false)
+   5 => spMultiply(mut acc,x,y,5,false)
+   6 => spMultiply(mut acc,x,y,6,false)
+   7 => spMultiply(mut acc,x,y,7,false)
+   8 => spMultiply(mut acc,x,y,0,true)
+   12 => spMultiply(mut acc,x,y,4,true)
+   13 => spMultiply(mut acc,x,y,5,true)
+   14 => spMultiply(mut acc,x,y,6,true)
+   _ => spMultiply(mut acc,x,y,7,true)
+  }
+ }
+ let to=p.v.items.slice_mut(dest,dest+8)
+ for i in 0..8 {to[i]=out[i]}
+ let back=p.acc.items.slice_mut(0,8)
+ for i in 0..8 {back[i]=acc[i]}
+}
+@overflow(wrap)
+priv fn spMathAll(mut p:UltraSp,op:u64) {
  let e=(op>>21)&15
  let t=((op>>16)&31)*8
  let a=((op>>11)&31)*8
@@ -115,6 +178,14 @@ priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
  let offset=if (op&64)!=0 {(op&127)-128} else {op&63}
  let step=if kind<4 {1u64<<kind} else if kind==6 || kind==7 {8} else {16}
  let addr=(base+offset*step)&4095
+ // Whole registers at even places move a word at a time.
+ if elem==0 && (kind==3 && (addr&3)==0 && addr<4089 || kind==4 && (addr&15)==0) {
+  let words=if kind==3 {2u64} else {4}
+  let at=addr>>2
+  if write {for j in 0..words {s.sp[at+j]=((s.rsp.v[reg+2*j]<<16)|(s.rsp.v[reg+2*j+1]&65535)).to_u32()}}
+  else {for j in 0..words {let v=s.sp[at+j].to_u64();s.rsp.v[reg+2*j]=v>>16;s.rsp.v[reg+2*j+1]=v&65535}}
+  return
+ }
  let count=if kind==4 {16-(addr&15)} else if kind==5 {addr&15} else {step}
  let first=if kind==5 {16-count} else {0u64}
  if kind==5 {addr&=4080}
