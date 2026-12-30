@@ -1,0 +1,477 @@
+namespace orbit
+
+test "N64 byte orders share the same startup state and reject truncated files" {
+ let data=ultraDemo()
+ for k in [0u64,1,3] {
+  let rom=data.clone()
+  for i in 0..rom.len() {rom[i]=data[i^k]}
+  let s=Ultra{}
+  assert systemOf(rom,"")=="Nintendo 64" && supported(rom,"cart")
+  assert loadUltra(mut s,rom)
+  assert s.pc==0x80000400 && uram(s,1024)==ngLong(data,4096)
+  assert s.rom[62]==69 && s.ram[0xc6]==8388608
+ }
+ let u=Ultra{}
+ assert !loadUltra(mut u,data.slice(0,64))
+ ngPutLong(mut data,8,0x80fffffc)
+ assert !loadUltra(mut u,data)
+ assert valid("game.z64") && valid("game.v64") && valid("game.n64")
+}
+test "N64 snapshots reinstate sparse RAM, preserve cartridge identity and persist battery" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Saves")?
+  let rom=ultraDemo()
+  let s=Session{}
+  assert bootAs(mut s,rom,"Nintendo 64") && openBattery(mut s,"Saves/ion",0)?
+  setDuration(mut s,20)
+  advance(mut s,1,0,2)
+  assert rewindFrame(mut s) && s.ultra.frame==0
+  advance(mut s,1,0,2)
+  uwrite(mut s.ultra,0x08000000,0x1234abcd)
+  upoke(mut s.ultra,8388604,0xbabe)
+  let point=ultraPoint(mut s.ultra)
+  assert point.rom.is_empty() && point.ram.is_empty() && validUltra(s.ultra,point)
+  assert point.packed.len()<2097152
+  point.packed[0]=2048
+  assert !validUltra(s.ultra,point)
+  storeQuick(mut s)?
+  assert stageSlot(mut s,slotPath(saveKey(s),2),89)
+  let shot=previewSlot(s,2)
+  assert shot.width==320 && shot.height==240 && shot.saved==89 && shot.pixels.len()==76800
+  advance(mut s,0,0,2)
+  assert loadSlot(mut s,2) && s.ultra.frame==2 && uram(s.ultra,8388604)==0xbabe
+  advance(mut s,1,0,2)
+  assert recallQuick(mut s,0) && s.ultra.frame==2 && s.ultra.rom.len()==rom.len()
+  keepBattery(mut s)?;suspend(mut s)?
+  let t=Session{}
+  assert bootAs(mut t,rom,"Nintendo 64") && openBattery(mut t,"Saves/ion",0)?
+  assert uread(t.ultra,0x08000000)==0x1234abcd
+  resumeSuspended(mut t,0)
+  assert t.ultra.frame==2 && t.ultra.r[9]==154
+ }
+}
+test "N64 delay slots, signed arithmetic, doubleword transfers and FP register pairs" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.tlb[2]=7 // Map the low data page for the SD/LD pair.
+ let code:Vec<u64> = [0x2408ffff,0x11080002,0x65090002,0x24090077,0xfc080010,0xdc0a0010,0x55080001,0x24090066,0x01095821]
+ for i in 0..code.len() {upoke(mut s,1024+i*4,code[i])}
+ for _ in 0..7 {ustep(mut s)}
+ assert s.r[9]==1 && s.r[10]==0xffffffffffffffff && s.r[11]==0
+ s.cp[12]=0
+ fpWrite(mut s,0,ubits(1.25),true)
+ fpWrite(mut s,2,ubits(2.5),true)
+ ultraFp(mut s,0x46220100)
+ assert ufloat(fpRead(s,4,true))==3.75
+ umul(mut s,0xffffffffffffffff,0xffffffffffffffff,false)
+ assert s.hi==0xfffffffffffffffe && s.lo==1
+}
+test "N64 PI copy, mask set and clear, VI exception and controller ports" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ uwrite(mut s,0x4600000,0x40000)
+ uwrite(mut s,0x4600004,0x10000000)
+ uwrite(mut s,0x460000c,15)
+ assert uram(s,0x40000)==0x80371240 && s.irq==16
+ uwrite(mut s,0x4600010,2)
+ assert s.irq==0
+ uwrite(mut s,0x430000c,128)
+ s.cp[12]=0x401;s.irq=8
+ ultraCause(mut s)
+ assert s.pc==0x80000180 && s.cp[14]==0x80000400 && (s.cp[13]&1024)!=0
+ uwrite(mut s,0x4400010,0);uwrite(mut s,0x430000c,64)
+ assert s.mask==0 && s.irq==0
+ s.pad=16;s.pad2=128;s.stick2=0xc050
+ for i in 0..2 {s.pif[7*i]=1;s.pif[7*i+1]=4;s.pif[7*i+2]=1}
+ s.pif[14]=254
+ joyUltra(mut s)
+ assert ngLong(s.pif,3)==0x80000000 && ngLong(s.pif,10)==0x1000c050
+}
+test "N64 signal processor transfers, runs a scalar program and saturates vector addition" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ upoke(mut s,0x6000,0x2404002a);upoke(mut s,0x6004,13)
+ uwrite(mut s,0x4040000,0x1000);uwrite(mut s,0x4040004,0x6000);uwrite(mut s,0x4040008,7)
+ uwrite(mut s,0x4040010,0x101)
+ spStep(mut s);spStep(mut s)
+ assert s.rsp.r[4]==42 && (s.io[4]&3)==3 && (s.irq&1)==1
+ s.rsp.v[8]=32000;s.rsp.v[16]=2000
+ spMath(mut s.rsp,0x4a0208d0)
+ assert s.rsp.v[24]==32767
+}
+test "standard N64 graphics task transforms vertices, shades a triangle and interrupts" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+  // Place a complete 64-byte task in RAM and transfer it to SP DMEM.
+ upoke(mut s,0x94000,1);upoke(mut s,0x94018,0x90000)
+ upoke(mut s,0x94030,0x91000);upoke(mut s,0x94034,48)
+ uwrite(mut s,0x4040000,0xfc0);uwrite(mut s,0x4040004,0x94000);uwrite(mut s,0x4040008,63)
+ let name="RSP Gfx ucode F3DEX2"
+ for i in 0..name.len() {uput(mut s,0x90000+i,name.byte(i).to_u64())}
+ let commands:Vec<u64> = [0xff18013f,0x100000,0xdc080008,0x93000,0x01003006,0x92000,0x05000204,0,0xe9000000,0,0xdf000000,0]
+ for i in 0..commands.len() {upoke(mut s,0x91000+4*i,commands[i])}
+ upoke(mut s,0x93000,0x00040004);upoke(mut s,0x93008,0x028001e0)
+ let xy:Vec<u64> = [0xffe0ffe0,0x20ffe0,0x0020]
+ for i in 0..3 {
+  upoke(mut s,0x92000+i*16,xy[i])
+  upoke(mut s,0x92004+i*16,0)
+  upoke(mut s,0x9200c+i*16,0x35abffff)
+ }
+ uwrite(mut s,0x4040010,0x101)
+ assert s.graphics==1 && (s.irq&33)==33 && (s.io[4]&0x203)==0x203
+ assert uram(s,0x100000+4*(120*320+160))==0x35abffff
+ assert uram(s,0x100000)==0
+}
+test "standard audio tasks move and interleave two sample buffers" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let list:Vec<u64> = [0x08000000,0x00200004,0x04000000,0x90000,0x08000010,0x00200004,0x04000000,0x90004,0x0d000000,0x00000010,0x08000000,0x00200008,0x06000000,0x94000]
+ for i in 0..list.len() {upoke(mut s,0x93000+4*i,list[i])}
+ upoke(mut s,0x90000,0x1234abcd)
+ upoke(mut s,0x90004,0x3456aabb)
+ uaList(mut s,0x93000,4*list.len())
+ assert uram(s,0x94000)==0x12343456 && uram(s,0x94004)==0xabcdaabb
+}
+test "N64 EEPROM block survives a Joybus write and read" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.pif[4]=10;s.pif[5]=1;s.pif[6]=5;s.pif[7]=5;s.pif[8]=67;s.pif[17]=254
+ joyUltra(mut s)
+ assert s.dirty && s.save[32768+40]==67
+ s.pif[4]=2;s.pif[5]=8;s.pif[6]=4;s.pif[8]=0
+ joyUltra(mut s)
+ assert s.pif[8]==67
+}
+test "N64 FlashRAM page writes, reads, erases and separate Controller Paks" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ uwrite(mut s,0x8010000,0xb4000000)
+ upoke(mut s,0x70000,0x31822644)
+ uwrite(mut s,0x4600000,0x70000);uwrite(mut s,0x4600004,0x8000000);uwrite(mut s,0x4600008,127)
+ uwrite(mut s,0x8010000,0xa5000002);uwrite(mut s,0x8010000,0xd2000000)
+ uwrite(mut s,0x8010000,0xf0000000)
+ assert uread(s,0x08000100)==0x31822644
+ uwrite(mut s,0x8010000,0x4b000002);uwrite(mut s,0x8010000,0x78000000)
+ uwrite(mut s,0x8010000,0xd2000000);uwrite(mut s,0x8010000,0xf0000000)
+ assert uread(s,0x08000100)==0xffffffff
+ s.store.pak=true
+ s.pif[0]=35;s.pif[1]=1;s.pif[2]=3;s.pif[5]=78;s.pif[38]=254
+ joyUltra(mut s)
+ let crc=s.pif[37]
+ assert s.save[U_PAK]==78 && s.save[U_PAK+32768]==255
+ s.pif[0]=3;s.pif[1]=33;s.pif[2]=2;s.pif[5]=0
+ joyUltra(mut s)
+ assert s.pif[5]==78 && s.pif[37]==crc
+}
+test "a zipped N64 game scans, launches, and has a separate Drive shortcut" {
+ provide {std.sys.MemFs} {
+  std.sys.Fs.make_dir_all("Games")?
+  let rom=ultraDemo()
+  let crc:u64=0xffffffff
+  for b in rom {
+   crc^=b.to_u64()
+   for _ in 0..8 {crc=(crc>>1)^if (crc&1)!=0 {0xedb88320} else {0}}
+  }
+  let zip=std.bytes.Bytes.new()
+  for j in 0..2 {
+   zip.push_u32_le(if j==0 {0x04034b50} else {0x02014b50})
+   if j==1 {zip.push_u16_le(20)}
+   zip.push_u16_le(20);zip.push_u32_le(0);zip.push_u32_le(0)
+   zip.push_u32_le((crc^0xffffffff).to_u32())
+   zip.push_u32_le(rom.len().to_u32());zip.push_u32_le(rom.len().to_u32())
+   zip.push_u16_le(8);zip.push_u16_le(0)
+   if j==1 {for _ in 0..14 {zip.push_byte(0)}}
+   zip.push_str("test.z64")
+   if j==0 {zip.push_bytes(rom)}
+  }
+  zip.push_u32_le(0x06054b50);zip.push_u32_le(0);zip.push_u32_le(65537)
+  zip.push_u32_le(54);zip.push_u32_le(38+rom.len().to_u32());zip.push_u16_le(0)
+  let bytes=std.bytes.Bytes.into_vec(move zip)
+  std.sys.Fs.write("Games/cartridge.zip",bytes)?
+  let a=App{names:[]}
+  scan(mut a,0)?
+  assert a.systems.len()==DEMOS+1 && a.systems[DEMOS]=="Nintendo 64"
+  let game=cartridge("cartridge.zip")
+  let s=Session{}
+  assert bootAs(mut s,game.data,a.systems[DEMOS])
+  assert driveSpots()[15].name=="N64" && s.rate==60 && s.width==320
+  advance(mut s,1,0,1)
+  assert s.ultra.r[9]==152
+ }
+}
+test "N64 PAL and NTSC interrupt loops return from the guest exception vector" {
+ for pal in [false,true] {
+  let s=Ultra{}
+  let rom=ultraDemo()
+  rom[62]=if pal {80} else {69}
+  assert loadUltra(mut s,rom)
+  assert s.pal==pal
+  // Wait for the VI interrupt, count it, acknowledge it and return.
+  upoke(mut s,0x400,0x1000ffff);upoke(mut s,0x404,0)
+  upoke(mut s,0x180,0x26100001);upoke(mut s,0x184,0x3c08a440)
+  upoke(mut s,0x188,0xad000010);upoke(mut s,0x18c,0x42000018)
+  s.cp[12]=0x401;s.mask=8
+  for _ in 0..3 {ultraFrame(mut s)}
+  assert s.r[16]==3 && s.irq==0 && !s.bad
+  assert s.ticks==if pal {2812500u64} else {2343750}
+ }
+}
+test "N64 bounds excessive device work and reports the reason" {
+ let s=Session{}
+ assert bootAs(mut s,ultraDemo(),"Nintendo 64")
+ s.ultra.drawWork=32000000
+ dpRect(mut s.ultra,UDraw{},0xf6000000|(128<<14)|(120<<2),0,0,0,54)
+ assert s.ultra.bad
+ s.fault=true
+ assert health(Vitals{},s)=="Device work limit"
+}
+
+test "N64 TLB refill restarts a missing fetch and preserves wired entries" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.pc=0x70201000;s.next=s.pc+4;s.cp[10]=17
+ ustep(mut s)
+ assert s.pc==0x80000000 && s.cp[14]==0x70201000 && s.cp[13]==8
+ assert s.cp[8]==0x70201000 && s.cp[10]==0x70200011
+ s.cp[6]=2;s.ticks=31;s.cp[3]=(4<<6)|6
+ ucontrol(mut s,0x42000006)
+ assert s.tlb[5]==0 && s.tlb[1]==0
+ ucontrol(mut s,0x42000008)
+ assert s.cp[0]>=2 && s.cp[0]<32
+ upoke(mut s,0x4000,0x24090042)
+ ucontrol(mut s,0x42000018)
+ ustep(mut s)
+ assert s.r[9]==66 && s.pc==0x70201004
+ s.cp[10]=18
+ assert utlb(s,0x70201000,false)==0x100000000
+}
+test "N64 TLB write faults remember the branch and never write through" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.tlb[1]=0x200000;s.tlb[2]=2
+ s.r[8]=0x200000;s.r[9]=99
+ upoke(mut s,0x400,0x10000001);upoke(mut s,0x404,0xad090000)
+ let old=uram(s,0)
+ ustep(mut s);ustep(mut s)
+ assert s.cp[14]==0x80000400 && s.cp[13]==0x80000004 && s.pc==0x80000180
+ assert uram(s,0)==old && s.cp[8]==0x200000
+ assert utlb(s,0x201000,false)==0x100000001
+}
+test "N64 load block survives source changes and signed tile wrapping" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.texture=0x8000
+ upoke(mut s,0x8000,0xf80107c1)
+ g.tiles[7].desc=3
+ g.tiles[0].desc=(2<<19)|3
+ g.tiles[0].width=2;g.tiles[0].flags=0x10
+ uLoadTile(s,mut g,0,0x07001000,true)
+ upoke(mut s,0x8000,0)
+ assert uSample(s,g,0,0,0)==0xff0000ff
+ assert uSample(s,g,0,0-32,0)==0x00ff00ff
+ assert uCoord(64,0,2,0x110)==1 && uCoord(96,0,2,0x110)==0
+ assert uCoord(0-32,0,2,0x210)==0 && uCoord(64,0,2,0x210)==1
+}
+test "N64 ambient and directional light modulate the texture combiner" {
+ let g=uDrawState()
+ g.lightCount=1;g.lights[1]=0x10203000;g.lights[0]=0xf0302000
+ g.dirs[0]=0x00007f00
+ assert uLit(g,0.0,0.0,1.0,255)==0xff5050ff
+ assert uLit(g,0.0,0.0,0.0-1.0,255)==0x102030ff
+ g.mux0=(1<<5)|4;g.mux1=(15<<24)|(7<<6)|(7<<18)|1
+ assert uCombine(Ultra{},g,0x808080ff,0xff0000ff)==0x800000ff
+}
+
+test "N64 thin strips consume their clipped area and allow later commands" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.width=440;s.dp.image=0x200000;s.dp.other=0x300000
+ for i in 0..200 {
+  let y=100+i
+  upoke(mut s,0x8000+8*i,0xf6000000|(439<<14)|(y<<2))
+  upoke(mut s,0x8004+8*i,y<<2)
+ }
+ upoke(mut s,0x8640,0xfa000000);upoke(mut s,0x8644,0x102030ff)
+ upoke(mut s,0x8648,0xb8000000)
+ uDisplay(mut s,0x8000,0)
+ assert s.drawWork==88000 && s.dp.prim==0x102030ff
+}
+test "N64 two cycle combined shade and translucent overlays" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.other=0x100000
+ let g=uDrawState()
+ g.mux0=(31<<15)|(7<<9)|4
+ g.mux1=(15<<24)|(7<<18)|(1<<15)|(1<<9)|(7<<6)
+ assert uCombine(s,g,0x804020ff,0xff00ffff)==0x800020ff
+ s.dp.image=0x8000;s.dp.mode=0x4000;s.dp.size=3
+ upoke(mut s,0x8000,0x0000ffff)
+ assert uBlend(s,0,0,0xff000080)==0x80007fff
+}
+
+test "N64 palette loads honour both source coordinates and retain separate CI banks" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ g.loaded=true
+ s.dp.texture=0x8100;s.dp.pitch=1
+ g.tiles[7].desc=256+16
+ g.tiles[0].desc=2<<21
+ g.tiles[0].flags=1<<20
+ g.tiles[0].width=2
+ g.memory[0]=1
+ upoke(mut s,0x810c,0xf80107c1)
+ uPalette(s,mut g,(8<<12)|16,(7<<24)|(12<<12)|16)
+ upoke(mut s,0x810c,0)
+ assert uSample(s,g,0,0,0)==0xff0000ff
+ assert uSample(s,g,0,32,0)==0x00ff00ff
+ g.tiles[7].desc=256
+ upoke(mut s,0x8100,0x80400001)
+ uPalette(s,mut g,0,7<<24)
+ assert g.palette[16]==0xf801
+ g.tiles[0].desc=(2<<21)|(1<<19)
+ g.memory[0]=0;s.dp.other=0xc000
+ assert uSample(s,g,0,0,0)==0x80808040
+}
+test "N64 block DXT distinguishes preswapped rows from linear rows" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.texture=0x8000;s.dp.depth=2
+ g.tiles[0].desc=(2<<19)|(1<<9)
+ g.tiles[0].width=4;g.tiles[0].height=2
+ upoke(mut s,0x8000,0x003f0001)
+ upoke(mut s,0x8008,0xf8010001)
+ upoke(mut s,0x800c,0x07c10001)
+ uLoadTile(s,mut g,0,(7<<24)|(7<<12),true)
+ assert uSample(s,g,0,0,0)==0x0000ffff
+ assert uSample(s,g,0,0,32)==0x00ff00ff
+ assert uSample(s,g,0,64,32)==0xff0000ff
+ uLoadTile(s,mut g,0,(7<<24)|(7<<12)|2048,true)
+ assert uSample(s,g,0,0,32)==0xff0000ff
+ assert uSample(s,g,0,64,32)==0x00ff00ff
+}
+
+test "N64 instruction page cache follows TLB rewrites and address space switches" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let cache=UFetch{}
+ s.pc=0x70000000;s.next=s.pc+4
+ s.tlb[1]=s.pc;s.tlb[2]=(4<<6)|6
+ s.cp[10]=s.pc;s.cp[2]=(5<<6)|6
+ upoke(mut s,0x4000,0x24090001)
+ upoke(mut s,0x4004,0x42000002)
+ upoke(mut s,0x4008,0x24090002)
+ upoke(mut s,0x5008,0x24090003)
+ upoke(mut s,0x500c,0x408a5000)
+ s.r[10]=0x70000001
+ uCachedStep(mut s,mut cache)
+ assert s.r[9]==1 && cache.tag!=0
+ uCachedStep(mut s,mut cache)
+ assert cache.tag==0
+ uCachedStep(mut s,mut cache)
+ assert s.r[9]==3
+ uCachedStep(mut s,mut cache)
+ assert cache.tag==0
+ uCachedStep(mut s,mut cache)
+ assert s.cp[8]==0x70000010 && s.pc==0x80000000 && cache.tag==0
+}
+test "N64 nonzero Fast3D tile descriptors count as supported commands" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ upoke(mut s,0x8000,0xf5100000);upoke(mut s,0x8004,0x07000000)
+ upoke(mut s,0x8008,0xb8000000)
+ uDisplay(mut s,0x8000,0)
+ assert s.dp.unknown==0 && s.dp.commands==1
+}
+
+test "N64 embedded shaded triangle consumes only a complete half-command stream" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.size=3
+ let words=Vec.filled<u64>(24,0)
+ words[0]=0xcc000020;words[1]=32<<16
+ words[4]=2<<16;words[6]=10<<16
+ words[8]=0x00ff0020;words[9]=0x002000ff
+ for i in 0..24 {
+  let op=if i==23 {0xb3u64} else if (i&1)==0 {0xb4} else {0xb2}
+  upoke(mut s,0x8000+i*8,op<<24)
+  upoke(mut s,0x8004+i*8,words[i])
+ }
+ upoke(mut s,0x80c0,0xfa000000);upoke(mut s,0x80c4,0x11223344)
+ upoke(mut s,0x80c8,0xb8000000)
+ uDisplay(mut s,0x8000,0)
+ assert s.metrics.embedded==1 && s.dp.prim==0x11223344
+ assert uram(s,0x200000+4*(320*3+4))==0xff2020ff
+ upoke(mut s,0x8010,0xb8000000)
+ assert uPacket(s,0x8008,words[0]).is_empty()
+}
+test "N64 clip space splits triangles crossing the near plane" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.size=3;s.dp.image=0x200000
+ g.vertices[0]=UVertex{cx:0.0-0.5,cy:0.0-0.5,color:0xffffffff,valid:true}
+ g.vertices[1]=UVertex{cx:0.5,cy:0.0-0.5,color:0xffffffff,valid:true}
+ g.vertices[2]=UVertex{cy:0.5,cz:0.0-2.0,outside:2,color:0xffffffff,valid:true}
+ uTri(mut s,mut g,0x000102,1)
+ assert uram(s,0x200000+4*(320*150+160))==0xffffffff
+ assert uram(s,0x200000+4*(320*90+160))==0
+ assert s.metrics.clipped==1
+}
+test "N64 three point filtering respects tile origin, shifts and mirrored seams" {
+ let g=uDrawState()
+ g.loaded=true
+ g.tiles[0]=UTile{desc:(4<<21)|(1<<19)|(1<<9),width:2,height:2}
+ g.swap[1]=true // This generated second row is in linear order.
+ g.memory[1]=128;g.memory[8]=64;g.memory[9]=255
+ let s=Ultra{}
+ assert uFilter(s,g,0,8,8)==0x30303030
+ assert uFilter(s,g,0,24,24)==0xb0b0b0b0
+ g.tiles[0].left=8;g.tiles[0].flags=0x111
+ assert uFilter(s,g,0,48,0)==0x40404040
+ assert uFilter(s,g,0,112,0)==0x80808080
+}
+test "N64 fog preserves coverage and alpha compare uses the blend threshold" {
+ assert uFog(0xff00007f,0x0000ffff,128)==0x7f00807f
+ assert uFog(0x12345680,0xff0000ff,300)==0xff000080
+ let s=Ultra{}
+ let g=UDraw{}
+ g.blend=128;s.dp.mode=1
+ assert uReject(s,g,127) && !uReject(s,g,128)
+ assert loadUltra(mut s,ultraDemo())
+ upoke(mut s,0x6000,0xf8000000);upoke(mut s,0x6008,0xf9000000)
+ upoke(mut s,0x6010,0xb8000000)
+ uDisplay(mut s,0x6000,0)
+ assert s.dp.commands==2 && s.dp.unknown==0
+}
+test "N64 stereo DMA interpolation carries fractional time through a checkpoint" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.io[160]=0x8000;s.io[164]=2970
+ upoke(mut s,0x8000,0);upoke(mut s,0x8004,0x4000c000)
+ uaudio(mut s,8)
+ assert s.samples[2]>8000 && s.samples[2]<8400 && s.samples[3]<0-8000
+ let snapshot=ultraPoint(mut s)
+ assert validUltra(s,snapshot)
+ uaudio(mut s,8)
+ let expected=s.samples.clone()
+ let phase=s.metrics.phase
+ installUltra(mut s,move snapshot)
+ uaudio(mut s,8)
+ assert s.metrics.phase==phase && s.samples==expected
+ s.samples=Vec.filled<i16>(4000,0)
+ assert uread(s,0x4500004)>0
+}
+test "N64 diagnostics distinguish audio fallback and DMA from graphics work" {
+ let s=Session{}
+ assert bootAs(mut s,ultraDemo(),"Nintendo 64")
+ s.ultra.sp[1008]=2;s.ultra.sp[1014]=0x700000
+ s.ultra.sp[1020]=0x710000;s.ultra.sp[1021]=16
+ assert !uTask(mut s.ultra)
+ assert s.ultra.metrics.audioSp==1 && s.ultra.audioTasks==0
+ let text=reportText(Lab{},s)
+ assert text.contains("Audio tasks (high-level / SP): 0 / 1")
+ assert text.contains("Pending stereo: 0 ms") && text.contains("Skipped display commands")
+}

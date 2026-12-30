@@ -1,0 +1,136 @@
+namespace orbit
+
+// Ion Run. A generated, standalone big-endian cartridge. All motion,
+// collision detection and device commands below run on the guest CPU.
+priv fn ionLi(mut c:Vec<u64>,reg:u64,n:u64) {
+ c.push(0x3c000000|(reg<<16)|((n>>16)&65535))
+ c.push(0x34000000|(reg<<21)|(reg<<16)|(n&65535))
+}
+priv fn ionStore(mut c:Vec<u64>,base:u64,at:u64,v:u64) {
+ ionLi(mut c,8,v)
+ c.push(0xac080000|(base<<21)|at)
+}
+priv fn ionBranch(mut c:Vec<u64>,op:u64,to:u64) {
+ c.push(op|((to+65535-c.len())&65535));c.push(0)
+}
+priv fn ionPatch(mut c:Vec<u64>,at:u64) {c[at]|=c.len()-at-1}
+// Build a fill command relative to a packed x/y coordinate in a register.
+priv fn ionBox(mut c:Vec<u64>,mut at:u64,reg:u64,x:u64,y:u64,w:u64,h:u64,rgb:u64) {
+ ionStore(mut c,17,at,0xf7000000)
+ ionStore(mut c,17,at+4,(rgb<<8)|255)
+ ionLi(mut c,8,0xf6000000|((x+w-1)<<14)|((y+h-1)<<2))
+ c.push(0x01004021|(reg<<16));c.push(0xae280000|(at+8))
+ ionLi(mut c,8,(x<<14)|(y<<2))
+ c.push(0x01004021|(reg<<16));c.push(0xae280000|(at+12))
+ at+=16
+}
+priv fn ionSky(x:u64,y:u64)->u64 {
+ let u=if x<160 {x} else {319-x}
+ let glow=(y*3+u*7)%17
+ let v=0x0a1027+(y/12)*0x010101
+ if u<58 {
+  if u%17<13 && (y+u/17*21)%63<52 {v=0x1c1a42}
+  if u%6<3 && y%7<3 && glow<9 {v=if glow<3 {0xda5596} else {0x4f5cbe}}
+  if u<3 || u>52 {v=0x101027}
+ } else if u<61 {v=0x34cfe9}
+ else if u<71 {v=if (u+y)%18<9 {0x6c397d} else {0x392354}}
+ else if u<75 {v=0xff5376}
+ else {v=0x11182d}
+ return (v<<8)|255
+}
+pub fn ultraDemo()->Vec<u8> {
+ let r=Vec.filled<u8>(524288,0)
+ ngPutLong(mut r,0,0x80371240);ngPutLong(mut r,8,0x80000400)
+ let title="ION RUN             "
+ for i in 0..20 {r[32+i]=title.byte(i)}
+ r[62]=69
+ for y in 0..240 {for x in 0..320 {ngPutLong(mut r,0x4c00+(320*y+x)*4,ionSky(x,y))}}
+ // Short stereo motor pulse in RAM at 0x50000.
+ for i in 0..546 {
+  let v=if i%91<32 {1100u64} else {64986}
+  ngPutLong(mut r,0x50c00+i*4,(v<<16)|v)
+ }
+ let c:Vec<u64> = []
+ ionLi(mut c,16,0xa4400000);ionLi(mut c,17,0x80002000)
+ ionLi(mut c,18,0xa4100000);ionLi(mut c,19,0xa4800000)
+ ionLi(mut c,20,0x80003000);ionLi(mut c,21,0xa4500000)
+ ionStore(mut c,16,0,3);ionStore(mut c,16,4,0x4000);ionStore(mut c,16,8,320)
+ ionStore(mut c,21,16,1485)
+ ionStore(mut c,20,0,0x01040100);ionStore(mut c,20,4,0xfe)
+ ionStore(mut c,20,60,1)
+ ionStore(mut c,17,0,0xff18013f);ionStore(mut c,17,4,0x4000)
+ ionStore(mut c,17,8,0xef300000);ionStore(mut c,17,12,0)
+ ionLi(mut c,9,150);ionLi(mut c,10,0);ionLi(mut c,11,99);ionLi(mut c,12,0)
+ let loopAt=c.len()
+ // SI sends the command and receives both button bytes and stick axes.
+ ionStore(mut c,19,0,0x3000);ionStore(mut c,19,16,0x1fc007c0);ionStore(mut c,19,4,0x1fc007c0)
+ c.push(0x928d0003)
+ c.push(0x31ae0001);c.push(0x000e7040);c.push(0x012e4821)
+ c.push(0x31ae0002);c.push(0x012e4823)
+ // The signed stick byte moves the ship as well.
+ c.push(0x828e0005);c.push(0x000e7143);c.push(0x012e4821)
+ c.push(0x292e004c);c.push(0x11c00002);c.push(0);c.push(0x2409004c)
+ c.push(0x292e00e1);c.push(0x15c00002);c.push(0);c.push(0x240900e0)
+ c.push(0x928d0003);c.push(0x31ae0080);c.push(0x000e7182);c.push(0x254a0002);c.push(0x014e5021)
+ // Did the ship pass through the moving gate? Flash on a miss.
+ c.push(0x294e00e0)
+ let pass=c.len()
+ skyWords(mut c,[0x15c00000,0])
+ c.push(0x012b7023);c.push(0x25ce0014);c.push(0x2dce0029)
+ c.push(0x15c00002);c.push(0);c.push(0x240c000e)
+ c.push(0x256b002f);c.push(0x296e00cc);c.push(0x15c00002);c.push(0);c.push(0x256bffa0)
+ c.push(0x240a0000)
+ ionPatch(mut c,pass)
+ ionStore(mut c,17,16,0xed000000);ionStore(mut c,17,20,(320<<14)|(240<<2))
+ let at:u64=24
+ ionBox(mut c,mut at,0,75,0,170,240,0x10152d)
+ for i in 0..8 {
+  c.push(0x254e0000|i*32);c.push(0x31ce00ff);c.push(0x000e7080)
+  ionBox(mut c,mut at,14,80,0,3,15,0x6d71bc)
+  ionBox(mut c,mut at,14,237,0,3,15,0x6d71bc)
+ }
+ // Gate: pink barrier with a cyan opening. Register 14 is Y, 15 adds X.
+ c.push(0x000a7080)
+ ionBox(mut c,mut at,14,75,0,170,5,0xf54f79)
+ c.push(0x000b7b80);c.push(0x01ee7821);ionLi(mut c,8,18<<14);c.push(0x01e87823)
+ ionBox(mut c,mut at,15,0,0,56,5,0x10152d)
+ ionBox(mut c,mut at,15,0,0,4,9,0x33ffda)
+ ionBox(mut c,mut at,15,52,0,4,9,0x33ffda)
+ c.push(0x00097b80)
+ ionBox(mut c,mut at,15,7,222,5,13,0xff7243)
+ ionBox(mut c,mut at,15,0,214,19,10,0x46a6ff)
+ ionBox(mut c,mut at,15,3,210,13,11,0xbbf7ff)
+ ionBox(mut c,mut at,15,7,202,5,15,0xffffff)
+ ionBox(mut c,mut at,15,6,212,7,5,0x314a85)
+ ionBox(mut c,mut at,15,0,222,4,4,0xff416c)
+ ionBox(mut c,mut at,15,15,222,4,4,0xff416c)
+ let safe=c.len()
+ skyWords(mut c,[0x11800000,0,0x258cffff])
+ let normal=at
+ ionBox(mut c,mut at,0,75,194,170,44,0xf33159)
+ ionPatch(mut c,safe)
+ ionStore(mut c,18,0,0x2000)
+ c.push(0x11800004);c.push(0)
+ ionStore(mut c,18,4,0x2000+at)
+ ionStore(mut c,18,4,0x2000+normal)
+ ionStore(mut c,21,0,0x50000);ionStore(mut c,21,4,2184)
+ let waitAt=c.len()
+ c.push(0x8e080010);c.push(0x2d0801e0);ionBranch(mut c,0x15000000,waitAt)
+ let blank=c.len()
+ c.push(0x8e080010);ionBranch(mut c,0x15000000,blank)
+ ionBranch(mut c,0x10000000,loopAt)
+ for i in 0..c.len() {ngPutLong(mut r,4096+4*i,c[i])}
+ r
+}
+test "Ion Run executes real CPU, controller DMA, video, RDP and audio work" {
+ let u=Ultra{}
+ assert loadUltra(mut u,ultraDemo())
+ u.pad=1
+ ultraFrame(mut u)
+ assert !u.bad && u.dp.commands>20 && u.r[9]==152
+ assert u.pixels[210*320+160]!=0xff000000 && u.pcm.len()>1000 && u.pcm[0]!=0
+ u.pad=2
+ ultraFrame(mut u)
+ assert u.r[9]==150 && !u.bad
+ for _ in 0..30 {ultraFrame(mut u);assert signalPeak(u.pcm)<=4}
+}

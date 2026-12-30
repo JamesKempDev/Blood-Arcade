@@ -1,0 +1,296 @@
+namespace orbit
+
+// N64 cartridge bus. Words in RDRAM are in CPU order. Addresses on the
+// external bus are 32 bits even when a register contains a signed pointer.
+@derive(std.Json)
+pub struct Ultra {
+ rom:Vec<u8> = [],name:str="",identity:str="",ram:Vec<u32> = [],packed:Vec<u32> = [],
+ store:UltraStore=UltraStore{},save:Vec<u8> = [],dirty:bool=false,sp:Vec<u32> = [],pif:Vec<u8> = [],
+ tlb:Vec<u64> = [],r:Vec<u64> = [],cp:Vec<u64> = [],fp:Vec<u64> = [],fcr:u64=0,lo:u64=0,hi:u64=0,
+ pc:u64=0,next:u64=0,delay:bool=false,bad:bool=false,opcode:u64=0,
+ ticks:u64=0,line:u64=0,frame:u64=0,irq:u64=0,mask:u64=0,pal:bool=false,
+ io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
+ pixels:Vec<u32> = [],pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
+ metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{}
+}
+priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
+priv fn ultraOrder(data:Vec<u8>)->u64 {
+ if data.len()<4100 || data.len()>67108864 || data.len()%4!=0 {return 9}
+ let v=ngLong(data,0)
+ if v==0x80371240 {0} else if v==0x37804012 {1} else if v==0x40123780 {3} else {9}
+}
+priv fn ux(v:u64)->u64 {if (v&0x80000000)!=0 {v|0xffffffff00000000} else {v&0xffffffff}}
+priv fn signedU(v:u64)->i64 {if v<0x8000000000000000 {v.to_i64()} else {0-1-(v^0xffffffffffffffff).to_i64()}}
+priv fn uram(s:Ultra,a:u64)->u64 {s.ram[(a>>2)&0x1fffff].to_u64()}
+priv fn upoke(mut s:Ultra,a:u64,v:u64) {s.ram[(a>>2)&0x1fffff]=(v&0xffffffff).to_u32()}
+priv fn ubyte(s:Ultra,a:u64)->u64 {(uram(s,a)>>((3-(a&3))*8))&255}
+priv fn uput(mut s:Ultra,a:u64,v:u64) {
+ let n=(3-(a&3))*8
+ let x=(uram(s,a)&(0xffffffff^(255<<n)))|((v&255)<<n)
+ upoke(mut s,a,x)
+}
+priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
+ let order=ultraOrder(data)
+ if order>3 {return false}
+ s=Ultra{}
+ s.rom=data.clone()
+ if order!=0 {for i in 0..data.len() {s.rom[i]=data[i^order]}}
+ let entry=ngLong(s.rom,8)
+ let dest=entry&0x1fffffff
+ if dest>=8388608 || entry%4!=0 || entry<0x80000000 {return false}
+ s.name=slot(data);s.identity=s.name.clone()
+ s.ram=Vec.filled<u32>(2097152,0)
+ s.sp=Vec.filled<u32>(2048,0);s.io=Vec.filled<u64>(256,0)
+ s.tlb=Vec.filled<u64>(128,0)
+ s.rsp.r=Vec.filled<u64>(32,0);s.rsp.v=Vec.filled<u64>(256,0);s.rsp.acc=Vec.filled<i64>(8,0)
+ s.r=Vec.filled<u64>(32,0);s.fp=Vec.filled<u64>(32,0);s.cp=Vec.filled<u64>(32,0)
+ s.pif=Vec.filled<u8>(64,0);s.save=Vec.filled<u8>(U_SAVE,255);s.store.latch=Vec.filled<u8>(128,255)
+ s.pixels=Vec.filled<u32>(320*240,0xff000000)
+ let code=s.rom[62]
+ s.pal=code==68 || code==70 || code==73 || code==80 || code==83 || code==85 || code==88 || code==89
+ // Our startup routine supplies a post-boot environment to the cartridge.
+ // No system ROM or third party startup program is needed.
+ for i in 0..1024 {s.sp[i]=ngLong(s.rom,i*4).to_u32()}
+ let words=(s.rom.len()-4096)/4
+ for i in 0..if words>262144 {262144} else {words} {
+  s.ram[((dest>>2)+i)&0x1fffff]=ngLong(s.rom,4096+i*4).to_u32()
+ }
+ s.pc=entry;s.next=entry+4
+ s.cp[12]=0x34000000;s.cp[15]=0xb22;s.cp[16]=0x7006e463
+ s.r[20]=if s.pal {0} else {1};s.r[22]=0x3f;s.r[29]=ux(0xa4001ff0);s.r[31]=ux(0xa4001550)
+ s.ram[0xc0]=s.r[20].to_u32();s.ram[0xc2]=0xb0000000;s.ram[0xc6]=8388608;s.ram[0xfc]=8388608
+ s.io[4]=1;s.io[130]=320;s.io[131]=2;s.io[134]=if s.pal {625} else {525}
+ true
+}
+// RCP register banks use 32 words per device.
+priv fn ureg(a:u64)->u64 {(if a>=0x4800000 {7u64} else {(a>>20)&15})*32+((a>>2)&31)}
+priv fn ubuttons(p:u64,stick:u64)->u64 {
+ let map:Vec<u64> = [8,9,11,10,15,14,13,12,3,2,5,4,1,0,0,0]
+ let bits:u64=0
+ for i in 0..14 {if (p&(1<<i))!=0 {bits|=1<<map[i]}}
+ let x=if (p&16384)!=0 {176u64} else if (p&32768)!=0 {80} else {(stick>>8)&255}
+ let y=if (p&65536)!=0 {80u64} else if (p&131072)!=0 {176} else {stick&255}
+ (bits<<16)|(x<<8)|y
+}
+priv fn joyUltra(mut s:Ultra) {
+ let pos:u64=0
+ let channel:u64=0
+ while pos<63 && channel<6 {
+  let n=s.pif[pos].to_u64()
+  pos+=1
+  if n==254 {break}
+  if n==255 {continue}
+  if n==0 || n==253 {channel+=1;continue}
+  if pos>=63 || n>62 {break}
+  let size=s.pif[pos].to_u64()&63
+  let src=pos+1
+  let dst=src+n
+  if dst+size>63 {break}
+  let cmd=s.pif[src]
+  s.pif[pos]=size.to_u8()
+  if channel<2 && (cmd==0 || cmd==255) && size>=3 {
+   s.pif[dst]=5;s.pif[dst+1]=0;s.pif[dst+2]=if s.store.pak {1} else {2}
+  } else if channel<2 && cmd==1 && size>=4 {
+   let b=if channel==0 {ubuttons(s.pad,s.stick)} else {ubuttons(s.pad2,s.stick2)}
+   for i in 0..4 {s.pif[dst+i]=((b>>(24-i*8))&255).to_u8()}
+  } else if channel<2 && s.store.pak && ((cmd==2 && n>=3 && size>=33) || (cmd==3 && n>=35 && size>=1)) {
+   pakTransfer(mut s,channel,src,dst,cmd==3)
+  } else if channel==4 && (cmd==0 || cmd==255) && size>=3 {
+   s.pif[dst]=0;s.pif[dst+1]=if s.store.large {0xc0} else {0x80};s.pif[dst+2]=0
+  } else if channel==4 && n>=2 && cmd==4 && size>=8 {
+   for i in 0..8 {s.pif[dst+i]=s.save[32768+s.pif[src+1].to_u64()*8+i]}
+  } else if channel==4 && n>=10 && cmd==5 && size>=1 {
+   for i in 0..8 {s.save[32768+s.pif[src+1].to_u64()*8+i]=s.pif[src+2+i]}
+   s.dirty=true;s.pif[dst]=0
+  } else {s.pif[pos]|=128}
+  pos=dst+size;channel+=1
+ }
+ s.pif[63]=0
+}
+priv fn cartByte(s:Ultra,a:u64)->u64 {
+ if a>=0x10000000 && a-0x10000000<s.rom.len() {s.rom[a-0x10000000].to_u64()}
+ else if s.store.flash && a>=0x08000000 && a<0x08020000 {flashByte(s,a&131071)}
+ else if a>=0x08000000 && a<0x08010000 {s.save[a&32767].to_u64()} else {0}
+}
+priv fn uread(s:Ultra,addr:u64)->u64 {
+ let a=addr&0x1ffffffc
+ if a<8388608 {return uram(s,a)}
+ if a>=0x4000000 && a<0x4002000 {return s.sp[(a>>2)&2047].to_u64()}
+ if a==0x4080000 {return s.rsp.pc}
+ if a>=0x4040000 && a<0x4900000 {
+  let i=ureg(a)
+  if a==0x410000c {return s.io[35]|128}
+  if a==0x4300004 {return 0x02020102}
+  if a==0x4300008 {return s.irq}
+  if a==0x430000c {return s.mask}
+  if a==0x4400010 {return s.line}
+  if a==0x4500004 {return uAudioRemaining(s)}
+  if a==0x450000c || a==0x4600010 || a==0x4800018 {return 0}
+  if i<s.io.len() {return s.io[i]}
+ }
+ if a>=0x1fc007c0 && a<0x1fc00800 {return ngLong(s.pif,a&63)}
+ if a>=0x8000000 {return (cartByte(s,a)<<24)|(cartByte(s,a+1)<<16)|(cartByte(s,a+2)<<8)|cartByte(s,a+3)}
+ 0
+}
+priv fn uClockRate(s:Ultra)->u64 {
+ (if s.pal {49656530u64} else {48681812})*65536/((s.io[164]&16383)+1)/32768
+}
+// AI_LEN is in source bytes. The host queue is interleaved at 32768 Hz.
+priv fn uAudioRemaining(s:Ultra)->u64 {
+ let pending=s.samples.len()-s.soundAt
+ // Two frames are reserved for host playback, outside the AI FIFO.
+ let reserve=if s.pal {2624u64} else {2186}
+ if pending<=reserve {return 0}
+ let size=((pending-reserve)*2*uClockRate(s))>>16
+ if size>0x3fff8 {0x3fff8} else {size&0x3fff8}
+}
+priv fn uaudio(mut s:Ultra,n:u64) {
+ let addr=s.io[160]&0x7ffff8
+ let count=(n&0x3fff8)>>2
+ let step=uClockRate(s)
+ let pos=s.metrics.phase
+ s.metrics.dma+=1
+ if s.soundAt!=0 {s.samples=s.samples.slice(s.soundAt,s.samples.len());s.soundAt=0}
+ // Drop stale output after restoring a backed-up queue from an old save.
+ if s.samples.len()>6144 {
+  s.samples=s.samples.slice(s.samples.len()-3072,s.samples.len())
+  s.metrics.overruns+=1
+ }
+ while (pos>>16)<count && s.samples.len()<16384 {
+  let i=pos>>16
+  let v=uram(s,addr+4*i)
+  let next=if i+1<count {uram(s,addr+4*i+4)} else {v}
+  let f=(pos&65535).to_i64()
+  let left=wide16(v>>16)*(65536-f)+wide16(next>>16)*f
+  let right=wide16(v&65535)*(65536-f)+wide16(next&65535)*f
+  s.samples.push((left>>16).to_i16());s.samples.push((right>>16).to_i16())
+  pos+=step
+ }
+ if pos>=count*65536 {s.metrics.phase=pos-count*65536}
+ else {s.metrics.overruns+=1;s.metrics.phase=0}
+ s.irq|=4
+}
+priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
+ let a=addr&0x1ffffffc
+ let v=value&0xffffffff
+ if a<8388608 {upoke(mut s,a,v);return}
+ if a>=0x4000000 && a<0x4002000 {s.sp[(a>>2)&2047]=v.to_u32();return}
+ if a==0x4080000 {s.rsp.pc=v&4092;s.rsp.next=(s.rsp.pc+4)&4095;return}
+ if a>=0x1fc007c0 && a<0x1fc00800 {
+  for i in 0..4 {s.pif[(a&63)+i]=((v>>(24-8*i))&255).to_u8()}
+  if (a&63)==60 {joyUltra(mut s);s.irq|=2}
+  return
+ }
+ if a==0x8010000 {flashCommand(mut s,v);return}
+ if a>=0x8000000 && a<0x8010000 {
+  for i in 0..4 {s.save[(a&32767)+i]=((v>>(24-8*i))&255).to_u8()}
+  s.dirty=true;return
+ }
+ if a<0x4040000 || a>=0x4900000 {return}
+ let i=ureg(a)
+ if i>=256 {return}
+ let old=s.io[i]
+ s.io[i]=v
+ if a==0x4300000 {if (v&2048)!=0 {s.irq&=31}}
+ else if a==0x430000c {
+  for j in 0..6 {
+   if (v&(1<<(2*j)))!=0 {s.mask&=63^(1<<j)}
+   if (v&(2<<(2*j)))!=0 {s.mask|=1<<j}
+  }
+ } else if a==0x4400010 {s.irq&=55}
+ else if a==0x4500004 {uaudio(mut s,v)}
+ else if a==0x450000c {s.irq&=59}
+ else if a==0x4600010 {if (v&2)!=0 {s.irq&=47}}
+ else if a==0x4600008 || a==0x460000c {
+  let count=(v&0xffffff)+1
+  s.transfers+=count
+  if s.transfers>33554432 {s.bad=true;return}
+  let ram=s.io[192]&0x7ffffe
+  let cart=s.io[193]&0x1ffffffe
+  if a==0x460000c {
+   if s.store.flash && cart>=0x8000000 && cart<0x8010000 {
+    for j in 0..count {let b=flashByte(s,2*(cart&65535)+j);uput(mut s,ram+j,b)}
+   } else {for j in 0..count {let b=cartByte(s,cart+j);uput(mut s,ram+j,b)}}
+  } else if s.store.flash && cart>=0x8000000 && cart<0x8010000 {
+   for j in 0..count {if j>=128 {break};s.store.latch[j]=ubyte(s,ram+j).to_u8()}
+  } else if cart>=0x8000000 && cart<0x8010000 {
+   for j in 0..count {s.save[(cart+j)&32767]=ubyte(s,ram+j).to_u8()}
+   s.dirty=true
+  }
+  s.io[192]=ram+count;s.io[193]=cart+count;s.irq|=16
+ } else if a==0x4800018 {s.irq&=61}
+ else if a==0x4800004 || a==0x4800010 {
+  let p=s.io[224]&0x7ffff8
+  if a==0x4800010 {for j in 0..64 {s.pif[j]=ubyte(s,p+j).to_u8()}}
+  else {joyUltra(mut s);for j in 0..64 {uput(mut s,p+j,s.pif[j].to_u64())}}
+  s.irq|=2
+ } else if a==0x4040008 || a==0x404000c {spTransfer(mut s,v,a==0x4040008)}
+ else if a==0x4040010 {spStatus(mut s,old,v)}
+ else if a==0x404001c {s.io[i]=0}
+ else if a==0x4100000 {s.io[34]=v&0xfffff8}
+ else if a==0x4100004 {dpList(mut s,v&0xfffff8)}
+ else if a==0x410000c {s.io[i]=if (v&2)!=0 {1} else if (v&1)!=0 {0} else {old}}
+}
+priv fn ultraCause(mut s:Ultra) {
+ if (s.mask&s.irq)!=0 {s.cp[13]|=1024} else {s.cp[13]&=0xfffffbff}
+ if (s.cp[12]&7)==1 && (s.cp[12]&s.cp[13]&0xff00)!=0 {
+  let pc=s.pc
+  let delay=s.delay
+  utrap(mut s,pc,delay,0)
+ }
+}
+// Count increments every two CPU clocks. Interleave SP work with short
+// main processor slices and sample VI interrupts at the half-line counter.
+priv fn ultraFrame(mut s:Ultra) {
+ let fetch=UFetch{}
+ s.transfers=0;s.drawWork=0;s.taskCount=0
+ let lines=if s.pal {625u64} else {525}
+ let cycles=if s.pal {937500u64} else {781250}
+ for y in 0..lines {
+  s.line=y
+  if y==(s.io[131]&1023) {s.irq|=8}
+  let todo=(y+1)*cycles/lines-y*cycles/lines
+  let done:u64=0
+  while done<todo && !s.bad {
+   let n=if todo-done>96 {96u64} else {todo-done}
+   if (s.io[4]&1)==0 {
+    for _ in 0..n {
+     spStep(mut s)
+     if (s.io[4]&1)!=0 {break}
+    }
+   }
+   ultraCause(mut s)
+   let k:u64=0
+   while k<n && !s.bad {
+    let pc=s.pc
+    uCachedStep(mut s,mut fetch)
+    k+=1
+    // A branch to itself with a NOP delay slot is waiting for an IRQ.
+    if s.delay && s.next==pc && s.pc>=0x80000000 && s.pc<0x80800000 && uram(s,s.pc)==0 {
+     uCachedStep(mut s,mut fetch);break
+    }
+   }
+   let distance=(s.cp[11]+4294967296-s.cp[9])&0xffffffff
+   if distance>0 && distance<=n {s.cp[13]|=0x8000}
+   s.cp[9]=(s.cp[9]+n)&0xffffffff;s.ticks+=n;done+=n
+  }
+  if s.bad {break}
+ }
+ ultraVideo(mut s)
+ s.pcm.clear()
+ let rate=if s.pal {50u64} else {60}
+ let samples=((s.frame+1)*32768/rate-s.frame*32768/rate)*2
+ if s.metrics.dma>0 && s.samples.len()-s.soundAt<samples {s.metrics.shortFrames+=1}
+ for _ in 0..samples {
+  if s.soundAt<s.samples.len() {s.pcm.push(s.samples[s.soundAt]);s.soundAt+=1} else {s.pcm.push(0)}
+ }
+ if s.soundAt==s.samples.len() {s.samples.clear();s.soundAt=0}
+ else if s.soundAt>4096 {s.samples=s.samples.slice(s.soundAt,s.samples.len());s.soundAt=0}
+ s.frame+=1
+}
+
+@derive(std.Json)
+pub struct UltraMetrics {
+ fog:u64=0,clipped:u64=0,filtered:u64=0,embedded:u64=0,skipped:u64=0,last:u64=0,
+ audioSp:u64=0,dma:u64=0,phase:u64=0,overruns:u64=0,shortFrames:u64=0
+}

@@ -1,0 +1,134 @@
+namespace orbit
+// Standard audio task workspace. All offsets in the command stream are
+// byte offsets. Samples in this buffer are signed, big-endian halfwords.
+priv fn uaRead(buf:Vec<u8>,at:u64)->i64 {
+ wide16(buf[at&4095].to_u64()*256+buf[(at+1)&4095].to_u64())
+}
+priv fn uaWrite(mut buf:Vec<u8>,at:u64,v:i64) {
+ let n=spClamp(v)
+ buf[at&4095]=(n>>8).to_u8()
+ buf[(at+1)&4095]=(n&255).to_u8()
+}
+priv fn uaAdd(mut buf:Vec<u8>,at:u64,v:i64) {
+ let sum=uaRead(buf,at)+v
+ uaWrite(mut buf,at,sum)
+}
+priv struct USound {
+ buf:Vec<u8> = [],book:Vec<i64> = [],segments:Vec<u64> = [],
+ input:u64=0,out:u64=0,size:u64=0,aux:u64=0,wetL:u64=0,wetR:u64=0,loopAt:u64=0,
+ left:i64=0,right:i64=0,targetL:i64=0,targetR:i64=0,dry:i64=32767,wet:i64=0
+}
+priv fn uaDecode(mut s:Ultra,mut w:USound,flags:u64,save:u64) {
+ let history=if (flags&2)!=0 {w.loopAt} else {save}
+ for j in 0..16 {
+  let n=if (flags&1)!=0 {0i64} else {wide16(uhalf(s,history+j*2))}
+  uaWrite(mut w.buf,w.out+j*2,n)
+ }
+ let p=w.input
+ let dst=w.out+32
+ let diff=Vec.filled<i64>(8,0)
+ for _ in 0..(w.size+31)/32 {
+  let control=w.buf[p&4095].to_u64()
+  p+=1
+  let table=(control&15)*16
+  let shift=if control>>4>12 {12i64} else {(control>>4).to_i64()}
+  for _ in 0..2 {
+   let first=uaRead(w.buf,dst-4)
+   let second=uaRead(w.buf,dst-2)
+   for j in 0..8 {
+    let small=(w.buf[(p+j/2)&4095].to_u64()>>((1-(j&1))*4))&15
+    diff[j]=(if small<8 {small.to_i64()} else {small.to_i64()-16})<<shift
+    let sum=w.book[table+j]*first+w.book[table+8+j]*second+(diff[j]<<11)
+    for k in 0..j {sum+=w.book[table+7+j-k]*diff[k]}
+    uaWrite(mut w.buf,dst+2*j,sum>>11)
+   }
+   dst+=16;p+=4
+  }
+ }
+ for j in 0..16 {uputHalf(mut s,save+2*j,spClamp(uaRead(w.buf,dst-32+j*2)))}
+}
+priv fn uaResample(mut s:Ultra,mut w:USound,flags:u64,step:u64,addr:u64) {
+ let pos=if (flags&1)==0 {uhalf(s,addr+8)} else {0u64}
+ let from=w.input+4096-8
+ for j in 0..4 {
+  let v=if (flags&1)!=0 {0i64} else {wide16(uhalf(s,addr+2*j))}
+  uaWrite(mut w.buf,from+2*j,v)
+ }
+ for i in 0..w.size/2 {
+  let at=from+2*(pos>>16)
+  let part=(pos&65535).to_i64()
+  let value=(uaRead(w.buf,at)*(65536-part)+uaRead(w.buf,at+2)*part)>>16
+  uaWrite(mut w.buf,w.out+i*2,value)
+  pos+=step*2
+ }
+ for i in 0..4 {uputHalf(mut s,addr+i*2,spClamp(uaRead(w.buf,from+2*((pos>>16)+i))))}
+ uputHalf(mut s,addr+8,pos)
+}
+priv fn uaVolume(mut s:Ultra,mut w:USound,flags:u64,addr:u64) {
+ if (flags&1)==0 {
+  w.left=wide16(uhalf(s,addr));w.right=wide16(uhalf(s,addr+2))
+  w.targetL=wide16(uhalf(s,addr+4));w.targetR=wide16(uhalf(s,addr+6))
+  w.dry=wide16(uhalf(s,addr+8));w.wet=wide16(uhalf(s,addr+10))
+ }
+ let n=w.size.to_i64()+1
+ for i in 0..w.size/2 {
+  let pos=i*2
+  let v=uaRead(w.buf,w.input+pos)
+  let l=(v*(w.left+(w.targetL-w.left)*pos.to_i64()/n))>>15
+  let r=(v*(w.right+(w.targetR-w.right)*pos.to_i64()/n))>>15
+  uaAdd(mut w.buf,w.out+pos,(l*w.dry)>>15)
+  uaAdd(mut w.buf,w.aux+pos,(r*w.dry)>>15)
+  if (flags&8)!=0 {
+   uaAdd(mut w.buf,w.wetL+pos,(l*w.wet)>>15)
+   uaAdd(mut w.buf,w.wetR+pos,(r*w.wet)>>15)
+  }
+ }
+ w.left=w.targetL;w.right=w.targetR
+ let state:Vec<i64> = [w.left,w.right,w.targetL,w.targetR,w.dry,w.wet]
+ for i in 0..6 {uputHalf(mut s,addr+2*i,spClamp(state[i]))}
+}
+priv fn uaList(mut s:Ultra,at:u64,bytes:u64) {
+ let w=USound{buf:Vec.filled<u8>(4096,0),book:Vec.filled<i64>(256,0),segments:Vec.filled<u64>(16,0)}
+ for i in 0..bytes/8 {
+  let a=uram(s,at+8*i)
+  let b=uram(s,at+8*i+4)
+  let op=a>>24
+  let flags=(a>>16)&255
+  let x=a&65535
+  let y=b>>16
+  let z=b&65535
+  let addr=w.segments[(b>>24)&15]+(b&0xffffff)
+  if op==1 {uaDecode(mut s,mut w,flags,addr)}
+  else if op==2 {for j in 0..(z&8191) {w.buf[(x+j)&4095]=0}}
+  else if op==3 {uaVolume(mut s,mut w,flags,addr)}
+  else if op==4 {for j in 0..w.size {w.buf[(w.input+j)&4095]=ubyte(s,addr+j).to_u8()}}
+  else if op==5 {uaResample(mut s,mut w,flags,x,addr)}
+  else if op==6 {for j in 0..w.size {uput(mut s,addr+j,w.buf[(w.out+j)&4095].to_u64())}}
+  else if op==7 {w.segments[(b>>24)&15]=b&0xffffff}
+  else if op==8 {
+   if (flags&8)==0 {w.input=x;w.out=y;w.size=z&8191}
+   else {w.aux=x;w.wetL=y;w.wetR=z}
+  } else if op==9 {
+   if (flags&8)!=0 {w.dry=wide16(x);w.wet=wide16(z)}
+   else if (flags&4)!=0 {if (flags&2)!=0 {w.left=wide16(x)} else {w.right=wide16(x)}}
+   else if (flags&2)!=0 {w.targetL=wide16(x)} else {w.targetR=wide16(x)}
+  } else if op==10 {
+   let old=w.buf.clone()
+   for j in 0..(z&4095) {w.buf[(y+j)&4095]=old[(x+j)&4095]}
+  } else if op==11 {
+   for j in 0..x/2 {if j>=256 {break};w.book[j]=wide16(uhalf(s,addr+2*j))}
+  } else if op==12 {
+   for j in 0..w.size/2 {
+    let v=(wide16(x)*uaRead(w.buf,y+2*j))>>15
+    uaAdd(mut w.buf,z+2*j,v)
+   }
+  } else if op==13 {
+   for j in 0..w.size/2 {
+    let left=uaRead(w.buf,y+2*j)
+    let right=uaRead(w.buf,z+2*j)
+    uaWrite(mut w.buf,w.out+4*j,left)
+    uaWrite(mut w.buf,w.out+4*j+2,right)
+   }
+  } else if op==15 {w.loopAt=addr}
+ }
+}

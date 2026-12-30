@@ -256,21 +256,22 @@ pub fn readPin(mut c:Cloud) needs {std.sys.Fs} {
 pub struct Spot {left:i32,top:i32,wide:i32,name:str}
 pub fn driveSpots()->Vec<Spot> {
  [
-  Spot{left:13,top:160,wide:120,name:"Game Boy"},
-  Spot{left:138,top:160,wide:88,name:"GBC"},
-  Spot{left:231,top:160,wide:88,name:"NES"},
+  Spot{left:13,top:160,wide:96,name:"GB"},
+  Spot{left:114,top:160,wide:88,name:"GBC"},
+  Spot{left:207,top:160,wide:88,name:"NES"},
   Spot{left:13,top:208,wide:92,name:"SMS"},
-  Spot{left:110,top:208,wide:122,name:"Game Gear"},
-  Spot{left:237,top:208,wide:124,name:"Mega Drive"},
-  Spot{left:324,top:160,wide:86,name:"32X"},
-  Spot{left:366,top:208,wide:112,name:"Mega-CD"},
-  Spot{left:415,top:160,wide:88,name:"PCE"},
-  Spot{left:483,top:208,wide:88,name:"PS1"},
-  Spot{left:508,top:160,wide:96,name:"SNES"},
-  Spot{left:609,top:160,wide:90,name:"GBA"},
-  Spot{left:576,top:208,wide:112,name:"Neo Geo"},
-  Spot{left:693,top:208,wide:108,name:"PCE CD"},
-  Spot{left:704,top:160,wide:106,name:"Saturn"},
+  Spot{left:110,top:208,wide:86,name:"GG"},
+  Spot{left:201,top:208,wide:88,name:"MD"},
+  Spot{left:300,top:160,wide:86,name:"32X"},
+  Spot{left:294,top:208,wide:92,name:"Mega-CD"},
+  Spot{left:391,top:160,wide:88,name:"PCE"},
+  Spot{left:391,top:208,wide:88,name:"PS1"},
+  Spot{left:484,top:160,wide:96,name:"SNES"},
+  Spot{left:585,top:160,wide:88,name:"GBA"},
+  Spot{left:484,top:208,wide:96,name:"Neo Geo"},
+  Spot{left:585,top:208,wide:95,name:"PCE CD"},
+  Spot{left:678,top:160,wide:97,name:"Saturn"},
+  Spot{left:685,top:208,wide:90,name:"N64"},
  ]
 }
 pub fn linked(c:Cloud,i:u64)->bool {

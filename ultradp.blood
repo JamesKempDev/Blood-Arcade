@@ -1,0 +1,180 @@
+namespace orbit
+
+// The display processor consumes pairs of big-endian words from RDRAM
+// or the signal processor. Raster operations write the actual colour image.
+@derive(std.Json)
+pub struct UltraDp {
+ image:u64=0,width:u64=320,size:u64=2,fill:u64=0,prim:u64=0xffffffff,
+ texture:u64=0,pitch:u64=1,format:u64=0,depth:u64=2,
+ x0:u64=0,y0:u64=0,x1:u64=640,y1:u64=480,other:u64=0,
+ tw:u64=0,th:u64=0,palette:u64=0,bank:u64=0,zbuf:u64=0,mode:u64=0,env:u64=0xffffffff,
+ commands:u64=0,unknown:u64=0
+}
+priv fn rgbUltra(c:u64)->u64 {
+ let v=((c&0xf800)<<8)|((c&0x7c0)<<5)|((c&62)<<2)
+ v|((v>>5)&0x070707)
+}
+priv fn rgbaUltra(v:u64)->u64 {((v>>16)&0xf800)|((v>>13)&0x7c0)|((v>>10)&62)|1}
+priv fn uhalf(s:Ultra,a:u64)->u64 {(uram(s,a)>>((2-(a&2))*8))&65535}
+priv fn uputHalf(mut s:Ultra,a:u64,v:u64) {
+ let n=(2-(a&2))*8
+ let x=(uram(s,a)&(0xffffffff^(65535<<n)))|((v&65535)<<n)
+ upoke(mut s,a,x)
+}
+priv fn dpPixel(mut s:Ultra,x:u64,y:u64,v:u64) {
+ let p=y*s.dp.width+x
+ if s.dp.size==3 {upoke(mut s,s.dp.image+p*4,v)}
+ else if s.dp.size==2 {uputHalf(mut s,s.dp.image+p*2,rgbaUltra(v))}
+}
+priv fn dpValue(s:Ultra,a:u64)->u64 {
+ if (s.io[35]&1)!=0 {s.sp[(a>>2)&1023].to_u64()} else {uram(s,a)}
+}
+priv fn dpTexel(s:Ultra,x:u64,y:u64)->u64 {
+ let w=if s.dp.tw==0 {s.dp.pitch} else {s.dp.tw}
+ let index=(if s.dp.th==0 {y} else {y%s.dp.th})*(if s.dp.pitch==1 {w} else {s.dp.pitch})+x%w
+ let a=s.dp.texture
+ if s.dp.depth==3 {return uram(s,a+index*4)}
+ if s.dp.depth==2 {
+  let v=uhalf(s,a+index*2)
+  if s.dp.format==3 {return (v>>8)*0x01010100+(v&255)}
+  return (rgbUltra(v)<<8)|((v&1)*255)
+ }
+ let b=ubyte(s,a+if s.dp.depth==1 {index} else {index/2})
+ if s.dp.format==3 && s.dp.depth==1 {return (b>>4)*0x11111100+(b&15)*17}
+ let v=if s.dp.depth==1 {b} else {((b>>((1-(index&1))*4))&15)*17}
+ if s.dp.format==2 {
+  let c=uhalf(s,s.dp.palette+2*(if s.dp.depth==1 {v} else {s.dp.bank*16+v/17}))
+  return (rgbUltra(c)<<8)|((c&1)*255)
+ }
+ if s.dp.format==3 {return (v/34)*0x24242400+((v/17)&1)*255}
+ v*0x01010101
+}
+priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
+ let left=(b>>14)&1023
+ let top=(b>>2)&1023
+ let add=if (s.dp.other&0x200000)!=0 {1u64} else {0}
+ let right=((a>>14)&1023)+add
+ let bottom=((a>>2)&1023)+add
+ let startX=if left<s.dp.x0 {s.dp.x0} else {left}
+ let startY=if top<s.dp.y0 {s.dp.y0} else {top}
+ let endX=if right>s.dp.x1 {s.dp.x1} else {right}
+ let endY=if bottom>s.dp.y1 {s.dp.y1} else {bottom}
+ if startX>=endX || startY>=endY {return}
+ s.drawWork+=(endX-startX)*(endY-startY)
+ if s.drawWork>32000000 {s.bad=true;return}
+ let du=wide16(d>>16)/if add==1 {4} else {1}
+ let dv=wide16(d&65535)
+ for y in startY..endY {
+  for x in startX..endX {
+   if op==54 {
+    if add!=0 {
+     let p=y*s.dp.width+x
+     if s.dp.size==3 {upoke(mut s,s.dp.image+4*p,s.dp.fill)}
+     else {uputHalf(mut s,s.dp.image+2*p,s.dp.fill>>((1-(p&1))*16))}
+    } else {let color=uBlend(s,x,y,s.dp.prim);dpPixel(mut s,x,y,color)}
+   } else {
+    let dx=(x-left).to_i64()
+    let dy=(y-top).to_i64()
+    let u=((wide16(c>>16)*32+du*(if op==36 {dx} else {dy}))>>5)
+    let v=((wide16(c&65535)*32+dv*(if op==36 {dy} else {dx}))>>5)
+    let id=(b>>24)&7
+    let color=if (s.dp.other&0x202000)==0x2000 && g.loaded {uFilter(s,g,id,u,v)} else {uSample(s,g,id,u,v)}
+    if (s.dp.other&0x200000)==0 && g.loaded {color=uCombine(s,g,color,0xffffffff);if uReject(s,g,color) {continue};color=uBlend(s,x,y,color)}
+    if (color&255)!=0 {dpPixel(mut s,x,y,color)}
+   }
+  }
+ }
+}
+priv fn dpEdge(v:u64)->i64 {if (v&0x80000000)!=0 {v.to_i64()-4294967296} else {v.to_i64()}}
+priv fn dpTriangle(mut s:Ultra,at:u64,op:u64) {
+ let a=dpValue(s,at)
+ let b=dpValue(s,at+4)
+ let y0=wide16(((b&16383)<<2))>>4
+ let ym=wide16(((b>>16)&16383)<<2)>>4
+ let y1=wide16((a&16383)<<2)>>4
+ let xl=dpEdge(dpValue(s,at+8))
+ let dl=dpEdge(dpValue(s,at+12))
+ let xh=dpEdge(dpValue(s,at+16))
+ let dh=dpEdge(dpValue(s,at+20))
+ let xm=dpEdge(dpValue(s,at+24))
+ let dm=dpEdge(dpValue(s,at+28))
+ let color=s.dp.prim
+ if (op&4)!=0 {
+  let rg=dpValue(s,at+32)
+  let ba=dpValue(s,at+36)
+  color=((rg&0xff0000)<<8)|((rg&255)<<16)|((ba>>8)&0xff00)|(ba&255)
+ }
+ let first=if y0<s.dp.y0.to_i64() {s.dp.y0} else {y0.to_u64()}
+ let last=if y1>s.dp.y1.to_i64() {s.dp.y1.to_i64()} else {y1}
+ if last<=first.to_i64() {return}
+ s.drawWork+=(last.to_u64()-first)*s.dp.x1
+ if s.drawWork>32000000 {s.bad=true;return}
+ for y in first..last.to_u64() {
+  let row=y.to_i64()
+  let major=(xh+dh*(row-y0))>>16
+  let minor=if row<ym {(xm+dm*(row-y0))>>16} else {(xl+dl*(row-ym))>>16}
+  let left=if major<minor {major} else {minor}
+  let right=if major>minor {major} else {minor}
+  if left<s.dp.x0.to_i64() {left=s.dp.x0.to_i64()}
+  if right>s.dp.x1.to_i64() {right=s.dp.x1.to_i64()}
+  if left<right {for x in left.to_u64()..right.to_u64() {dpPixel(mut s,x,y,color)}}
+ }
+}
+priv fn dpSetting(mut s:Ultra,op:u64,a:u64,b:u64) {
+ if op==63 {s.dp.image=b&0xffffff;s.dp.width=(a&1023)+1;s.dp.size=(a>>19)&3}
+ else if op==62 {s.dp.zbuf=b&0xffffff}
+ else if op==61 {s.dp.texture=b&0xffffff;s.dp.pitch=(a&1023)+1;s.dp.format=(a>>21)&7;s.dp.depth=(a>>19)&3;s.dp.tw=0;s.dp.th=0}
+ else if op==59 {s.dp.env=b}
+ else if op==55 {s.dp.fill=b}
+ else if op==58 {s.dp.prim=b}
+ else if op==47 {s.dp.other=a&0xffffff;s.dp.mode=b}
+ else if op==48 {s.dp.palette=s.dp.texture}
+ else if op==53 && (b>>24&7)==0 {s.dp.format=(a>>21)&7;s.dp.depth=(a>>19)&3;s.dp.bank=(b>>20)&15}
+ else if op==50 {
+  let l=(a>>14)&1023
+  let t=(a>>2)&1023
+  let r=(b>>14)&1023
+  let bot=(b>>2)&1023
+  if r>=l && bot>=t {s.dp.tw=r-l+1;s.dp.th=bot-t+1}
+ }
+ else if op==45 {s.dp.x0=(a>>14)&1023;s.dp.y0=(a>>2)&1023;s.dp.x1=(b>>14)&1023;s.dp.y1=(b>>2)&1023}
+ else if op==41 {s.irq|=32}
+ else if op!=0 && op!=38 && op!=39 && op!=40 {s.dp.unknown=op}
+}
+priv fn dpList(mut s:Ultra,end:u64) {
+ let g=UDraw{}
+ let at=s.io[34]&0xfffff8
+ let work:u64=0
+ while at<end && work<32768 && !s.bad {
+  let a=dpValue(s,at)
+  let b=dpValue(s,at+4)
+  let op=a>>24&63
+  let n:u64=8
+  if op>=8 && op<=15 {n=32+((op>>2)&1)*64+((op>>1)&1)*64+(op&1)*16}
+  if op==36 || op==37 {n=16}
+  if at+n>end {break}
+  if op==54 || op==36 || op==37 {
+   let c=dpValue(s,at+8)
+   let d=dpValue(s,at+12)
+   dpRect(mut s,g,a,b,c,d,op)
+  } else if op>=8 && op<=15 {dpTriangle(mut s,at,op)}
+  else {dpSetting(mut s,op,a,b)}
+  at+=n;s.dp.commands+=1;work+=1
+ }
+ s.io[34]=at
+}
+priv fn ultraVideo(mut s:Ultra) {
+ let fmt=s.io[128]&3
+ let base=s.io[129]&0xffffff
+ let pitch=s.io[130]&4095
+ if fmt<2 || pitch==0 {return}
+ let height=if pitch>=640 && (s.io[128]&64)!=0 {480u64} else if pitch>320 && pitch<640 {pitch*3/4} else {240}
+ for y in 0..240 {
+  let row=(y*height/240)*pitch
+  for x in 0..320 {
+   let index=row+x*pitch/320
+   let rgb=if fmt==3 {uram(s,base+index*4)>>8} else {rgbUltra(uhalf(s,base+index*2))}
+   s.pixels[y*320+x]=(0xff000000|rgb).to_u32()
+  }
+ }
+}

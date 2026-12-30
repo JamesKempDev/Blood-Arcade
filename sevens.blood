@@ -26,7 +26,7 @@ priv fn sevenGames(s:Seven)->Vec<u64> {
  let out=Vec.new<u64>()
  for i in 0..s.files.len() {
   let n=s.files[i].size
-  if (if s.files[i].name.lower().ends_with(".neo") {n>=4096 && n<=134217728} else if s.files[i].name.lower().ends_with(".gba") {n>=192 && n<=33554432} else {n>=8192 && n<=8388608}) && gameEnding(s.files[i].name.lower()) && !fileOf(s.files[i].name).starts_with(".") {out.push(i)}
+  if (if ultraExt(s.files[i].name.lower()) {n>=4100 && n<=67108864} else if s.files[i].name.lower().ends_with(".neo") {n>=4096 && n<=134217728} else if s.files[i].name.lower().ends_with(".gba") {n>=192 && n<=33554432} else {n>=8192 && n<=8388608}) && gameEnding(s.files[i].name.lower()) && !fileOf(s.files[i].name).starts_with(".") {out.push(i)}
  }
  out
 }

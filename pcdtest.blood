@@ -95,8 +95,8 @@ test "PC Engine discs are told apart and their choices kept" {
   let mine=Vec.new<u64>()
   for i in DEMOS..a.names.len() {if a.systems[i]=="PC Engine CD" {mine.push(i)}}
   assert mine.len()==2 && a.keys[mine[0]]!=a.keys[mine[1]]
-  assert a.systems[DEMOS-2]=="PC Engine CD" && onDisc(a,DEMOS-2)
-  mine.push(DEMOS-2)
+  assert a.systems[DEMOS-3]=="PC Engine CD" && onDisc(a,DEMOS-3)
+  mine.push(DEMOS-3)
   for i in mine {
    let s=Session{}
    assert startDisc(mut a,mut s,i) && s.pce.cd.bios.brief && !s.pce.cd.fast && s.pce.cd.mark==(if i<DEMOS {s.pce.fixed.disc.key.clone()} else {a.keys[i].clone()})

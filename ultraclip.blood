@@ -1,0 +1,68 @@
+namespace orbit
+
+// Keep the position in homogeneous coordinates until every edge crossing
+// the eye or frustum has been split. UVs and shade are linear here.
+priv fn uDistance(p:UVertex,plane:u64)->f64 {
+ if plane==0 {p.cw-0.00001}
+ else if plane==1 {p.cw+p.cz} else if plane==2 {p.cw-p.cz}
+ else if plane==3 {p.cw+p.cx} else if plane==4 {p.cw-p.cx}
+ else if plane==5 {p.cw+p.cy} else {p.cw-p.cy}
+}
+priv fn uIntersect(a:UVertex,b:UVertex,t:f64)->UVertex {
+ let f=1.0-t
+ let rgba:u64=0
+ for j in 0..4 {
+  let shift=j*8
+  let v=((a.color>>shift)&255).to_f64()*f+((b.color>>shift)&255).to_f64()*t
+  rgba|=(v+0.5).to_u64()<<shift
+ }
+ UVertex{cx:a.cx*f+b.cx*t,cy:a.cy*f+b.cy*t,cz:a.cz*f+b.cz*t,cw:a.cw*f+b.cw*t,
+  u:(a.u.to_f64()*f+b.u.to_f64()*t).to_i64(),v:(a.v.to_f64()*f+b.v.to_f64()*t).to_i64(),color:rgba,valid:true}
+}
+priv fn uScreen(g:UDraw,p:UVertex)->UVertex {
+ let q=p.clone()
+ if q.cw<=0.0 {q.valid=false;return q}
+ q.inv=1.0/q.cw
+ q.x=(g.cx+g.sx*q.cx*q.inv).to_i64()
+ q.y=(g.cy-g.sy*q.cy*q.inv).to_i64()
+ q.z=((1.0+q.cz*q.inv)*32760.0).to_i64()
+ q
+}
+priv fn uClip(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
+ let polygon:Vec<UVertex> = [a.clone(),b.clone(),c.clone()]
+ let temp:Vec<UVertex> = []
+ for k in 0..7 {
+  let mask=1u64<<k
+  if ((a.outside|b.outside|c.outside)&mask)==0 {continue}
+  let prev=polygon[polygon.len()-1].clone()
+  let d=uDistance(prev,k)
+  temp.clear()
+  for cur in polygon {
+   let e=uDistance(cur,k)
+   if (d<0.0)!=(e<0.0) {temp.push(uIntersect(prev,cur,d/(d-e)))}
+   if e>=0.0 {temp.push(cur.clone())}
+   prev=cur.clone();d=e
+  }
+  if temp.len()<3 {return}
+  let old=std.mem.replace(mut polygon,move temp)
+  temp=move old
+ }
+ let base=uScreen(g,polygon[0])
+ let prev=uScreen(g,polygon[1])
+ for i in 2..polygon.len() {
+  let next=uScreen(g,polygon[i])
+  if base.valid && prev.valid && next.valid {uRaster(mut s,mut g,base,prev,next)}
+  prev=move next
+ }
+}
+priv fn uFog(color:u64,fog:u64,factor:i64)->u64 {
+ if factor<=0 {return color}
+ if factor>=255 {return (fog&0xffffff00)|(color&255)}
+ let f=factor.to_u64()
+ let result=color&255
+ for i in 1..4 {
+  let k=8*i
+  result|=((((color>>k)&255)*(255-f)+((fog>>k)&255)*f+127)/255)<<k
+ }
+ result
+}

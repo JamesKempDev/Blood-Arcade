@@ -1,0 +1,70 @@
+namespace orbit
+// One private battery file per game. Keep all media in disjoint regions
+// so changing the selected accessory never replaces another device's data.
+const U_FLASH:u64=34816
+const U_PAK:u64=165888
+const U_SAVE:u64=231424
+@derive(std.Json)
+priv struct UltraStore {
+ flash:bool=false,mode:u64=0,page:u64=0,status:u64=0x11118004,
+ latch:Vec<u8> = [],pak:bool=false,large:bool=false
+}
+priv fn pakCrc(v:Vec<u8>,at:u64)->u8 {
+ let crc:u64=0
+ for i in 0..32 {
+  crc^=v[at+i].to_u64()
+  for _ in 0..8 {
+   let tap=if (crc&128)!=0 {133u64} else {0}
+   crc=((crc<<1)&255)^tap
+  }
+ }
+ crc.to_u8()
+}
+priv fn pakTransfer(mut s:Ultra,channel:u64,src:u64,dst:u64,write:bool) {
+ let address=ngWord(s.pif,src+1)&0xffe0
+ let at=U_PAK+channel*32768+(address&32767)
+ if write {
+  if address<32768 {
+   for i in 0..32 {s.save[at+i]=s.pif[src+3+i]}
+   s.dirty=true
+  }
+  s.pif[dst]=pakCrc(s.pif,src+3)
+ } else {
+  for i in 0..32 {s.pif[dst+i]=if address<32768 {s.save[at+i]} else {0}}
+  s.pif[dst+32]=pakCrc(s.pif,dst)
+ }
+}
+priv fn flashCommand(mut s:Ultra,v:u64) {
+ let cmd=v>>24
+ s.store.flash=true
+ if cmd==0x4b {s.store.page=(v&1023)*128}
+ else if cmd==0x78 {s.store.mode=1;s.store.status=0x11118008}
+ else if cmd==0x3c {s.store.mode=2;s.store.status=0x11118008}
+ else if cmd==0xa5 {s.store.mode=3;s.store.page=(v&1023)*128;s.store.status=0x11118004}
+ else if cmd==0xb4 {s.store.mode=4}
+ else if cmd==0xe1 {s.store.mode=5;s.store.status=0x11118001}
+ else if cmd==0xf0 {s.store.mode=0}
+ else if cmd==0xd2 {
+  let mode=s.store.mode
+  if mode==1 || mode==2 {
+   let first=if mode==2 {0u64} else {s.store.page}
+   let size=if mode==2 {131072u64} else {128}
+   for i in 0..size {s.save[U_FLASH+first+i]=255}
+   s.dirty=true
+  } else if mode==3 {
+   for i in 0..128 {
+    s.save[U_FLASH+s.store.page+i]&=s.store.latch[i]
+    s.store.latch[i]=255
+   }
+   s.dirty=true
+  }
+  s.store.mode=5
+ }
+}
+priv fn flashByte(s:Ultra,offset:u64)->u64 {
+ if s.store.mode!=0 {
+  let word=if (offset&4)==0 {s.store.status} else {0x00c2001e}
+  return (word>>(24-(offset&3)*8))&255
+ }
+ s.save[U_FLASH+(offset&131071)].to_u64()
+}
