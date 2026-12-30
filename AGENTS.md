@@ -2,10 +2,11 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7.5, 30 December 2026)
+## Where things stand (0.21.7.6, 30 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
-- 0.21.7.5 makes Conker's Bad Fur Day start (ultrabright.blood holds its graphics program) and draws raw lists of the display processor in full quality (ultraraw.blood). The user's next wish is to make the exact route, a game's own graphics program on the signal processor, fast and as accurate as possible.
+- 0.21.7.6 adds **F4 → Exact graphics** for the Nintendo 64: the game's own graphics program runs on the signal processor (ultrafast.blood) and ultraexact.blood draws with the console's arithmetic. Full accuracy is the user's goal, so read the list of what is missing in CLAUDE.md.
+- 0.21.7.5 makes Conker's Bad Fur Day start (ultrabright.blood holds its graphics program) and draws raw lists of the display processor in full quality (ultraraw.blood).
 - 0.21.7.4 follows graphics programs that do not cut at the near plane (uNearCut), which brings back the backdrop of Perfect Dark's menus, and shows all lines of European pictures.
 - 0.21.7.3 makes Banjo-Kazooie, Paper Mario, Majora's Mask and Perfect Dark start and gives Star Fox 64 its brightness. What each security chip leaves behind matters. See CLAUDE.md.
 - 0.21.7.2 adds the caches and 64-bit addresses of the N64 processor (ultracache.blood). Addresses in pc and the control registers are full 64-bit numbers now. Read its section in CLAUDE.md first.

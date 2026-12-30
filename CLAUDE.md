@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.5**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.6**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -107,6 +107,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | ultratime.blood, ultrasprite.blood | What is still under way (controllers, transfers, sound buffers), telling graphics programs apart and the sprite program |
 | ultrasp.blood, ultraaudio.blood | Nintendo 64 signal processor and recognised sound tasks |
 | ultragfx.blood, ultraclip.blood, ultrapipe.blood, ultratile.blood, ultrapacket.blood, ultradp.blood | Nintendo 64 display lists and shapes, clipping, pixels, texture memory, embedded triangles, display processor and finished picture |
+| ultrafast.blood, ultraexact.blood | Quick path of the Nintendo 64 signal processor, drawing with the console's own arithmetic |
 | ultraraw.blood, ultrabright.blood | Lists made by a game's own graphics program, the graphics program of Conker's Bad Fur Day |
 | ultrasave.blood, ultrastate.blood, ultrademo.blood, ultratest.blood, ultramore.blood | Nintendo 64 save chips, snapshots, the Ion Run demo, tests |
 | diagnostics.blood, regression.blood | Reports, input recordings and their replay, and runs of many games in a row |
@@ -688,9 +689,22 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - 345 of the 346 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine. No other commercial game was run with this version, although the texture and blending fixes reach all of them.
 - The user asked on 30 December 2026 to make the exact route faster next and to aim for full accuracy, before the sound work of 0.21.8.
 
+### 0.21.7.6 the exact route
+
+- The user wants the most accurate emulation possible. **F4 → Exact graphics** (PadChoice.tap 1 for a Nintendo 64 game, s.exact) leaves every task to the signal processor. It is off at the start. main.blood sets s.exact in every frame, and a snapshot carries it so that replays agree.
+- ultrafast.blood: spRun is to spStep what uRun is to uCachedStep. It returns early after a port was used, as that may stop the program or start a transfer. A test runs random programs through both. spPick holds the sums and comparisons that spMathAll describes.
+- ultraexact.blood draws all lists of the display processor in one and two cycle mode, also on the usual route when a game's program is not known. Fill and copy mode still go to dpShape and dpRect. Facts come from chapter 15 of the Nintendo 64 Programming Manual, the n64brew wiki and the fast64 notes. No emulator source was read.
+- What it does as the console: nine bit colours in the combiner (256 is one, up to 383 counts as 255, more as 0), five bit weights in the blender without holding the sum, both blender cycles, eight samples of coverage for a pixel in a checkerboard, coverage in memory, depth of 14 bits with a slope of 4 bits and the Nearer, Farther and InFront tests.
+- s.hidden stands for the ninth bits of the memory, two for a half word, with a sum of the half word so that a write by the processor is noticed. Snapshots leave it out, so the first picture after loading can differ at edges.
+- Still missing for full accuracy: the order of bytes in texture memory (ours is by lines), the console's table for perspective, colours at the first covered sample, depth between crossing shapes, noise, dithered alpha, colour keys, K0 to K3, the time drawing takes, and the edge filter of the picture output, which only looks at the lowest coverage bit.
+- Compared in stills with the usual route: Banjo-Kazooie, Star Fox 64, Paper Mario, Majora's Mask and Perfect Dark from cold starts (1,200 to 3,000 frames). All drew correctly in those scenes. There was no console picture to compare with, so exact is what the documents say and not a measured match. The user allowed these games for this work, and the copies were deleted. Ask again for any other game.
+- Per frame over the first 500, on the build machine, usual and exact: Banjo-Kazooie 12.6 and 15.1 ms, Star Fox 64 8.4 and 6.9, Paper Mario 2.8 and 4.3, Majora's Mask 10.3 and 11.8. The figures swing by a quarter between runs. Single frames take up to 60 ms.
+- The Windows release is built with a profile (--pgo use=FILE), which made the Linux build 10 to 20% faster. The profile comes from a headless build (--pgo generate=DIR) that ran the games both ways and is not in the repo. A plain build is correct, only slower. The compiler drops the profile of functions whose code differs on Windows, spRun among them.
+- 350 of the 351 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.5-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.6-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

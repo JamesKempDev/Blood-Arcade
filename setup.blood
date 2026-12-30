@@ -29,7 +29,8 @@ pub fn wantsPal(s:Setup,w:Wanted)->bool {if s.tv==0 {w.pal} else {s.tv==2}}
 // Later choices have a file of their own, as older versions would refuse new
 // fields in the other one. For the pad of a Mega Drive game 1 is six buttons
 // and 2 is three, and for a PC Engine game six and two. For FM sound and the
-// multitap 1 is on and 2 is off.
+// multitap 1 is on and 2 is off. For a Nintendo 64 game tap 1 means that its
+// own graphics program draws (the exact route).
 @derive(std.Json)
 pub struct PadChoice {key:str="",pad:u64=0,fm:u64=0,tap:u64=0}
 pub fn padPath()->str {"more.local.json"}

@@ -525,6 +525,11 @@ priv fn uTask(mut s:Ultra)->bool {
  s.taskCount+=1
  if s.taskCount>256 {s.bad=true;return false}
  let data=s.sp[1014].to_u64()&0x7fffff
+ // The exact route leaves every program to the signal processor.
+ if s.exact {
+  if kind==1 {s.graphics+=1} else {s.metrics.audioSp+=1}
+  return false
+ }
  let program=if kind==1 {uProgram(s,data)} else {9}
  if program<9 {
   s.graphics+=1;uDisplay(mut s,start,program)

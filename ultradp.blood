@@ -178,7 +178,7 @@ priv fn dpSetting(mut s:Ultra,op:u64,a:u64,b:u64) {
  else if op==45 {s.dp.x0=(a>>14)&1023;s.dp.y0=(a>>2)&1023;s.dp.x1=(b>>14)&1023;s.dp.y1=(b>>2)&1023}
  else if op==41 {s.irq|=32}
  // Constants of the combiner. Nine bits, of which the highest is a sign.
- else if op==44 {s.dp.k4=dpConstant(b>>9);s.dp.k5=dpConstant(b)}
+ else if op==44 {s.dp.k4=(b>>9)&511;s.dp.k5=b&511}
  else if op==42 {
   s.dp.keyAt=(s.dp.keyAt&0xff0000ff)|((b>>8)&0xff0000)|(b&0xff00)
   s.dp.keyBy=(s.dp.keyBy&0xff0000ff)|(b&0xff0000)|((b&255)<<8)

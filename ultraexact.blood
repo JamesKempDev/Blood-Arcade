@@ -1,0 +1,384 @@
+namespace orbit
+
+// The display processor with the console's own arithmetic. Colours carry nine
+// bits in the combiner, weights five bits in the blender, and every pixel
+// knows how many of its eight samples a shape covers. The sums come from the
+// Nintendo 64 Programming Manual and published notes on the hardware.
+// Four channels share one number here, sixteen bits for each, red first.
+priv struct XMode {
+ zTest:bool=false,zWrite:bool=false,zFixed:bool=false,kind:u64=0,aa:bool=false,force:bool=false,reads:bool=false,
+ onCover:bool=false,dest:u64=0,times:bool=false,cover:bool=false,limit:bool=false,noise:bool=false,least:u64=0,
+ two:bool=false,p1:u64=0,a1:u64=0,m1:u64=0,b1:u64=0,p2:u64=0,a2:u64=0,m2:u64=0,b2:u64=0,
+ fog:u64=0,blend:u64=0,dither:u64=3,size:u64=2,direct:bool=false
+}
+@inline
+priv fn xSpread(v:u64)->u64 {((v&0xff000000)<<24)|((v&0xff0000)<<16)|((v&0xff00)<<8)|(v&255)}
+@inline
+@overflow(wrap)
+priv fn xAll(v:u64)->u64 {v*0x0001000100010001}
+// Nine bits from 384 on stand for numbers below zero, for the factor from 256.
+@inline
+@overflow(wrap)
+priv fn xSide(v:u64)->i64 {let n=(v&511).to_i64();if n>=384 {n-512} else {n}}
+@inline
+@overflow(wrap)
+priv fn xFactor(v:u64)->i64 {let n=(v&511).to_i64();if n>=256 {n-512} else {n}}
+@inline
+@overflow(wrap)
+priv fn xMix(a:u64,b:u64,c:u64,d:u64)->u64 {
+ ((((xSide(a)-xSide(b))*xFactor(c)+xSide(d)*256+128)>>8)&511).to_u64()
+}
+@overflow(wrap)
+priv fn xCycle(src:[u64;20],m:UMix)->u64 {
+ let d=src[m.d]
+ let rgb=d&0x01ff01ff01ff0000
+ if m.form!=0 {
+  let a=src[m.a]
+  let c=src[m.c]
+  if m.form==1 && ((a|c)&0x0100010001000000)==0 {
+   rgb=((((a>>48)*(c>>48)+128)>>8)<<48)|(((((a>>32)&255)*((c>>32)&255)+128)>>8)<<32)|(((((a>>16)&255)*((c>>16)&255)+128)>>8)<<16)
+  } else {
+   let b=src[m.b]
+   rgb=(xMix(a>>48,b>>48,c>>48,d>>48)<<48)|(xMix(a>>32,b>>32,c>>32,d>>32)<<32)|(xMix(a>>16,b>>16,c>>16,d>>16)<<16)
+  }
+ }
+ let alpha=src[m.ad]&511
+ if !m.flat {alpha=xMix(src[m.aa],src[m.ab],src[m.ac],alpha)}
+ rgb|alpha
+}
+// Up to 383 is too bright, and beyond that too dark.
+@inline
+priv fn xHold(v:u64)->u64 {if v<256 {v} else if v<384 {255} else {0}}
+@inline
+priv fn xClamp(v:u64)->u64 {
+ if (v&0x0100010001000100)==0 {return v}
+ (xHold((v>>48)&511)<<48)|(xHold((v>>32)&511)<<32)|(xHold((v>>16)&511)<<16)|xHold(v&511)
+}
+// The memory of the console has a ninth bit for each byte. This holds the two
+// that belong to a half word, and a sum that tells whether the processor has
+// written there since. Its own writes repeat the lowest bit.
+@inline
+@overflow(wrap)
+priv fn xSum(v:u64)->u64 {((v*40503)>>10)&63}
+@inline
+priv fn xExtra(s:Ultra,at:u64,v:u64)->u64 {
+ let h=s.hidden[(at>>1)&0x3fffff].to_u64()
+ if (h>>2)==xSum(v) && h!=0 {h&3} else if (v&1)!=0 {3} else {0}
+}
+@inline
+priv fn xKeep(mut s:Ultra,at:u64,v:u64,extra:u64) {
+ uputHalf(mut s,at,v)
+ s.hidden[(at>>1)&0x3fffff]=((xSum(v)<<2)|extra).to_u8()
+}
+priv fn xMode(s:Ultra,g:UDraw)->XMode {
+ let o=s.dp.mode
+ let m=XMode{
+  zTest:(o&16)!=0,zWrite:(o&32)!=0,zFixed:(o&4)!=0,kind:(o>>10)&3,aa:(o&8)!=0,force:(o&0x4000)!=0,reads:(o&64)!=0,
+  onCover:(o&128)!=0,dest:(o>>8)&3,times:(o&0x1000)!=0,cover:(o&0x2000)!=0,limit:(o&1)!=0,noise:(o&2)!=0,least:g.blend&255,
+  two:((s.dp.other>>20)&3)==1,p1:(o>>30)&3,a1:(o>>26)&3,m1:(o>>22)&3,b1:(o>>18)&3,p2:(o>>28)&3,a2:(o>>24)&3,m2:(o>>20)&3,b2:(o>>16)&3,
+  fog:xSpread(g.fog),blend:xSpread(g.blend),dither:(s.dp.other>>6)&3,size:s.dp.size
+ }
+ if !m.two {m.p2=m.p1;m.a2=m.a1;m.m2=m.m1;m.b2=m.b1}
+ // Nothing here depends on what is in the picture already.
+ m.direct=!m.force && !m.aa && !m.onCover && !m.two && m.p2==0
+ m
+}
+@inline
+@overflow(wrap)
+priv fn xWeigh(p:u64,a:u64,m:u64,b:u64)->u64 {
+ // Sums are cut to eight bits, not held at the brightest.
+ (((p&0x00ff00ff00ff0000)*a+(m&0x00ff00ff00ff0000)*b)>>5)&0x00ff00ff00ff0000
+}
+@overflow(wrap)
+priv fn xShare(p:u64,a:u64,m:u64,b:u64)->u64 {
+ let n=a+b
+ if n==0 {return p}
+ let red=(((p>>48)&255)*a+((m>>48)&255)*b)/n
+ let green=(((p>>32)&255)*a+((m>>32)&255)*b)/n
+ let blue=(((p>>16)&255)*a+((m>>16)&255)*b)/n
+ ((red&255)<<48)|((green&255)<<32)|((blue&255)<<16)
+}
+// Depth takes 14 bits in memory, and its slope the highest set bit in 4.
+@overflow(wrap)
+priv fn xSlope(v:u64)->u64 {
+ let n:u64=0
+ let k=if v>65535 {65535} else {v}
+ while k>1 {k=k>>1;n+=1}
+ n
+}
+// Which of the two samples in each of the four parts of a line are covered.
+@overflow(wrap)
+priv fn xSamples(l:[i64;4],r:[i64;4],x:i64)->u64 {
+ let at=x*8
+ let n:u64=0
+ for i in 0..4 {
+  let c=at+((i&1)*2).to_i64()
+  if c>=l[i] && c<r[i] {n+=1}
+  if c+4>=l[i] && c+4<r[i] {n+=1}
+ }
+ n
+}
+priv struct XShape {
+ top:i64=0,mid:i64=0,bottom:i64=0,xh:i64=0,dh:i64=0,xm:i64=0,dm:i64=0,xl:i64=0,dl:i64=0,left:bool=true,
+ base:[i64;8]=[0;8],right:[i64;8]=[0;8],along:[i64;8]=[0;8],down:[i64;8]=[0;8],z:[i64;4]=[0;4],
+ shaded:bool=false,textured:bool=false,straight:bool=false,tile:u64=0,levels:u64=0
+}
+@overflow(wrap)
+priv fn xTriangle(mut s:Ultra,mut g:UDraw,w:Vec<u64>) {
+ let v=XShape{
+  shaded:(w[0]&0x04000000)!=0,textured:(w[0]&0x02000000)!=0,left:(w[0]&0x00800000)!=0,
+  tile:(w[0]>>16)&7,levels:(w[0]>>19)&7,straight:(s.dp.other&0x80000)==0,
+  top:wide16((w[1]&16383)<<2)>>2,mid:wide16(((w[1]>>16)&16383)<<2)>>2,bottom:wide16((w[0]&16383)<<2)>>2,
+  xh:dpEdge(w[4]),dh:dpEdge(w[5]),xm:dpEdge(w[6]),dm:dpEdge(w[7]),xl:dpEdge(w[2]),dl:dpEdge(w[3])
+ }
+ for group in 0..2 {
+  if group==0 && !v.shaded || group==1 && !v.textured {continue}
+  let from=if group==1 && v.shaded {24u64} else {8}
+  for j in 0..4 {
+   let k=group*4+j
+   v.base[k]=uCoeff(w,from,j)
+   v.right[k]=uCoeff(w,from+2,j)
+   v.along[k]=uCoeff(w,from+8,j)
+   v.down[k]=uCoeff(w,from+10,j)
+  }
+ }
+ if (w[0]&0x01000000)!=0 {
+  let from=8+(if v.shaded {16u64} else {0})+(if v.textured {16u64} else {0})
+  for j in 0..4 {v.z[j]=dpEdge(w[from+j])}
+ }
+ xDraw(mut s,mut g,v)
+}
+// A rectangle is a shape with upright edges.
+@overflow(wrap)
+priv fn xRect(mut s:Ultra,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
+ let x0=((b>>12)&4095).to_i64()
+ let x1=((a>>12)&4095).to_i64()
+ let v=XShape{
+  top:(b&4095).to_i64(),bottom:(a&4095).to_i64(),mid:(a&4095).to_i64(),
+  xh:x0<<14,xm:x1<<14,xl:x1<<14,textured:op!=54,straight:true,tile:(b>>24)&7
+ }
+ if op!=54 {
+  v.base[4]=wide16(c>>16)<<16;v.base[5]=wide16(c&65535)<<16
+  let du=wide16(d>>16)<<11
+  let dv=wide16(d&65535)<<11
+  if op==36 {v.right[4]=du;v.along[5]=dv;v.down[5]=dv}
+  else {v.right[5]=dv;v.along[4]=du;v.down[4]=du}
+ }
+ xDraw(mut s,mut g,v)
+}
+@overflow(wrap)
+priv fn xDraw(mut s:Ultra,mut g:UDraw,v:XShape) {
+ let first=v.top>>2
+ let last=(v.bottom+3)>>2
+ if first<s.dp.y0.to_i64() {first=s.dp.y0.to_i64()}
+ if last>s.dp.y1.to_i64() {last=s.dp.y1.to_i64()}
+ if last<=first || s.dp.width==0 {return}
+ if s.hidden.len()!=4194304 {s.hidden=Vec.filled<u8>(4194304,0)}
+ let m=xMode(s,g)
+ g.levels=v.levels
+ g.tex=v.textured
+ let pipe=uPipe(s,mut g,v.tile,v.textured,false)
+ let src=[0u64;20]
+ src[3]=xSpread(s.dp.prim);src[5]=xSpread(s.dp.env);src[6]=xAll(256)
+ src[11]=xAll(s.dp.prim&255);src[13]=xAll(s.dp.env&255);src[15]=xAll(s.dp.primLod)
+ src[16]=xAll(s.dp.k4);src[17]=xAll(s.dp.k5);src[18]=xSpread(s.dp.keyAt);src[19]=xSpread(s.dp.keyBy)
+ let none=g.mux0==0 && g.mux1==0
+ let swap=pipe.second && pipe.cycles
+ let used=pipe.used
+ // The slope of the depth, in the steps of the picture's own depth.
+ let dz=if m.zFixed {g.primDepth&0xffff} else {
+  (((if v.z[1]<0 {0-v.z[1]} else {v.z[1]})>>16)+((if v.z[3]<0 {0-v.z[3]} else {v.z[3]})>>16)).to_u64()
+ }
+ let slope=xSlope(dz)
+ let deepAt=uPrimitiveZ(g)
+ let wide=v.right
+ let line=v.top>>2
+ let l=[0i64;4]
+ let r=[0i64;4]
+ let x0=s.dp.x0.to_i64()
+ let x1=s.dp.x1.to_i64()
+ if x1>s.dp.width.to_i64() {x1=s.dp.width.to_i64()}
+ for yy in first..last {
+  let least:i64=0x7fffffff
+  let most:i64=0-0x7fffffff
+  let inner:i64=0-0x7fffffff
+  let outer:i64=0x7fffffff
+  for i in 0..4 {
+   let t=yy*4+i.to_i64()
+   l[i]=0x7fffffff;r[i]=0-0x7fffffff
+   if t>=v.top && t<v.bottom {
+    let major=v.xh+((v.dh*(t-line*4))>>2)
+    let minor=if t<v.mid {v.xm+((v.dm*(t-line*4))>>2)} else {v.xl+((v.dl*(t-v.mid))>>2)}
+    let from=((if v.left {major} else {minor})+0x1fff)>>13
+    let to=((if v.left {minor} else {major})+0x1fff)>>13
+    if from<to {l[i]=from;r[i]=to}
+   }
+   if l[i]<least {least=l[i]}
+   if r[i]>most {most=r[i]}
+   if l[i]>inner {inner=l[i]}
+   if r[i]<outer {outer=r[i]}
+  }
+  if least>=most {continue}
+  let from=least>>3
+  let to=(most+7)>>3
+  if from<x0 {from=x0}
+  if to>x1 {to=x1}
+  if to<=from {continue}
+  // From here to there all eight samples count.
+  let whole=(inner+7)>>3
+  let half=outer>>3
+  let span=(to-from).to_u64()
+  if span>g.budget {g.budget=0;return}
+  g.budget-=span;s.drawWork+=span
+  if s.drawWork>32000000 {s.bad=true;return}
+  let dy=yy-line
+  let dx=(from<<16)-((v.xh+v.dh*dy)&(0-65536))
+  let cur=[0i64;8]
+  for j in 0..8 {cur[j]=v.base[j]+v.along[j]*dy+(wide[j]*(dx>>16))}
+  let zz=v.z[0]+v.z[2]*dy+v.z[1]*(dx>>16)
+  let y=yy.to_u64()
+  let row=y*s.dp.width
+  for xx in from..to {
+   let x=xx.to_u64()
+   let n=xx-from
+   let count=if xx>=whole && xx<half {8u64} else {xSamples(l,r,xx)}
+   if count==0 {continue}
+   // Without edges smoothed, the first sample decides.
+   if !m.aa && count<8 {if !(xx*8>=l[0] && xx*8<r[0]) {continue}}
+   let deep=if m.zFixed {deepAt} else {(zz+n*v.z[1])>>13}
+   if deep<0 {deep=0} else if deep>262143 {deep=262143}
+   let zAt=s.dp.zbuf+2*(row+x)
+   let nearer=true
+   let farther=true
+   let front=true
+   if m.zTest {
+    let raw=uhalf(s,zAt)
+    let old=depthOpen(raw>>2).to_i64()
+    let behind=(1u64<<(((raw&3)<<2)|xExtra(s,zAt,raw)))
+    // Near depths are stored in coarser steps than their slope may be.
+    let step=16u64>>(raw>>13)
+    if behind<step {behind=step}
+    let gap=((if behind>dz {behind} else {dz})<<3).to_i64()
+    let empty=old>=0x3ffff
+    nearer=empty || deep-gap<=old
+    farther=empty || deep+gap>=old
+    front=empty || deep<old
+    if m.kind==3 {if empty || !nearer || !farther {continue}}
+    else if m.kind==2 {if !front {continue}}
+    else if !nearer {continue}
+   }
+   if v.textured {
+    let tu=cur[4]+n*wide[4]
+    let tv=cur[5]+n*wide[5]
+    let su=tu>>16
+    let sv=tv>>16
+    if !v.straight {
+     let q=(cur[6]+n*wide[6]).to_f64()
+     if q<1.0 {q=1.0}
+     let rcp=1.0/q
+     let fu=tu.to_f64()*32768.0*rcp
+     let fv=tv.to_f64()*32768.0*rcp
+     if pipe.lod && (n&7)==0 {
+      let ax=fabs(wide[4].to_f64()*32768.0-fu*wide[6].to_f64())
+      let bx=fabs(wide[5].to_f64()*32768.0-fv*wide[6].to_f64())
+      let ay=fabs(v.down[4].to_f64()*32768.0-fu*v.down[6].to_f64())
+      let by=fabs(v.down[5].to_f64()*32768.0-fv*v.down[6].to_f64())
+      let i=if ax>bx {ax} else {bx}
+      let o=if ay>by {ay} else {by}
+      pipeLevel(g,mut pipe,(if i>o {i} else {o})*rcp)
+      src[14]=xAll(pipe.src[14]&255)
+     }
+     su=fu.to_i64();sv=fv.to_i64()
+    }
+    let t0=if pipe.raw {dpTexel(s,((su>>5)&4095).to_u64(),((sv>>5)&4095).to_u64())} else if pipe.filter {tapFilter(s,mut g,mut pipe.near,su,sv)} else {tapPoint(s,mut g,pipe.near,su,sv)}
+    src[1]=xSpread(t0);src[2]=src[1]
+    if pipe.second {src[2]=xSpread(if pipe.filter {tapFilter(s,mut g,mut pipe.far,su,sv)} else {tapPoint(s,mut g,pipe.far,su,sv)})}
+    if (used&0x600)!=0 {src[9]=xAll(src[1]&255);src[10]=xAll(src[2]&255)}
+   }
+   let shade:u64=0
+   if v.shaded {
+    shade=(uTint(cur[0]+n*wide[0])<<48)|(uTint(cur[1]+n*wide[1])<<32)|(uTint(cur[2]+n*wide[2])<<16)|uTint(cur[3]+n*wide[3])
+    src[4]=shade
+    if (used&0x1000)!=0 {src[12]=xAll(shade&255)}
+   }
+   let color=if none {if v.textured {src[1]} else if v.shaded {shade} else {src[3]}} else {
+    if pipe.cycles {
+     src[0]=xCycle(src,pipe.one)
+     if (used&0x100)!=0 {src[8]=xAll(src[0]&511)}
+     if swap {
+      // In the second cycle the two textures change places.
+      let t=src[1];src[1]=src[2];src[2]=t
+      let k=src[9];src[9]=src[10];src[10]=k
+     }
+    }
+    xCycle(src,pipe.two)
+   }
+   color=xClamp(color)
+   // Coverage and alpha can stand in for each other.
+   let alpha=color&255
+   let cover=count
+   if m.times {
+    alpha=(alpha+(alpha>>7))*count
+    alpha=(alpha+4)>>3
+    cover=alpha>>5
+    if alpha>255 {alpha=255}
+   }
+   if m.cover && !m.times {alpha=if count==8 {255} else {count*32}}
+   else if m.cover {alpha=if cover>=8 {255} else {cover*32}}
+   if m.limit {
+    if m.noise {
+     let cell=((y&3)<<2)|(x&3)
+     if (color&255)<(((0x5d7f91b36e4ca280u64>>(cell*4))&15)*16+8) {continue}
+    } else if (color&255)<m.least {continue}
+   }
+   if cover==0 {continue}
+   let at=s.dp.image+(if m.size==3 {4*(row+x)} else if m.size==2 {2*(row+x)} else {row+x})
+   let under:u64=0
+   let kept:u64=7
+   let have:u64=0
+   if !m.direct {
+    if m.size==2 {
+     have=uhalf(s,at)
+     under=xSpread(((have&0xf800)<<16)|((have&0x7c0)<<13)|((have&62)<<10))
+     if m.reads {kept=((have&1)<<2)|xExtra(s,at,have)}
+    } else if m.size==3 {
+     have=uram(s,at)
+     under=xSpread(have)&0x00ff00ff00ff0000
+     if m.reads {kept=(have>>5)&7}
+    } else {have=ubyte(s,at);under=xSpread(have*0x01010100)}
+   }
+   let over=((cover+kept)&8)!=0
+   if m.zTest && m.kind<2 && over && !front {continue}
+   if m.two {
+    let p=if m.p1==1 {under} else if m.p1==2 {m.blend} else if m.p1==3 {m.fog} else {color}
+    let q=if m.m1==1 {under} else if m.m1==2 {m.blend} else if m.m1==3 {m.fog} else {color}
+    let a=if m.a1==1 {(m.fog&255)>>3} else if m.a1==2 {(shade&255)>>3} else if m.a1==3 {0} else {alpha>>3}
+    let b=if m.b1==1 {kept<<2} else if m.b1==2 {31} else if m.b1==3 {0} else {31-a}
+    // A colour mixed with itself stays as it is.
+    if m.p1!=m.m1 || m.b1!=0 {color=xWeigh(p,a,q,b+1)|(color&255)}
+   }
+   let mixes=m.force || !over && m.aa && farther
+   let p=if m.p2==1 {under} else if m.p2==2 {m.blend} else if m.p2==3 {m.fog} else {color}
+   let final=p
+   if mixes || m.onCover && !over {
+    let q=if m.m2==1 {under} else if m.m2==2 {m.blend} else if m.m2==3 {m.fog} else {color}
+    if m.onCover && !over {final=q}
+    else if !(m.b2==0 && m.a2==0 && alpha==255) {
+     let a=if m.a2==1 {(m.fog&255)>>3} else if m.a2==2 {(shade&255)>>3} else if m.a2==3 {0} else {alpha>>3}
+     let b=if m.b2==1 {kept<<2} else if m.b2==2 {31} else if m.b2==3 {0} else {31-a}
+     final=if m.force {xWeigh(p,a,q,b+1)} else {xShare(p,a,q,b+1)}
+    }
+   }
+   let left=if m.dest==0 {if mixes {if over {7} else {(cover+kept)&7}} else {cover-1}} else if m.dest==1 {(cover+kept)&7} else if m.dest==2 {7} else {kept}
+   if m.size==2 {
+    let red=(final>>48)&255
+    let green=(final>>32)&255
+    let blue=(final>>16)&255
+    let out=(rgbaDither((red<<24)|(green<<16)|(blue<<8)|255,x,y,m.dither)&0xfffe)|(left>>2)
+    xKeep(mut s,at,out,left&3)
+   } else if m.size==3 {upoke(mut s,at,(((final>>48)&255)<<24)|(((final>>32)&255)<<16)|(((final>>16)&255)<<8)|(left<<5))}
+   else if m.size==1 {uput(mut s,at,final>>48)}
+   if m.zWrite {xKeep(mut s,zAt,(depthPack(deep.to_u64())<<2)|(slope>>2),slope&3)}
+  }
+ }
+}

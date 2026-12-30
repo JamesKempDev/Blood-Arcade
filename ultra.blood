@@ -12,7 +12,7 @@ pub struct Ultra {
  io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
  pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
  metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{},
- time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},texels:Vec<u64> = [],low:u64=0
+ time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},texels:Vec<u64> = [],low:u64=0,hidden:Vec<u8> = [],exact:bool=false
 }
 priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
 priv fn ultraOrder(data:Vec<u8>)->u64 {
@@ -290,11 +290,14 @@ priv fn ultraFrame(mut s:Ultra) {
    let ai=s.time.ai>0
    let sp=if s.time.sp>0 {n} else {0}
    if (s.io[4]&1)==0 && s.dpDelay==0 {
-    for _ in 0..n {
-     spStep(mut s)
-     if s.time.sp>0 {spElapsed(mut s,1)}
-     if sp>0 {sp-=1}
-     if (s.io[4]&1)!=0 {break}
+    let left=n
+    while left>0 && (s.io[4]&1)==0 {
+     // A transfer that starts on the way begins to count with that step.
+     let under=s.time.sp>0
+     let ran=spRun(mut s,uSooner(left,s.time.sp))
+     if s.time.sp>0 {spElapsed(mut s,if under {ran} else {1})}
+     sp=if sp>ran {sp-ran} else {0}
+     left-=ran
     }
    }
    ultraCause(mut s)

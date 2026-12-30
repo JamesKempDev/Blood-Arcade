@@ -11,7 +11,7 @@ pub struct Menu {at:u64=0,kind:u64=0}
 // Kind 7 is the Mega-CD panel and kind 8 its list of discs. Kind 9 is
 // the Mega Drive and Master System panel. Kind 10 is Graphics for the PlayStation and
 // kind 11 its setup panel, with one more button than the Mega-CD. Kind 12 is Graphics
-// for the Super Nintendo.
+// for the Super Nintendo and the Nintendo 64.
 pub fn menuItems(kind:u64)->Vec<Viewport> {
  if kind==7 || kind==8 || kind==11 {
   let items=Vec.new<Viewport>()

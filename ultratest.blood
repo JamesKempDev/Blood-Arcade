@@ -1218,9 +1218,9 @@ test "N64 quick signal processor maths agrees with the complete one" {
  let q=p.clone()
  for _ in 0..20000 {
   let op=0x4a000000|((ultraDice(mut seed)&0xffff)<<9)|(ultraDice(mut seed)&0x1ff)
-  op=(op&0xffffffc0)|[0u64,4,5,6,7,8,12,13,14,15,40,41,42,43,44,45,16,17][ultraDice(mut seed)%18]
+  op=(op&0xffffffc0)|(ultraDice(mut seed)&63)
   spMath(mut p,op);spMathAll(mut q,op)
-  assert p.acc==q.acc && p.v==q.v && p.carry==q.carry
+  assert p.acc==q.acc && p.v==q.v && p.carry==q.carry && p.cond==q.cond && p.extra==q.extra
  }
 }
 

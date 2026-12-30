@@ -77,11 +77,11 @@ priv fn dpList(mut s:Ultra,end:u64) {
   if op==54 || op==36 || op==37 {
    let c=if n==16 {dpValue(s,at+8)} else {0}
    let d=if n==16 {dpValue(s,at+12)} else {0}
-   dpRect(mut s,mut g,a,b,c,d,op)
+   if ((s.dp.other>>21)&1)!=0 {dpRect(mut s,mut g,a,b,c,d,op)} else {xRect(mut s,mut g,a,b,c,d,op)}
   } else if op>=8 && op<=15 {
    let words:Vec<u64> = [a,b]
    for i in 2..n/4 {words.push(dpValue(s,at+4*i))}
-   dpShape(mut s,mut g,words)
+   if ((s.dp.other>>21)&1)!=0 {dpShape(mut s,mut g,words)} else {xTriangle(mut s,mut g,words)}
   } else if !rawSetting(mut s,mut g,op,a,b) {dpSetting(mut s,op,a,b)}
   at+=n;s.dp.commands+=1;work+=1
  }
