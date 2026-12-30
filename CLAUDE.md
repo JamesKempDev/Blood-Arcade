@@ -731,6 +731,8 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - The room looks the same as with 0.21.7.7. The usual route draws its walls much brighter, so the lamps of ultrabright.blood are probably too strong there. Not examined.
 - No other commercial game was run with this version. The faster chip changes the pace of every game in exact mode, and of those whose sound program runs on it in both modes.
 
+- 359 of the 360 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures, and Ion Run was played there with exact graphics on.
+
 ## Local data and releases
 
 The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.8-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
