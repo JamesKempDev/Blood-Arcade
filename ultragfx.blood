@@ -333,6 +333,9 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
     g.tiles[id].height=(((b+4096-y)&4095)>>2)+1
    }
    if op==0xf3 || op==0xf4 {uLoadTile(s,mut g,a,b,op==0xf3);continue}
+   // FullSync in a Fast3D list completes with the scheduled RDP work.
+   // Raw FIFO commands still signal directly in dpSetting.
+   if op==0xe9 {s.dp.commands+=1;continue}
    dpSetting(mut s,op&63,a,if op>=0xfd {ptr} else {b})
   } else if op!=0xb4 && op!=0xb3 && op!=0xe1 && op!=0xf1 {
    s.metrics.skipped+=1;s.metrics.last=op
