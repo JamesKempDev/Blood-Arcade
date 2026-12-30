@@ -355,7 +355,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
     if j==6 {toggleDemos(mut a)}
    }
   }
-  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.21.7.6      Windows x64")
+  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.21.7.7      Windows x64")
   return -1
  }
  if a.details {
@@ -801,7 +801,7 @@ priv fn rewindNote(m:Session)->str {
  if m.history.count==0 {"Start of rewind history"} else {"Rewinding     ${left/10}.${left%10} s left"}
 }
 
-priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys.IoError} {
+priv fn run() needs {Win,Gl,Card,Wave,Net,std.tasks.Tasks,std.sys.Fs,std.sys.Env} fails {std.sys.IoError} {
  let path=Vec.filled<u8>(4096,0)
  let home=""
  let n=Win.module(0,mut path,4096)
@@ -855,7 +855,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.7.6  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.7.7  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -1361,7 +1361,7 @@ priv fn run() needs {Win,Gl,Card,Wave,Net,std.sys.Fs,std.sys.Env} fails {std.sys
  if a.active>=0 {remember(mut a,mut machine)?}
  keepBattery(mut machine)?
 }
-pub fn main() fails {std.sys.IoError} {provide {std.Unsafe} {provide {Win,Gl,Card,Wave,Net,std.sys.Host} {run()?}}}
+pub fn main() fails {std.sys.IoError} {provide {std.Unsafe} {provide {Win,Gl,Card,Wave,Net,std.sys.Host,std.tasks.PoolTasks} {run()?}}}
 
 priv fn panelKey(a:App,p:Pen,w:i32,h:i32,tall:i32,fault:bool)->str {
  let hover:i32=if hit(p,889,96,152,38) {21} else if hit(p,733,24,155,38) {11} else if a.graphics && hit(p,754,487,292,38) {17} else if a.settings && hit(p,754,150,292,339) && (p.y-150)%58<49 {12+(p.y-150)/58} else if a.settings && hit(p,754,554,292,38) {16} else if a.setup && hit(p,754,498,292,38) {20} else if hit(p,33,24,125,38) {1} else if hit(p,733,24,334,38) {2}
@@ -1460,7 +1460,7 @@ priv fn focusMark(a:App)->Viewport {
  if !a.steer {return Viewport{x:-9,y:-9,w:0,h:0}}
  menuItems(a.menu.kind)[a.menu.at]
 }
-priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32) needs {Win,std.sys.Fs} {
+priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32) needs {Win,std.sys.Fs,std.tasks.Tasks} {
  let d=p.dc
  let display=a.settings && !a.graphics && !a.setup
  box(d,0,0,1100,700,0,0x0e0f15)
@@ -1535,7 +1535,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32) needs {Wi
     if a.swapPads {input=other}
    }
    let frameInput=if a.lab.recording {traceInput(m,input,two)} else {TraceFrame{}}
-   advance(mut m,input,0,1)
+   advanceCrew(mut m,input,0,1)
    if a.lab.recording {finishTrace(mut a.lab,m,frameInput)}
    observe(mut a.lab.monitor,m)
    if m.fault {break}

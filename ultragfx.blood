@@ -8,7 +8,7 @@ priv struct UDraw {
  model:Vec<f64> = [],projection:Vec<f64> = [],models:Vec<Vec<f64>> = [],
  cx:f64=160.0,cy:f64=120.0,sx:f64=160.0,sy:f64=120.0,
  us:i64=65535,vs:i64=65535,tex:bool=false,geom:u64=0,
- newer:bool=false,tile:u64=0,levels:u64=0,tiles:Vec<UTile> = [],memory:Vec<u8> = [],swap:Vec<bool> = [],palette:Vec<u64> = [],loaded:bool=false,
+ newer:bool=false,tile:u64=0,levels:u64=0,tiles:Vec<UTile> = [],memory:Vec<u8> = [],loaded:bool=false,nine:bool=false,
  lights:Vec<u64> = [],dirs:Vec<u64> = [],lightCount:u64=8,mux0:u64=0,mux1:u64=0,
  lookX:u64=0,lookY:u64=0,fog:u64=0,fm:i64=0,fo:i64=0,blend:u64=0,
  primDepth:u64=0,budget:u64=8000000,sz:f64=511.0,cz:f64=511.0,
@@ -20,7 +20,7 @@ priv fn uIdentity()->Vec<f64> {
  [1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
 }
 priv fn uDrawState()->UDraw {
- UDraw{texels:Vec.filled<u64>(8192,0),tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0),swap:Vec.filled<bool>(512,false),palette:Vec.filled<u64>(256,0),lights:Vec.filled<u64>(8,0),dirs:Vec.filled<u64>(8,0),segments:Vec.filled<u64>(16,0),vertices:Vec.filled<UVertex>(80,UVertex{}),model:uIdentity(),projection:uIdentity()}
+ UDraw{texels:Vec.filled<u64>(8192,0),tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0),lights:Vec.filled<u64>(8,0),dirs:Vec.filled<u64>(8,0),segments:Vec.filled<u64>(16,0),vertices:Vec.filled<UVertex>(80,UVertex{}),model:uIdentity(),projection:uIdentity()}
 }
 priv fn uPointer(g:UDraw,p:u64)->u64 {(g.segments[(p>>24)&15]+(p&0xffffff))&0x7fffff}
 priv fn uMatrix(s:Ultra,mut g:UDraw,address:u64,projection:bool,load:bool,push:bool) {
@@ -182,7 +182,7 @@ priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,first:UVertex,last:UVertex) {
  g.budget-=cost
  s.drawWork+=cost
  if s.drawWork>32000000 {s.bad=true;return}
- let pipe=uPipe(s,mut g,g.tile,g.tex,g.whole && (s.dp.other&0x200000)!=0)
+ let pipe=uPipe(s.dp,mut g,g.tile,g.tex,g.whole && (s.dp.other&0x200000)!=0)
  let fogged=(g.geom&0x10000)!=0 && (s.dp.mode&0xc0000000)==0xc0000000
  if fogged {s.metrics.fog+=1}
  if pipe.filter {s.metrics.filtered+=1}
@@ -532,7 +532,7 @@ priv fn uTask(mut s:Ultra)->bool {
  }
  let program=if kind==1 {uProgram(s,data)} else {9}
  if program<9 {
-  s.graphics+=1;uDisplay(mut s,start,program)
+  s.graphics+=1;xFlush(mut s);uDisplay(mut s,start,program)
  } else if kind==2 && bytes<=65536 && uAudioProgram(s,data) {s.audioTasks+=1;uaList(mut s,start,bytes)}
  else {if kind==2 {s.metrics.audioSp+=1};return false}
  if s.dpDelay==0 {
@@ -562,7 +562,7 @@ priv fn uBgTexel(s:Ultra,g:UDraw,src:u64,fmt:u64,siz:u64,pal:u64,idx:u64)->u64 {
  let n=if siz==1 {b} else {(b>>((1-(idx&1))*4))&15}
  if fmt==2 {
   let ci=if siz==1 {n} else {(pal&15)*16+n}
-  let c=g.palette[ci&255]
+  let c=uColour(g,ci)
   if (s.dp.other&0xc000)==0xc000 {return (c>>8)*0x01010100+(c&255)}
   return (rgbUltra(c)<<8)|((c&1)*255)
  }

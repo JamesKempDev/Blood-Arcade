@@ -2,9 +2,10 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7.6, 30 December 2026)
+## Where things stand (0.21.7.7, 30 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
+- 0.21.7.7 fills in most of what exact graphics lacked and draws on several cores (ultracrew.blood, ultrascreen.blood). Results must not depend on the number of workers, and a test checks that.
 - 0.21.7.6 adds **F4 → Exact graphics** for the Nintendo 64: the game's own graphics program runs on the signal processor (ultrafast.blood) and ultraexact.blood draws with the console's arithmetic. Full accuracy is the user's goal, so read the list of what is missing in CLAUDE.md.
 - 0.21.7.5 makes Conker's Bad Fur Day start (ultrabright.blood holds its graphics program) and draws raw lists of the display processor in full quality (ultraraw.blood).
 - 0.21.7.4 follows graphics programs that do not cut at the near plane (uNearCut), which brings back the backdrop of Perfect Dark's menus, and shows all lines of European pictures.

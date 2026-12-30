@@ -1,0 +1,111 @@
+namespace orbit
+
+// What the console's picture output does to the finished picture, for exact
+// graphics. The steps follow the published patents on it: US 5742277 for
+// edges and single stray dots, US 5699079 for colours cut to five bits.
+// marks holds how much of each pixel is covered, 7 for all of it.
+// Five bits of each colour with room between them.
+@inline
+priv fn vThin(c:u32)->u64 {
+ let v=c.to_u64()
+ ((v&0xf80000)<<1)|((v&0xf800)>>1)|((v&0xf8)>>3)
+}
+@overflow(wrap)
+priv fn vExact(mut s:Ultra,marks:Vec<u8>,top:u64,end:u64,restore:bool,stray:bool) {
+ let w=s.outW
+ let was=s.pixels.clone()
+ let thin:Vec<u64> = []
+ if restore {
+  thin=Vec.filled<u64>(was.len(),0)
+  for i in top*w..end*w {thin[i]=vThin(was[i])}
+ }
+ for y in top..end {
+  let row=y*w
+  let up=if y>top {row-w} else {row}
+  let down=if y+1<end {row+w} else {row}
+  for x in 0..w {
+   let at=row+x
+   if marks[at]<7 {s.pixels[at]=vEdge(was,marks,at,up,down,x,w)}
+   else if restore && x>0 && x+1<w {
+    // Every neighbour that is brighter adds one, every darker one takes one.
+    let c=thin[at]
+    let a=up+x
+    let b=down+x
+    if thin[a]==c && thin[b]==c && thin[at-1]==c && thin[at+1]==c && thin[a-1]==c && thin[a+1]==c && thin[b-1]==c && thin[b+1]==c {continue}
+    let high:u64=0x20080200
+    let ones:u64=0x100401
+    let ch=c|high
+    let more=(((thin[a-1]|high)-c)>>9)&ones
+    let less=((ch-thin[a-1])>>9)&ones
+    more+=(((thin[a]|high)-c)>>9)&ones;less+=((ch-thin[a])>>9)&ones
+    more+=(((thin[a+1]|high)-c)>>9)&ones;less+=((ch-thin[a+1])>>9)&ones
+    more+=(((thin[at-1]|high)-c)>>9)&ones;less+=((ch-thin[at-1])>>9)&ones
+    more+=(((thin[at+1]|high)-c)>>9)&ones;less+=((ch-thin[at+1])>>9)&ones
+    more+=(((thin[b-1]|high)-c)>>9)&ones;less+=((ch-thin[b-1])>>9)&ones
+    more+=(((thin[b]|high)-c)>>9)&ones;less+=((ch-thin[b])>>9)&ones
+    more+=(((thin[b+1]|high)-c)>>9)&ones;less+=((ch-thin[b+1])>>9)&ones
+    let out=(c<<3)+more-less
+    // Spread 0 to 248 over 0 to 255.
+    out+=(out>>5)&0x701c07
+    s.pixels[at]=(0xff000000|((out>>4)&0xff0000)|((out>>2)&0xff00)|(out&255)).to_u32()
+   }
+  }
+ }
+ if !stray {return}
+ // Beside an edge the middle one of three neighbours counts.
+ for y in top..end {
+  let row=y*w
+  let before=s.pixels[row]
+  for x in 1..w-1 {
+   let at=row+x
+   let here=s.pixels[at]
+   if marks[at]<7 || marks[at-1]<7 || marks[at+1]<7 {
+    s.pixels[at]=vMiddle(before.to_u64(),here.to_u64(),s.pixels[at+1].to_u64()).to_u32()
+   }
+   before=here
+  }
+ }
+}
+priv fn vMiddle(l:u64,c:u64,r:u64)->u64 {
+ let out:u64=0xff000000
+ for j in 0..3 {
+  let k=j*8
+  let a=(l>>k)&255;let b=(c>>k)&255;let d=(r>>k)&255
+  let low=if a<b {a} else {b}
+  let high=if a<b {b} else {a}
+  out|=(if d<low {low} else if d>high {high} else {d})<<k
+ }
+ out
+}
+// The colour behind an edge is guessed from six neighbours that are covered
+// fully: the second brightest and the second darkest of all together.
+@overflow(wrap)
+priv fn vEdge(was:Vec<u32>,marks:Vec<u8>,at:u64,up:u64,down:u64,x:u64,w:u64)->u32 {
+ let c=was[at].to_u64()
+ let near=[c;6]
+ if x>0 {
+  if marks[up+x-1]==7 {near[0]=was[up+x-1].to_u64()}
+  if marks[down+x-1]==7 {near[1]=was[down+x-1].to_u64()}
+ }
+ if x+1<w {
+  if marks[up+x+1]==7 {near[2]=was[up+x+1].to_u64()}
+  if marks[down+x+1]==7 {near[3]=was[down+x+1].to_u64()}
+ }
+ if x>1 && marks[at-2]==7 {near[4]=was[at-2].to_u64()}
+ if x+2<w && marks[at+2]==7 {near[5]=was[at+2].to_u64()}
+ let part=7-marks[at].to_i64()
+ let out:u64=0xff000000
+ for j in 0..3 {
+  let k=j*8
+  let own=(c>>k)&255
+  let high=own;let high2:u64=0;let low=own;let low2:u64=255
+  for i in 0..6 {
+   let v=(near[i]>>k)&255
+   if v>high {high2=high;high=v} else if v>high2 {high2=v}
+   if v<low {low2=low;low=v} else if v<low2 {low2=v}
+  }
+  let v=own.to_i64()+((((high2+low2).to_i64()-2*own.to_i64())*part+4)>>3)
+  out|=(if v<0 {0u64} else if v>255 {255} else {v.to_u64()})<<k
+ }
+ out.to_u32()
+}

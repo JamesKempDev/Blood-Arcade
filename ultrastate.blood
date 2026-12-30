@@ -23,7 +23,7 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  state
 }
 priv fn validUltra(u:Ultra,v:Ultra)->bool {
- if !validRaw(v.raw) || !v.texels.is_empty() || !v.hidden.is_empty() || v.low>0xffffffff || !uCacheFits(v.cache) || !uTimes(v.time) || v.ahead!=0 || v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
+ if !validRaw(v.raw) || !v.texels.is_empty() || !v.hidden.is_empty() || !v.queue.is_empty() || v.queueDue || v.low>0xffffffff || !uCacheFits(v.cache) || !uTimes(v.time) || v.ahead!=0 || v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
  if u.identity!=v.identity || u.name!=v.name || u.pal!=v.pal || v.bad {return false}
  if !v.rom.is_empty() || !v.ram.is_empty() || v.packed.len()%1025!=0 || v.packed.len()>2048*1025 {return false}
  for j in 0..v.packed.len()/1025 {if v.packed[j*1025]>=2048 {return false}}

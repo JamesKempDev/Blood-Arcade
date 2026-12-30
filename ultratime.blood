@@ -7,13 +7,14 @@ namespace orbit
 pub struct UltraTimes {
  si:u64=0,
  sp:u64=0,more:bool=false,spMem:u64=0,spRam:u64=0,spLen:u64=0,spRead:bool=false,
+ dp:u64=0,sync:bool=false,
  ai:u64=0,aiSize:u64=0,aiMore:u64=0,aiNext:u64=0
 }
 // Sound that waits for the host beside the buffers of the console.
 priv const U_LEAD:i64=610
 priv fn uSooner(n:u64,left:u64)->u64 {if left>0 && left<n {left} else {n}}
 priv fn uTimes(v:UltraTimes)->bool {
- v.si<=10000000 && v.sp<=1000000 && v.ai<=1000000000 && v.aiMore<=1000000000 && v.aiSize<=0x3fff8 && v.aiNext<=0x3fff8
+ v.si<=10000000 && v.dp<=3000000 && v.sp<=1000000 && v.ai<=1000000000 && v.aiMore<=1000000000 && v.aiSize<=0x3fff8 && v.aiNext<=0x3fff8
 }
 // The serial chip talks to the controllers at a quarter of a million bits a
 // second. Each command takes the bytes of both directions.
@@ -73,6 +74,28 @@ priv fn spElapsed(mut s:Ultra,n:u64) {
 // Before a recognised task all of its data has to be in place.
 priv fn spFinish(mut s:Ultra) {
  while s.time.sp>0 {spNext(mut s)}
+}
+// The display processor draws behind the signal processor. Lists are carried
+// out at once, and this is how long the console would still be busy with them.
+priv fn dpBusy(mut s:Ultra,ticks:u64) {
+ s.time.dp+=ticks
+ if s.time.dp>3000000 {s.time.dp=3000000}
+}
+priv fn dpSync(mut s:Ultra) {if s.time.dp==0 {s.irq|=32} else {s.time.sync=true}}
+priv fn dpElapsed(mut s:Ultra,n:u64) {
+ if s.time.dp>n {s.time.dp-=n;return}
+ s.time.dp=0
+ if s.time.sync {s.time.sync=false;s.irq|=32}
+}
+// About what a shape of so many pixels takes: one step of the clock for each
+// pixel and cycle, more if memory has to be read, and four pixels at once
+// when filling. 62.5 million steps are 46.875 million ticks.
+priv fn dpTicks(s:Ultra,pixels:u64)->u64 {
+ let kind=(s.dp.other>>20)&3
+ let quarters=if kind==3 {1u64} else if kind==2 {2} else {
+  (if kind==1 {8u64} else {4})+(if (s.dp.mode&48)!=0 {2u64} else {0})+(if (s.dp.mode&64)!=0 {2u64} else {0})
+ }
+ (pixels*quarters*3+15)/16+24
 }
 // The sound output holds two buffers. It asks for more as one begins.
 priv fn aiTicks(s:Ultra,bytes:u64)->u64 {

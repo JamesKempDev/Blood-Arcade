@@ -11,7 +11,7 @@ pub struct UltraDp {
  x0:u64=0,y0:u64=0,x1:u64=640,y1:u64=480,other:u64=0,
  tw:u64=0,th:u64=0,palette:u64=0,bank:u64=0,zbuf:u64=0,mode:u64=0,env:u64=0xffffffff,primLod:u64=0,
  commands:u64=0,unknown:u64=0,grain:u64=9,
- k4:u64=0,k5:u64=0,keyAt:u64=255,keyBy:u64=255
+ k0:u64=0,k1:u64=0,k2:u64=0,k3:u64=0,k4:u64=0,k5:u64=0,least:u64=0,seed:u64=1,keyR:u64=0,keyG:u64=0,keyB:u64=0,keyAt:u64=255,keyBy:u64=255
 }
 priv fn rgbUltra(c:u64)->u64 {
  let v=((c&0xf800)<<8)|((c&0x7c0)<<5)|((c&62)<<2)
@@ -62,25 +62,27 @@ priv fn dpPixel(mut s:Ultra,x:u64,y:u64,v:u64) {dpPixelCov(mut s,x,y,v,1)}
 priv fn dpValue(s:Ultra,a:u64)->u64 {
  if (s.io[35]&1)!=0 {s.sp[(a>>2)&1023].to_u64()} else {uram(s,a)}
 }
-priv fn dpTexel(s:Ultra,x:u64,y:u64)->u64 {
- let w=if s.dp.tw==0 {s.dp.pitch} else {s.dp.tw}
- let index=(if s.dp.th==0 {y} else {y%s.dp.th})*(if s.dp.pitch==1 {w} else {s.dp.pitch})+x%w
- let a=s.dp.texture
- if s.dp.depth==3 {return uram(s,a+index*4)}
- if s.dp.depth==2 {
-  if s.dp.format==1 {return uYuvPair(s,a,index)}
-  let v=uhalf(s,a+index*2)
-  if s.dp.format==3 {return (v>>8)*0x01010100+(v&255)}
+priv fn dpTexel(s:Ultra,x:u64,y:u64)->u64 {tRaw(s.ram,s.dp,x,y)}
+// Lists that never load texture memory are drawn from the picture itself.
+priv fn tRaw(ram:Vec<u32>,dp:UltraDp,x:u64,y:u64)->u64 {
+ let w=if dp.tw==0 {dp.pitch} else {dp.tw}
+ let index=(if dp.th==0 {y} else {y%dp.th})*(if dp.pitch==1 {w} else {dp.pitch})+x%w
+ let a=dp.texture
+ if dp.depth==3 {return tWord(ram,a+index*4)}
+ if dp.depth==2 {
+  if dp.format==1 {return tYuvPair(ram,a,index)}
+  let v=tHalf(ram,a+index*2)
+  if dp.format==3 {return (v>>8)*0x01010100+(v&255)}
   return (rgbUltra(v)<<8)|((v&1)*255)
  }
- let b=ubyte(s,a+if s.dp.depth==1 {index} else {index/2})
- if s.dp.format==3 && s.dp.depth==1 {return (b>>4)*0x11111100+(b&15)*17}
- let v=if s.dp.depth==1 {b} else {((b>>((1-(index&1))*4))&15)*17}
- if s.dp.format==2 {
-  let c=uhalf(s,s.dp.palette+2*(if s.dp.depth==1 {v} else {s.dp.bank*16+v/17}))
+ let b=tByte(ram,a+if dp.depth==1 {index} else {index/2})
+ if dp.format==3 && dp.depth==1 {return (b>>4)*0x11111100+(b&15)*17}
+ let v=if dp.depth==1 {b} else {((b>>((1-(index&1))*4))&15)*17}
+ if dp.format==2 {
+  let c=tHalf(ram,dp.palette+2*(if dp.depth==1 {v} else {dp.bank*16+v/17}))
   return (rgbUltra(c)<<8)|((c&1)*255)
  }
- if s.dp.format==3 {return (v/34)*0x24242400+((v/17)&1)*255}
+ if dp.format==3 {return (v/34)*0x24242400+((v/17)&1)*255}
  v*0x01010101
 }
 // Convert integral primitive depth to the same 15.3 units as triangle depth.
@@ -123,7 +125,7 @@ priv fn dpRect(mut s:Ultra,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
  let dv=wide16(d&65535)
  let id=(b>>24)&7
  let mixed=op!=54 && add==0 && g.loaded
- let pipe=if mixed {uPipe(s,mut g,id,true,false)} else {UPipe{}}
+ let pipe=if mixed {uPipe(s.dp,mut g,id,true,false)} else {UPipe{}}
  // Nothing but the combiner decides the colour of a plain rectangle.
  let plain=if op==54 && add==0 && (g.mux0!=0 || g.mux1!=0) {uCombine(s,g,0xffffffff,0xffffffff)} else {s.dp.prim}
  for y in startY..endY {
@@ -158,36 +160,38 @@ priv fn dpRect(mut s:Ultra,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
 }
 priv fn dpEdge(v:u64)->i64 {if (v&0x80000000)!=0 {v.to_i64()-4294967296} else {v.to_i64()}}
 priv fn dpConstant(v:u64)->u64 {if (v&256)!=0 {0} else {v&255}}
-priv fn dpSetting(mut s:Ultra,op:u64,a:u64,b:u64) {
- if op==63 {s.dp.image=b&0xffffff;s.dp.width=(a&1023)+1;s.dp.size=(a>>19)&3}
- else if op==62 {s.dp.zbuf=b&0xffffff}
- else if op==61 {s.dp.texture=b&0xffffff;s.dp.pitch=(a&1023)+1;s.dp.format=(a>>21)&7;s.dp.depth=(a>>19)&3;s.dp.grain=s.dp.depth;s.dp.tw=0;s.dp.th=0}
- else if op==59 {s.dp.env=b}
- else if op==55 {s.dp.fill=b}
- else if op==58 {s.dp.prim=b;s.dp.primLod=a&255}
- else if op==47 {s.dp.other=a&0xffffff;s.dp.mode=b}
- else if op==48 {s.dp.palette=s.dp.texture}
- else if op==53 && (b>>24&7)==0 {s.dp.format=(a>>21)&7;s.dp.depth=(a>>19)&3;s.dp.bank=(b>>20)&15}
+priv fn dpSetting(mut s:Ultra,op:u64,a:u64,b:u64) {if op==41 {s.irq|=32} else {dpSet(mut s.dp,op,a,b)}}
+priv fn dpSet(mut dp:UltraDp,op:u64,a:u64,b:u64) {
+ if op==63 {dp.image=b&0xffffff;dp.width=(a&1023)+1;dp.size=(a>>19)&3}
+ else if op==62 {dp.zbuf=b&0xffffff}
+ else if op==61 {dp.texture=b&0xffffff;dp.pitch=(a&1023)+1;dp.format=(a>>21)&7;dp.depth=(a>>19)&3;dp.grain=dp.depth;dp.tw=0;dp.th=0}
+ else if op==59 {dp.env=b}
+ else if op==55 {dp.fill=b}
+ else if op==58 {dp.prim=b;dp.primLod=a&255;dp.least=(a>>8)&31}
+ else if op==47 {dp.other=a&0xffffff;dp.mode=b}
+ else if op==48 {dp.palette=dp.texture}
+ else if op==53 && (b>>24&7)==0 {dp.format=(a>>21)&7;dp.depth=(a>>19)&3;dp.bank=(b>>20)&15}
  else if op==50 {
   let l=(a>>14)&1023
   let t=(a>>2)&1023
   let r=(b>>14)&1023
   let bot=(b>>2)&1023
-  if r>=l && bot>=t {s.dp.tw=r-l+1;s.dp.th=bot-t+1}
+  if r>=l && bot>=t {dp.tw=r-l+1;dp.th=bot-t+1}
  }
- else if op==45 {s.dp.x0=(a>>14)&1023;s.dp.y0=(a>>2)&1023;s.dp.x1=(b>>14)&1023;s.dp.y1=(b>>2)&1023}
- else if op==41 {s.irq|=32}
+ else if op==45 {dp.x0=(a>>14)&1023;dp.y0=(a>>2)&1023;dp.x1=(b>>14)&1023;dp.y1=(b>>2)&1023}
  // Constants of the combiner. Nine bits, of which the highest is a sign.
- else if op==44 {s.dp.k4=(b>>9)&511;s.dp.k5=b&511}
+ else if op==44 {dp.k0=(a>>13)&511;dp.k1=(a>>4)&511;dp.k2=((a&15)<<5)|((b>>27)&31);dp.k3=(b>>18)&511;dp.k4=(b>>9)&511;dp.k5=b&511}
  else if op==42 {
-  s.dp.keyAt=(s.dp.keyAt&0xff0000ff)|((b>>8)&0xff0000)|(b&0xff00)
-  s.dp.keyBy=(s.dp.keyBy&0xff0000ff)|(b&0xff0000)|((b&255)<<8)
+  dp.keyAt=(dp.keyAt&0xff0000ff)|((b>>8)&0xff0000)|(b&0xff00)
+  dp.keyBy=(dp.keyBy&0xff0000ff)|(b&0xff0000)|((b&255)<<8)
+  dp.keyG=(a>>12)&4095;dp.keyB=a&4095
  }
  else if op==43 {
-  s.dp.keyAt=(s.dp.keyAt&0xffffff)|((b&0xff00)<<16)
-  s.dp.keyBy=(s.dp.keyBy&0xffffff)|((b&255)<<24)
+  dp.keyAt=(dp.keyAt&0xffffff)|((b&0xff00)<<16)
+  dp.keyBy=(dp.keyBy&0xffffff)|((b&255)<<24)
+  dp.keyR=(b>>16)&4095
  }
- else if op!=0 && op!=38 && op!=39 && op!=40 {s.dp.unknown=op}
+ else if op!=0 && op!=38 && op!=39 && op!=40 {dp.unknown=op}
 }
 // The square root of the tone, from 0 to 255 like the tone itself.
 priv fn uGamma(v:u64)->u32 {
@@ -245,7 +249,9 @@ priv fn ultraVideo(mut s:Ultra) {
  let visOut=if windowed && !europe && !laced {vis*outH/240} else {outH}
  let padTop=if windowed && visOut<outH {(outH-visOut)/2} else {0}
  let padEnd=if windowed && visOut<outH {padTop+visOut} else {outH}
- let edgeAA=fmt==2 && ((s.io[128]>>8)&3)<2 && (s.io[128]&0x10010)!=0
+ let exact=s.exact && ((s.io[128]>>8)&3)<2
+ let marks=if exact {Vec.filled<u8>(outW*outH,7)} else {Vec.new<u8>()}
+ let edgeAA=!exact && fmt==2 && ((s.io[128]>>8)&3)<2 && (s.io[128]&0x10010)!=0
  let edges=if edgeAA {Vec.filled<u8>(outW*outH,0)} else {Vec.new<u8>()}
  for y in 0..outH {
   if y<padTop || y>=padEnd {
@@ -258,17 +264,23 @@ priv fn ultraVideo(mut s:Ultra) {
   } else {y}
   let row=srcY*pitch
   for x in 0..outW {
-   let index=row+x*pitch/outW
-   let rgb=if fmt==3 {uram(s,base+index*4)>>8} else {
+   let index=row+(if pitch==outW {x} else {x*pitch/outW})
+   let rgb=if fmt==3 {
+    let v=uram(s,base+index*4)
+    if exact {marks[y*outW+x]=((v>>5)&7).to_u8()}
+    v>>8
+   } else {
     let h=uhalf(s,base+index*2)
+    if exact {marks[y*outW+x]=(((h&1)<<2)|(if s.hidden.is_empty() {3*(h&1)} else {xExtra(s,base+index*2,h)})).to_u8()}
     if edgeAA && (h&1)==0 {edges[y*outW+x]=1}
     rgbUltra(h)
    }
    s.pixels[y*outW+x]=(0xff000000|rgb).to_u32()
   }
  }
+ if exact {vExact(mut s,marks,padTop,padEnd,fmt==2 && (s.io[128]&0x10000)!=0,(s.io[128]&16)!=0)}
  // VI dither filter smooths adjacent 5-bit dithered steps while keeping edges sharp.
- if fmt==2 && (s.io[128]&0x10000)!=0 {
+ if !exact && fmt==2 && (s.io[128]&0x10000)!=0 {
   let copy=s.pixels.clone()
   for y in padTop..padEnd {
    let row=y*outW

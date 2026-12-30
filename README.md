@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.6 for Windows x64
+# Blood Arcade 0.21.7.7 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -168,6 +168,8 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. The EEPROM size is chosen for you, but can be changed. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
 
+**0.21.7.7 more exact, and faster**. **Exact graphics** (F4) now also rebuilds edges and colours in the picture output as the console does, and follows its noise, dithering, colour keys, film colours, texture memory, detail textures, perspective and drawing time. Jagged lines and stray dots where shapes meet are gone. The drawing uses several processor cores, which brings this mode close to the speed of the usual one. Some games still need up to half as much time again.
+
 **0.21.7.6 exact graphics**. **Graphics (F4) → Exact graphics** lets a game's own graphics program do the drawing, with the console's own arithmetic for colours, see-through shapes, depth and smoothed edges. It is off at the start and kept for each game. It takes more computing time than the usual way, so switch it off if a game slows down. The signal processor, which also makes the sound of most games, is faster for everyone.
 
 **0.21.7.5 Conker and Star Wars**. Conker's Bad Fur Day starts and shows its own graphics and lights. High-resolution interlaced pictures, as in Star Wars: Rogue Squadron, are put together from both halves. Lists that a game's own graphics program makes are drawn with the full renderer. Several texture faults that could affect any game are fixed, such as jagged lettering. If Conker was stuck at a black screen, use **Details → Restart**.
@@ -246,7 +248,7 @@ Click **Graphics** or press **F4** during play. Changes preview immediately, eve
 - **LCD grid** and **Ghosting** each have Off, Light, Medium and Strong settings. The grid needs at least 3x enlargement in both directions. Ghosting blends successive displayed frames and stops accumulating while paused.
 - **TV look** on the consoles adds the lines, colour stripes and soft glow of a television, soft or strong. It needs the graphics card and a picture at least twice the original size.
 - **Sharper floors** on the Super Nintendo draws the turned and tilted floors of games such as racers again on the graphics card, as fine as the window allows. Near the player their dots stay crisp, and in the distance they no longer flicker. Everything else in the picture stays as the console drew it. It is on at the start. Hold **C** to compare. Ghosting, rewinding and floors with extra effects show the original.
-- **Exact graphics** on the Nintendo 64 draws the way the console did instead of taking shortcuts. It is off at the start, is kept for each game and needs a faster PC.
+- **Exact graphics** on the Nintendo 64 draws the way the console did instead of taking shortcuts. It is off at the start, is kept for each game and uses several processor cores.
 - **Sharper 3D** on the PlayStation draws the picture again on the graphics card at 2, 4 or 8 times the original size. The start is 4x. Films, and pictures shown while rewinding, stay at their own size, and Ghosting has no effect on the sharper picture. Turn it off if a game shows faults, or hold **C** to compare.
 - **Steady shapes** goes with it. The console rounded every point to a whole pixel, which makes shapes tremble and textures bend. This keeps the exact places. Turn it off if shapes show gaps.
 - **Reset graphics** clears the shared grid and ghosting settings and resets the active system's palette or colour correction.

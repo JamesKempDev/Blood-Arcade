@@ -12,6 +12,7 @@ priv fn rawRun(mut s:Ultra,words:Vec<u64>) {
  for i in 0..words.len() {upoke(mut s,0x300000+4*i,words[i])}
  s.io[34]=0x300000
  dpList(mut s,0x300000+4*words.len())
+ xFlush(mut s)
 }
 test "N64 starts with the time that starting up takes" {
  let s=rawTest()
@@ -34,7 +35,7 @@ test "N64 pictures of one byte a pixel stay inside their own memory" {
 test "N64 small textures use the palette whenever it is switched on" {
  let s=rawTest()
  let g=uDrawState()
- g.loaded=true;g.memory[0]=0x21;g.palette[0x21]=0xf801
+ g.loaded=true;g.memory[0]=0x21;uColourPut(mut g,0x21,0xf801)
  g.tiles[0].desc=(4<<21)|(1<<19)|(1<<9)
  g.tiles[0].width=8;g.tiles[0].height=1
  assert uTexel(s,g,g.tiles[0],0,0)==0x21212121
@@ -222,6 +223,12 @@ priv fn xTest()->Ultra {
  for i in 0..320*240/2 {upoke(mut s,0x180000+4*i,0xfffcfffc)}
  s
 }
+priv fn xTry(mut s:Ultra,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
+ if s.hidden.is_empty() {s.hidden=Vec.filled<u8>(4194304,0)}
+ let w=XWork{dp:s.dp.clone(),wide:320,tall:240,c:Vec.filled<u32>(76800,0),heldC:Vec.filled<u8>(240,0),heldZ:Vec.filled<u8>(240,0)}
+ xRect(s.ram,s.hidden,mut w,mut g,a,b,c,d,op)
+ xStore(mut s,w)
+}
 test "N64 exact colours keep nine bits until the end" {
  // One is 256, so a full factor changes nothing.
  assert xMix(256,0,200,0)==200
@@ -240,7 +247,7 @@ test "N64 exact shapes count samples and store coverage" {
  // Half a pixel at each side of a rectangle from 10.5 to 20.5.
  s.dp.mode=8
  let g=uDrawState()
- xRect(mut s,mut g,(82<<12)|80,(42<<12)|40,0,0,54)
+ xTry(mut s,mut g,(82<<12)|80,(42<<12)|40,0,0,54)
  let row=0x100000+2*10*320
  assert (uhalf(s,row+2*12)&0xfffe)==0xf800
  assert uhalf(s,row+2*9)==0 && uhalf(s,row+2*21)==0
@@ -256,20 +263,20 @@ test "N64 exact depth hides, and decals need the same place" {
  let g=uDrawState()
  s.dp.mode=0x34;s.dp.prim=0xff0000ff
  g.primDepth=0x10000000
- xRect(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
+ xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
  let at=0x100000+2*(12*320+12)
  assert (uhalf(s,at)&0xfffe)==0xf800
  g.primDepth=0x20000000;s.dp.prim=0x00ff00ff
- xRect(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
+ xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
  assert (uhalf(s,at)&0xfffe)==0xf800
  s.dp.mode=0xc14
- xRect(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
+ xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
  assert (uhalf(s,at)&0xfffe)==0xf800
  g.primDepth=0x10000000
- xRect(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
+ xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
  assert (uhalf(s,at)&0xfffe)==0x07c0
  // Where nothing was drawn there is nothing to stick to.
- xRect(mut s,mut g,(120<<12)|80,(100<<12)|40,0,0,54)
+ xTry(mut s,mut g,(120<<12)|80,(100<<12)|40,0,0,54)
  assert uhalf(s,0x100000+2*(12*320+27))==0
 }
 test "N64 exact route leaves drawing tasks to the signal processor" {
@@ -278,4 +285,136 @@ test "N64 exact route leaves drawing tasks to the signal processor" {
  upoke(mut s,0x200000,0xb8000000)
  s.exact=true
  assert !uTask(mut s) && s.graphics==1
+}
+// A list with clearing, see-through shapes, noise and a texture that is taken
+// from what the same list has drawn.
+priv fn crewList(mut seed:u64)->Vec<u64> {
+ let w:Vec<u64> = [0xed000000,(1280<<12)|960,0xff10013f,0x180000,0xef300000,0,0xf7000000,0xfffcfffc,0xf64fc3bc,0,
+  0xff10013f,0x100000,0xfe000000,0x180000,0xf7000000,0x18c718c7,0xf64fc3bc,0,0xe7000000,0]
+ for i in 0..40 {
+  w.push(0xef000000|(ultraDice(mut seed)&0xf0));w.push(if i%3==0 {0x00504a50} else if i%3==1 {0x00552078} else {0x00504a53})
+  w.push(0xfa000000);w.push(ultraDice(mut seed)&0xffffffff)
+  w.push(0xee000000);w.push((ultraDice(mut seed)&0x7fff)<<16)
+  let x=ultraDice(mut seed)%900
+  let y=ultraDice(mut seed)%600
+  w.push(0xf6000000|((x+80+ultraDice(mut seed)%300)<<12)|(y+60+ultraDice(mut seed)%300));w.push((x<<12)|y)
+ }
+ w.push(0xe7000000);w.push(0)
+ w.push(0xfd10013f);w.push(0x100000)
+ w.push(0xf5101000);w.push(0x07000000)
+ w.push(0xf4000000|(100<<14)|(100<<2));w.push(0x07000000|(131<<14)|(115<<2))
+ w.push(0xf5101000);w.push(0)
+ w.push(0xf2000000|(100<<14)|(100<<2));w.push((131<<14)|(115<<2))
+ w.push(0xef200000);w.push(0)
+ w.push(0xe4000000|(231<<14)|(195<<2));w.push((200<<14)|(180<<2))
+ w.push((100*32<<16)|(100*32));w.push(0x10000400)
+ w.push(0xe9000000);w.push(0)
+ w
+}
+test "N64 exact pictures do not depend on the number of workers" {
+ let seed:u64=5
+ let a=rawTest()
+ a.dp.prim=0xffffffff
+ let list=crewList(mut seed)
+ for i in 0..list.len() {upoke(mut a,0x300000+4*i,list[i])}
+ a.io[34]=0x300000
+ dpList(mut a,0x300000+4*list.len())
+ assert a.queueDue && !a.queue.is_empty() && xParts(a).len()==3
+ let b=a.clone()
+ xFlush(mut a)
+ provide {std.tasks.PoolTasks} {xFlushCrew(mut b)}
+ assert a.ram==b.ram && a.hidden==b.hidden && a.raw.memory==b.raw.memory && a.dp.seed==b.dp.seed && b.queue.is_empty()
+ // Five workers by hand, whatever this computer has.
+ let c=rawTest()
+ c.dp.prim=0xffffffff
+ for i in 0..list.len() {upoke(mut c,0x300000+4*i,list[i])}
+ c.io[34]=0x300000
+ dpList(mut c,0x300000+4*list.len())
+ let g=xBegin(mut c)
+ for p in xParts(c) {
+  let next=g.clone()
+  for k in 0..5 {
+   let r=xPlay(c.ram,c.hidden,c.queue,p,g,k,5)
+   xStore(mut c,r.w)
+   if k==0 {next=r.g.clone()}
+  }
+  g=move next
+ }
+ assert a.ram==c.ram && a.hidden==c.hidden
+ // The copied square shows what the list drew before.
+ for y in 0..16 {for x in 0..32 {
+  assert (uhalf(a,0x100000+2*((180+y)*320+200+x))&0xfffe)==(uhalf(a,0x100000+2*((100+y)*320+100+x))&0xfffe)
+ }}
+}
+test "N64 exact see-through shapes mix with the picture in memory" {
+ let s=xTest()
+ let g=uDrawState()
+ for i in 0..76800 {uputHalf(mut s,0x100000+2*i,0xfac1)}
+ // Colour times alpha plus memory times the rest, without dither.
+ s.dp.other=0xf0;s.dp.mode=0x00504a40;s.dp.prim=0x00000080
+ xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
+ let v=uhalf(s,0x100000+2*(12*320+12))
+ assert ((v>>11)&31)==15 && ((v>>6)&31)==5 && ((v>>1)&31)==0
+}
+test "N64 exact picture output rebuilds edges and cut colours" {
+ let w=320
+ let s=rawTest()
+ s.outW=w;s.outH=6
+ s.pixels=Vec.filled<u32>(w*6,0xff000000)
+ let marks=Vec.filled<u8>(w*6,7)
+ // Bright on the left, dark on the right, and an edge covered by half.
+ for y in 0..6 {for x in 0..100 {s.pixels[y*w+x]=0xffffffff}}
+ for y in 0..6 {marks[y*w+99]=3}
+ vExact(mut s,marks,0,6,false,false)
+ assert (s.pixels[2*w+99]&255)==128 && s.pixels[2*w+98]==0xffffffff && s.pixels[2*w+100]==0xff000000
+ // A pattern of two neighbouring steps becomes the step between them.
+ for y in 0..6 {for x in 0..w {s.pixels[y*w+x]=if ((x+y)&1)==0 {0xff848484} else {0xff8c8c8c}}}
+ vExact(mut s,Vec.filled<u8>(w*6,7),0,6,true,false)
+ let a=s.pixels[2*w+50]&255
+ let b=s.pixels[2*w+51]&255
+ assert a==b && a==136
+ // One stray dot beside an edge gives way to its neighbours.
+ assert vMiddle(0xff101010,0xffffffff,0xff202020)==0xff202020
+}
+test "N64 exact film colours, keys and one over distance" {
+ let dp=UltraDp{k0:175,k1:512-43,k2:512-89,k3:222}
+ // Without colour differences only the brightness is left.
+ assert xFilm(dp,0x0080008000640064)==0x0064006400640064
+ let v=xFilm(dp,0x008000c000640064)
+ assert (v>>48)==100+88 && ((v>>32)&511)==56 && ((v>>16)&511)==100
+ assert xKey(0,300)==255 && xKey(100,120)==20 && xKey(512-100,120)==20 && xKey(200,120)==0
+ for w in [1i64,3,100,127,128,2047,2048,16384,20000,32767] {
+  let exact=(1000*32768)/w
+  let got=xPlace(1000,xPart(w))
+  let far=if got>exact {got-exact} else {exact-got}
+  assert exact>65535 && got==65535 || far<=exact/2000+1
+ }
+ assert xPlace(5,xPart(0))==32767 && xPlace(0-5,xPart(0-3))==0-32768
+}
+test "N64 exact levels follow sharpen and detail" {
+ let g=uDrawState()
+ let dp=UltraDp{}
+ let p=UPipe{top:3}
+ assert xLevel(dp,g,mut p,16)==0 && p.near.id==0
+ assert xLevel(dp,g,mut p,48)==128 && p.near.id==0 && p.far.id==1
+ assert xLevel(dp,g,mut p,160)==64 && p.near.id==2 && p.far.id==3
+ dp.other=0x20000
+ assert xLevel(dp,g,mut p,16)==512-128
+ dp.other=0x40000;dp.least=4
+ p.level=99
+ assert xLevel(dp,g,mut p,2)==32 && p.near.id==0 && p.far.id==1
+ assert xLevel(dp,g,mut p,48)==128 && p.near.id==1 && p.far.id==2
+}
+test "N64 drawing takes time before it reports its end" {
+ let s=rawTest()
+ s.irq=0
+ rawRun(mut s,[0xf7000000,0xffffffff,0xef300000,0,0xf64fc3bc,0,0xe9000000,0])
+ assert s.time.sync && (s.irq&32)==0 && s.time.dp>14000 && s.time.dp<16000
+ dpElapsed(mut s,14000)
+ assert (s.irq&32)==0
+ dpElapsed(mut s,4000)
+ assert (s.irq&32)!=0 && !s.time.sync && s.time.dp==0
+ s.irq=0
+ rawRun(mut s,[0xe9000000,0])
+ assert (s.irq&32)!=0
 }

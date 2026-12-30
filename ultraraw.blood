@@ -10,7 +10,7 @@ priv struct URaw {
 }
 priv fn validRaw(r:URaw)->bool {
  if r.tiles.is_empty() {return r.memory.is_empty() && r.swap.is_empty() && r.palette.is_empty() && !r.loaded}
- if r.tiles.len()!=8 || r.memory.len()!=4096 || r.swap.len()!=512 || r.palette.len()!=256 || r.mark>511 {return false}
+ if r.tiles.len()!=8 || r.memory.len()!=4096 || r.swap.len()!=0 && r.swap.len()!=512 || r.palette.len()!=0 && r.palette.len()!=256 || r.mark>511 {return false}
  for t in r.tiles {
   if t.width==0 || t.width>4096 || t.height==0 || t.height>4096 || t.desc>0xffffffff || t.flags>0xffffffff || t.left<0 || t.left>65536 || t.top<0 || t.top>65536 {return false}
  }
@@ -18,40 +18,33 @@ priv fn validRaw(r:URaw)->bool {
 }
 priv fn rawTake(mut s:Ultra)->UDraw {
  if s.raw.tiles.is_empty() {
-  s.raw=URaw{tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0),swap:Vec.filled<bool>(512,false),palette:Vec.filled<u64>(256,0)}
+  s.raw=URaw{tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0)}
  }
  if s.texels.len()!=8192 {s.texels=Vec.filled<u64>(8192,0)}
- UDraw{
-  tiles:std.mem.replace(mut s.raw.tiles,[]),memory:std.mem.replace(mut s.raw.memory,[]),
-  swap:std.mem.replace(mut s.raw.swap,[]),palette:std.mem.replace(mut s.raw.palette,[]),
+ let g=UDraw{
+  nine:true,tiles:std.mem.replace(mut s.raw.tiles,[]),memory:std.mem.replace(mut s.raw.memory,[]),
   texels:std.mem.replace(mut s.texels,[]),
   mux0:s.raw.mux0,mux1:s.raw.mux1,fog:s.raw.fog,blend:s.raw.blend,primDepth:s.raw.primDepth,
   mark:s.raw.mark,look:s.raw.look,loaded:s.raw.loaded
  }
+ // Older snapshots kept the order of the lines and the palette apart.
+ if s.raw.swap.len()==512 && s.raw.palette.len()==256 {
+  for i in 0..512 {
+   if !s.raw.swap[i] {continue}
+   for j in 0..4 {let v=g.memory[8*i+j];g.memory[8*i+j]=g.memory[8*i+j+4];g.memory[8*i+j+4]=v}
+  }
+  for i in 0..256 {if s.raw.palette[i]!=0 {uColourPut(mut g,i,s.raw.palette[i])}}
+ }
+ s.raw.swap=[];s.raw.palette=[]
+ g
 }
 priv fn rawGive(mut s:Ultra,mut g:UDraw) {
  s.raw=URaw{
   tiles:std.mem.replace(mut g.tiles,[]),memory:std.mem.replace(mut g.memory,[]),
-  swap:std.mem.replace(mut g.swap,[]),palette:std.mem.replace(mut g.palette,[]),
   mux0:g.mux0,mux1:g.mux1,fog:g.fog,blend:g.blend,primDepth:g.primDepth,
   mark:g.mark,look:g.look,loaded:g.loaded
  }
  s.texels=std.mem.replace(mut g.texels,[])
-}
-// Settings that the texture memory and the combiner need. Says whether the
-// command was one of them.
-priv fn rawSetting(mut s:Ultra,mut g:UDraw,op:u64,a:u64,b:u64)->bool {
- let id=(b>>24)&7
- if op==46 {g.primDepth=b}
- else if op==56 {g.fog=b}
- else if op==57 {g.blend=b}
- else if op==60 {g.mux0=a&0xffffff;g.mux1=b}
- else if op==48 {uPalette(s,mut g,a,b);s.dp.palette=s.dp.texture}
- else if op==51 || op==52 {uLoadTile(s,mut g,a,b,op==51)}
- else if op==53 {uStale(mut g);g.tiles[id].desc=a;g.tiles[id].flags=b;return id!=0}
- else if op==50 {uTileSize(mut g,a,b)}
- else {return false}
- op!=50
 }
 priv fn uTileSize(mut g:UDraw,a:u64,b:u64) {
  uStale(mut g)
@@ -61,32 +54,6 @@ priv fn uTileSize(mut g:UDraw,a:u64,b:u64) {
  g.tiles[id].left=x.to_i64()*8;g.tiles[id].top=y.to_i64()*8
  g.tiles[id].width=((((b>>12)+4096-x)&4095)>>2)+1
  g.tiles[id].height=(((b+4096-y)&4095)>>2)+1
-}
-priv fn dpList(mut s:Ultra,end:u64) {
- let g=rawTake(mut s)
- let at=s.io[34]&0xfffff8
- let work:u64=0
- while at<end && work<32768 && !s.bad {
-  let a=dpValue(s,at)
-  let b=dpValue(s,at+4)
-  let op=a>>24&63
-  let n:u64=8
-  if op>=8 && op<=15 {n=32+((op>>2)&1)*64+((op>>1)&1)*64+(op&1)*16}
-  if op==36 || op==37 {n=16}
-  if at+n>end {break}
-  if op==54 || op==36 || op==37 {
-   let c=if n==16 {dpValue(s,at+8)} else {0}
-   let d=if n==16 {dpValue(s,at+12)} else {0}
-   if ((s.dp.other>>21)&1)!=0 {dpRect(mut s,mut g,a,b,c,d,op)} else {xRect(mut s,mut g,a,b,c,d,op)}
-  } else if op>=8 && op<=15 {
-   let words:Vec<u64> = [a,b]
-   for i in 2..n/4 {words.push(dpValue(s,at+4*i))}
-   if ((s.dp.other>>21)&1)!=0 {dpShape(mut s,mut g,words)} else {xTriangle(mut s,mut g,words)}
-  } else if !rawSetting(mut s,mut g,op,a,b) {dpSetting(mut s,op,a,b)}
-  at+=n;s.dp.commands+=1;work+=1
- }
- s.io[34]=at
- rawGive(mut s,mut g)
 }
 // One triangle of the display processor: three edges, then colour, texture
 // and depth with their steps, as far as the header says that they are there.
@@ -129,7 +96,7 @@ priv fn dpShape(mut s:Ultra,mut g:UDraw,w:Vec<u64>) {
  }
  g.levels=(w[0]>>19)&7
  g.tex=textured
- let pipe=uPipe(s,mut g,(w[0]>>16)&7,textured,kind==2)
+ let pipe=uPipe(s.dp,mut g,(w[0]>>16)&7,textured,kind==2)
  let straight=(s.dp.other&0x80000)==0
  let fixedZ=(s.dp.mode&4)!=0
  let check=(fixedZ || deepened) && (s.dp.mode&16)!=0

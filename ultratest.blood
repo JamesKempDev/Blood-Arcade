@@ -2,7 +2,7 @@ namespace orbit
 
 // One texel, or three blended ones, as a shape would read it.
 priv fn ultraProbe(s:Ultra,mut g:UDraw,filter:bool,u:i64,v:i64)->u64 {
- let p=uPipe(s,mut g,0,true,false)
+ let p=uPipe(s.dp,mut g,0,true,false)
  p.filter=filter
  pipeTexture(s,mut g,mut p,u,v)
  p.src[1]
@@ -355,7 +355,7 @@ test "N64 palette loads honour both source coordinates and retain separate CI ba
  g.tiles[7].desc=256
  upoke(mut s,0x8100,0x80400001)
  uPalette(s,mut g,0,7<<24)
- assert g.palette[16]==0xf801
+ assert uColour(g,16)==0xf801
  g.tiles[0].desc=(2<<21)|(1<<19)
  g.memory[0]=0;s.dp.other=0xc000
  assert uSample(s,g,0,0,0)==0x80808040
@@ -451,8 +451,8 @@ test "N64 three point filtering respects tile origin, shifts and mirrored seams"
  let g=uDrawState()
  g.loaded=true
  g.tiles[0]=UTile{desc:(4<<21)|(1<<19)|(1<<9),width:2,height:2}
- g.swap[1]=true // This generated second row is in linear order.
- g.memory[1]=128;g.memory[8]=64;g.memory[9]=255
+ // Odd lines have their halves exchanged.
+ g.memory[1]=128;g.memory[12]=64;g.memory[13]=255
  let s=Ultra{}
  assert uFilter(s,g,0,8,8)==0x30303030
  assert uFilter(s,g,0,24,24)==0xb0b0b0b0
@@ -987,9 +987,9 @@ test "N64 primitive depth masks Z, honors decal delta and rejects transparent wr
 test "N64 average filter uses all four RGBA samples only at the midpoint" {
  let s=Ultra{}
  let g=uDrawState()
- g.loaded=true;g.swap[1]=true
+ g.loaded=true
  g.tiles[0]=UTile{desc:(4<<21)|(1<<19)|(1<<9),width:2,height:2}
- g.memory[9]=255
+ g.memory[13]=255
  s.dp.other=0x2000
  assert uFilter(s,g,0,16,16)==0
  s.dp.other=0x3000
@@ -1140,7 +1140,6 @@ test "N64 kept texels match a fresh look at texture memory" {
  let seed:u64=99
  kept.loaded=true
  for i in 0..4096 {kept.memory[i]=(ultraDice(mut seed)&255).to_u8()}
- for i in 0..256 {kept.palette[i]=ultraDice(mut seed)&65535}
  let fresh=kept.clone()
  fresh.texels=[]
  for round in 0..60 {
@@ -1164,7 +1163,7 @@ test "N64 picks the smaller copy of a texture that suits its distance" {
  g.loaded=true;g.levels=3;g.tile=1
  let s=Ultra{}
  s.dp.other=0x10000
- let p=uPipe(s,mut g,1,true,false)
+ let p=uPipe(s.dp,mut g,1,true,false)
  assert p.lod
  for (size,level,part) in [(8.0f64,0u64,0u64),(32.0,0,0),(48.0,0,128),(64.0,1,0),(96.0,1,128),(200.0,2,144),(260.0,3,4),(90000.0,3,255)] {
   pipeLevel(g,mut p,size)
