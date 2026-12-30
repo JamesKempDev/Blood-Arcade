@@ -31,6 +31,11 @@ priv fn spStatus(mut s:Ultra,old:u64,v:u64) {
   if (v&(32<<(j*2)))!=0 {status&=0xffff^(32<<j)}
   if (v&(64<<(j*2)))!=0 {status|=32<<j}
  }
+ if s.dpDelay>0 && (v&0x400)!=0 {
+  s.dpDelay=0;status|=0x203
+  if (status&64)!=0 {s.irq|=1}
+  s.irq|=32
+ }
  if (old&1)!=0 && (status&1)==0 {s.rsp.next=(s.rsp.pc+4)&4095}
  s.io[4]=status
  if (old&1)!=0 && (status&1)==0 && s.rsp.pc==0 {let _=uTask(mut s)}

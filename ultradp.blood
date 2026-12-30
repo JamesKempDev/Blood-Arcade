@@ -69,8 +69,8 @@ priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
  let left=(b>>14)&1023
  let top=(b>>2)&1023
  let add=if (s.dp.other&0x200000)!=0 {1u64} else {0}
- let right=((a>>14)&1023)+add
- let bottom=((a>>2)&1023)+add
+ let right=if add!=0 {((a>>14)&1023)+1} else {(((a>>12)&4095)+3)>>2}
+ let bottom=if add!=0 {((a>>2)&1023)+1} else {((a&4095)+3)>>2}
  let startX=if left<s.dp.x0 {s.dp.x0} else {left}
  let startY=if top<s.dp.y0 {s.dp.y0} else {top}
  let endX=if right>s.dp.x1 {s.dp.x1} else {right}
@@ -195,38 +195,47 @@ priv fn ultraVideo(mut s:Ultra) {
  let yscale=s.io[141]&4095
  let yoff=(s.io[141]>>16)&4095
  let windowed=vend>vstart && yscale>0
+ let outW=if pitch>320 && pitch<=640 {pitch} else {320u64}
+ let outH=if pitch>=640 && (s.io[128]&64)!=0 {480u64}
+ else if windowed && yscale>1024 {let h=(240*yscale)>>10;if h>480 {480} else if h<240 {240} else {h}}
+ else if pitch>320 && pitch<640 {let h=pitch*3/4;if h>480 {480} else {h}}
+ else {240}
+ if s.outW!=outW || s.outH!=outH || s.pixels.len()!=outW*outH {
+  s.outW=outW;s.outH=outH
+  s.pixels=Vec.filled<u32>(outW*outH,0xff000000)
+ }
  let vis=if windowed {(vend-vstart)/2} else {240}
- let padTop=if windowed && vis<240 {(240-vis)/2} else {0}
- let padEnd=if windowed && vis<240 {padTop+vis} else {240}
- let height=if pitch>=640 && (s.io[128]&64)!=0 {480u64} else if pitch>320 && pitch<640 {pitch*3/4} else {240}
+ let visOut=if windowed {vis*outH/240} else {outH}
+ let padTop=if windowed && visOut<outH {(outH-visOut)/2} else {0}
+ let padEnd=if windowed && visOut<outH {padTop+visOut} else {outH}
  let edgeAA=fmt==2 && ((s.io[128]>>8)&3)<2 && (s.io[128]&0x10010)!=0
- let edges=if edgeAA {Vec.filled<u8>(320*240,0)} else {Vec.new<u8>()}
- for y in 0..240 {
+ let edges=if edgeAA {Vec.filled<u8>(outW*outH,0)} else {Vec.new<u8>()}
+ for y in 0..outH {
   if y<padTop || y>=padEnd {
-   for x in 0..320 {s.pixels[y*320+x]=0xff000000}
+   for x in 0..outW {s.pixels[y*outW+x]=0xff000000}
    continue
   }
   let srcY=if windowed {
-   let ly=if vis<240 {y-padTop} else {y*vis/240}
-   (yoff+ly*yscale)>>10
-  } else {y*height/240}
+   let ly=if visOut<outH {y-padTop} else {y*visOut/outH}
+   (yoff+ly*240*yscale/outH)>>10
+  } else {y}
   let row=srcY*pitch
-  for x in 0..320 {
-   let index=row+x*pitch/320
+  for x in 0..outW {
+   let index=row+x*pitch/outW
    let rgb=if fmt==3 {uram(s,base+index*4)>>8} else {
     let h=uhalf(s,base+index*2)
-    if edgeAA && (h&1)==0 {edges[y*320+x]=1}
+    if edgeAA && (h&1)==0 {edges[y*outW+x]=1}
     rgbUltra(h)
    }
-   s.pixels[y*320+x]=(0xff000000|rgb).to_u32()
+   s.pixels[y*outW+x]=(0xff000000|rgb).to_u32()
   }
  }
  // VI dither filter smooths adjacent 5-bit dithered steps while keeping edges sharp.
  if fmt==2 && (s.io[128]&0x10000)!=0 {
   let copy=s.pixels.clone()
   for y in padTop..padEnd {
-   let row=y*320
-   for x in 1..319 {
+   let row=y*outW
+   for x in 1..outW-1 {
     let c=copy[row+x].to_u64()
     let l=copy[row+x-1].to_u64()
     let r=copy[row+x+1].to_u64()
@@ -247,8 +256,8 @@ priv fn ultraVideo(mut s:Ultra) {
  if edgeAA && (s.io[128]&0x10)!=0 {
   let copy=s.pixels.clone()
   for y in padTop..padEnd {
-   let row=y*320
-   for x in 1..319 {
+   let row=y*outW
+   for x in 1..outW-1 {
     if edges[row+x-1]==0 && edges[row+x]==0 && edges[row+x+1]==0 {continue}
     let l=copy[row+x-1].to_u64()
     let c=copy[row+x].to_u64()
@@ -268,14 +277,14 @@ priv fn ultraVideo(mut s:Ultra) {
  if edgeAA && padEnd>padTop+2 {
   let copy=s.pixels.clone()
   for y in padTop+1..padEnd-1 {
-   let row=y*320
-   for x in 1..319 {
+   let row=y*outW
+   for x in 1..outW-1 {
     if edges[row+x]==0 {continue}
     let c=copy[row+x].to_u64()
     let l=copy[row+x-1].to_u64()
     let r=copy[row+x+1].to_u64()
-    let u=copy[row-320+x].to_u64()
-    let d=copy[row+320+x].to_u64()
+    let u=copy[row-outW+x].to_u64()
+    let d=copy[row+outW+x].to_u64()
     let out:u64=0xff000000
     for j in 0..3 {
      let k=j*8

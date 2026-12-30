@@ -224,6 +224,7 @@ priv fn uViewport(s:Ultra,mut g:UDraw,at:u64) {
  g.cy=wide16(uhalf(s,at+10)).to_f64()/4.0
 }
 priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
+ let startWork=s.drawWork
  let g=uDrawState()
  let calls:Vec<u64> = []
  let pc=at
@@ -338,7 +339,12 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
   }
   s.dp.commands+=1
  }
- s.irq|=32
+ let work=if s.drawWork>=startWork {s.drawWork-startWork} else {0}
+ if work>=65536 {
+  s.dpDelay=if work>1200000 {1200000} else {work}
+ } else {
+  s.dpDelay=0;s.irq|=32
+ }
 }
 // Task identification is based on the microprogram's own data label.
 priv fn uTaskName(s:Ultra)->str {
@@ -365,8 +371,10 @@ priv fn uTask(mut s:Ultra)->bool {
   s.graphics+=1;uDisplay(mut s,start,version)
  } else if kind==2 && bytes<=65536 && (original || name.contains("Audio") || name.contains("audio")) {s.audioTasks+=1;uaList(mut s,start,bytes)}
  else {if kind==2 {s.metrics.audioSp+=1};return false}
- s.io[4]|=0x203
- if (s.io[4]&64)!=0 {s.irq|=1}
+ if s.dpDelay==0 {
+  s.io[4]|=0x203
+  if (s.io[4]&64)!=0 {s.irq|=1}
+ }
  true
 }
 

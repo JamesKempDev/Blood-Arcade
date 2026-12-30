@@ -10,7 +10,7 @@ pub struct Ultra {
  pc:u64=0,next:u64=0,delay:bool=false,bad:bool=false,opcode:u64=0,
  ticks:u64=0,line:u64=0,frame:u64=0,irq:u64=0,mask:u64=0,pal:bool=false,
  io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
- pixels:Vec<u32> = [],pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
+ pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
  metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{}
 }
 priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
@@ -253,7 +253,7 @@ priv fn ultraFrame(mut s:Ultra) {
   let done:u64=0
   while done<todo && !s.bad {
    let n=if todo-done>96 {96u64} else {todo-done}
-   if (s.io[4]&1)==0 {
+   if (s.io[4]&1)==0 && s.dpDelay==0 {
     for _ in 0..n {
      spStep(mut s)
      if (s.io[4]&1)!=0 {break}
@@ -272,6 +272,13 @@ priv fn ultraFrame(mut s:Ultra) {
    }
    let distance=(s.cp[11]+4294967296-s.cp[9])&0xffffffff
    if distance>0 && distance<=n {s.cp[13]|=0x8000}
+   if s.dpDelay>0 {
+    if s.dpDelay<=n {
+     s.dpDelay=0;s.io[4]|=0x203
+     if (s.io[4]&64)!=0 {s.irq|=1}
+     s.irq|=32
+    } else {s.dpDelay-=n}
+   }
    s.cp[9]=(s.cp[9]+n)&0xffffffff;s.ticks+=n;done+=n
   }
   if s.bad {break}
