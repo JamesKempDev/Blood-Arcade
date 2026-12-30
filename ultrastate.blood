@@ -19,6 +19,7 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  state
 }
 priv fn validUltra(u:Ultra,v:Ultra)->bool {
+ if v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
  if u.identity!=v.identity || u.name!=v.name || u.pal!=v.pal || v.bad {return false}
  if !v.rom.is_empty() || !v.ram.is_empty() || v.packed.len()%1025!=0 || v.packed.len()>2048*1025 {return false}
  for j in 0..v.packed.len()/1025 {if v.packed[j*1025]>=2048 {return false}}
@@ -31,6 +32,8 @@ priv fn installUltra(mut u:Ultra,move state:Ultra) {
  let rom=std.mem.replace(mut u.rom,[])
  u=move state
  u.rom=move rom
+ // Old snapshots predate the Fast3D fog and blend commands.
+ if u.dp.unknown==56 || u.dp.unknown==57 {u.dp.unknown=0}
  u.ram=Vec.filled<u32>(2097152,0)
  for i in 0..u.packed.len()/1025 {
   let at=1025*i

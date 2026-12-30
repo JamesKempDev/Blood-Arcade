@@ -55,7 +55,7 @@ priv fn spMath(mut p:UltraSp,op:u64) {
  let f=op&63
  let carry:u64=0
  let cond:u64=0
- let out:Vec<u64> = [0,0,0,0,0,0,0,0]
+ let out=[0u64,0,0,0,0,0,0,0]
  for i in 0..8 {
   let x=p.v[a+i]
   let y=p.v[t+spLane(e,i)]

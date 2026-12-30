@@ -385,3 +385,93 @@ test "N64 nonzero Fast3D tile descriptors count as supported commands" {
  uDisplay(mut s,0x8000,0)
  assert s.dp.unknown==0 && s.dp.commands==1
 }
+
+test "N64 embedded shaded triangle consumes only a complete half-command stream" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.image=0x200000;s.dp.size=3
+ let words=Vec.filled<u64>(24,0)
+ words[0]=0xcc000020;words[1]=32<<16
+ words[4]=2<<16;words[6]=10<<16
+ words[8]=0x00ff0020;words[9]=0x002000ff
+ for i in 0..24 {
+  let op=if i==23 {0xb3u64} else if (i&1)==0 {0xb4} else {0xb2}
+  upoke(mut s,0x8000+i*8,op<<24)
+  upoke(mut s,0x8004+i*8,words[i])
+ }
+ upoke(mut s,0x80c0,0xfa000000);upoke(mut s,0x80c4,0x11223344)
+ upoke(mut s,0x80c8,0xb8000000)
+ uDisplay(mut s,0x8000,0)
+ assert s.metrics.embedded==1 && s.dp.prim==0x11223344
+ assert uram(s,0x200000+4*(320*3+4))==0xff2020ff
+ upoke(mut s,0x8010,0xb8000000)
+ assert uPacket(s,0x8008,words[0]).is_empty()
+}
+test "N64 clip space splits triangles crossing the near plane" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.size=3;s.dp.image=0x200000
+ g.vertices[0]=UVertex{cx:0.0-0.5,cy:0.0-0.5,color:0xffffffff,valid:true}
+ g.vertices[1]=UVertex{cx:0.5,cy:0.0-0.5,color:0xffffffff,valid:true}
+ g.vertices[2]=UVertex{cy:0.5,cz:0.0-2.0,outside:2,color:0xffffffff,valid:true}
+ uTri(mut s,mut g,0x000102,1)
+ assert uram(s,0x200000+4*(320*150+160))==0xffffffff
+ assert uram(s,0x200000+4*(320*90+160))==0
+ assert s.metrics.clipped==1
+}
+test "N64 three point filtering respects tile origin, shifts and mirrored seams" {
+ let g=uDrawState()
+ g.loaded=true
+ g.tiles[0]=UTile{desc:(4<<21)|(1<<19)|(1<<9),width:2,height:2}
+ g.swap[1]=true // This generated second row is in linear order.
+ g.memory[1]=128;g.memory[8]=64;g.memory[9]=255
+ let s=Ultra{}
+ assert uFilter(s,g,0,8,8)==0x30303030
+ assert uFilter(s,g,0,24,24)==0xb0b0b0b0
+ g.tiles[0].left=8;g.tiles[0].flags=0x111
+ assert uFilter(s,g,0,48,0)==0x40404040
+ assert uFilter(s,g,0,112,0)==0x80808080
+}
+test "N64 fog preserves coverage and alpha compare uses the blend threshold" {
+ assert uFog(0xff00007f,0x0000ffff,128)==0x7f00807f
+ assert uFog(0x12345680,0xff0000ff,300)==0xff000080
+ let s=Ultra{}
+ let g=UDraw{}
+ g.blend=128;s.dp.mode=1
+ assert uReject(s,g,127) && !uReject(s,g,128)
+ assert loadUltra(mut s,ultraDemo())
+ upoke(mut s,0x6000,0xf8000000);upoke(mut s,0x6008,0xf9000000)
+ upoke(mut s,0x6010,0xb8000000)
+ uDisplay(mut s,0x6000,0)
+ assert s.dp.commands==2 && s.dp.unknown==0
+}
+test "N64 stereo DMA interpolation carries fractional time through a checkpoint" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.io[160]=0x8000;s.io[164]=2970
+ upoke(mut s,0x8000,0);upoke(mut s,0x8004,0x4000c000)
+ uaudio(mut s,8)
+ assert s.samples[2]>8000 && s.samples[2]<8400 && s.samples[3]<0-8000
+ let snapshot=ultraPoint(mut s)
+ assert validUltra(s,snapshot)
+ uaudio(mut s,8)
+ let expected=s.samples.clone()
+ let phase=s.metrics.phase
+ installUltra(mut s,move snapshot)
+ uaudio(mut s,8)
+ assert s.metrics.phase==phase && s.samples==expected
+ s.samples=Vec.filled<i16>(4000,0)
+ assert uread(s,0x4500004)>0
+}
+test "N64 diagnostics distinguish audio fallback and DMA from graphics work" {
+ let s=Session{}
+ assert bootAs(mut s,ultraDemo(),"Nintendo 64")
+ s.ultra.sp[1008]=2;s.ultra.sp[1014]=0x700000
+ s.ultra.sp[1020]=0x710000;s.ultra.sp[1021]=16
+ assert !uTask(mut s.ultra)
+ assert s.ultra.metrics.audioSp==1 && s.ultra.audioTasks==0
+ let text=reportText(Lab{},s)
+ assert text.contains("Audio tasks (high-level / SP): 0 / 1")
+ assert text.contains("Pending stereo: 0 ms") && text.contains("Skipped display commands")
+}

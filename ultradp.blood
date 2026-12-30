@@ -77,8 +77,9 @@ priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
     let dy=(y-top).to_i64()
     let u=((wide16(c>>16)*32+du*(if op==36 {dx} else {dy}))>>5)
     let v=((wide16(c&65535)*32+dv*(if op==36 {dy} else {dx}))>>5)
-    let color=uSample(s,g,(b>>24)&7,u,v)
-    if (s.dp.other&0x200000)==0 && g.loaded {color=uCombine(s,g,color,0xffffffff);color=uBlend(s,x,y,color)}
+    let id=(b>>24)&7
+    let color=if (s.dp.other&0x202000)==0x2000 && g.loaded {uFilter(s,g,id,u,v)} else {uSample(s,g,id,u,v)}
+    if (s.dp.other&0x200000)==0 && g.loaded {color=uCombine(s,g,color,0xffffffff);if uReject(s,g,color) {continue};color=uBlend(s,x,y,color)}
     if (color&255)!=0 {dpPixel(mut s,x,y,color)}
    }
   }
