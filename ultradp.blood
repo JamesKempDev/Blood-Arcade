@@ -79,7 +79,13 @@ priv fn dpRect(mut s:Ultra,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
     let v=((wide16(c&65535)*32+dv*(if op==36 {dy} else {dx}))>>5)
     let id=(b>>24)&7
     let color=if (s.dp.other&0x202000)==0x2000 && g.loaded {uFilter(s,g,id,u,v)} else {uSample(s,g,id,u,v)}
-    if (s.dp.other&0x200000)==0 && g.loaded {color=uCombine(s,g,color,0xffffffff);if uReject(s,g,color) {continue};color=uBlend(s,x,y,color)}
+    if (s.dp.other&0x200000)==0 && g.loaded {
+     let id1=(id+1)&7
+     let color1=if uUsesTex1(g,s.dp.other) && g.tiles[id1].desc!=0 {if (s.dp.other&0x202000)==0x2000 {uFilter(s,g,id1,u,v)} else {uSample(s,g,id1,u,v)}} else {color}
+     color=uCombine2(s,g,color,color1,0xffffffff)
+     if uReject(s,g,color) {continue}
+     color=uBlend(s,x,y,color)
+    }
     if (color&255)!=0 {dpPixel(mut s,x,y,color)}
    }
   }
@@ -168,9 +174,25 @@ priv fn ultraVideo(mut s:Ultra) {
  let base=s.io[129]&0xffffff
  let pitch=s.io[130]&4095
  if fmt<2 || pitch==0 {return}
+ let vstart=(s.io[138]>>16)&1023
+ let vend=s.io[138]&1023
+ let yscale=s.io[141]&4095
+ let yoff=(s.io[141]>>16)&4095
+ let windowed=vend>vstart && yscale>0
+ let vis=if windowed {(vend-vstart)/2} else {240}
+ let padTop=if windowed && vis<240 {(240-vis)/2} else {0}
+ let padEnd=if windowed && vis<240 {padTop+vis} else {240}
  let height=if pitch>=640 && (s.io[128]&64)!=0 {480u64} else if pitch>320 && pitch<640 {pitch*3/4} else {240}
  for y in 0..240 {
-  let row=(y*height/240)*pitch
+  if y<padTop || y>=padEnd {
+   for x in 0..320 {s.pixels[y*320+x]=0xff000000}
+   continue
+  }
+  let srcY=if windowed {
+   let ly=if vis<240 {y-padTop} else {y*vis/240}
+   (yoff+ly*yscale)>>10
+  } else {y*height/240}
+  let row=srcY*pitch
   for x in 0..320 {
    let index=row+x*pitch/320
    let rgb=if fmt==3 {uram(s,base+index*4)>>8} else {rgbUltra(uhalf(s,base+index*2))}

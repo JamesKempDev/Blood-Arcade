@@ -552,3 +552,35 @@ test "N64 depth buffer clamps negative Z and applies decal tolerance" {
  uRaster(mut s,mut g,da,db,dc)
  assert uram(s,0x200000+4*(320*12+12))==0x00ff00ff
 }
+test "N64 VI scanout respects vertical start window and avoids reading past active lines" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let fb:u64=0x100000
+ for y in 0..240 {
+  for x in 0..320 {uputHalf(mut s,fb+2*(y*320+x),0x07c1)}
+ }
+ // Sentinel row immediately past the 240-line framebuffer (e.g. second buffer).
+ for x in 0..320 {uputHalf(mut s,fb+2*(240*320+x),0xf801)}
+ s.io[128]=2;s.io[129]=fb+640;s.io[130]=320
+ s.io[138]=(37<<16)|511;s.io[141]=1024
+ ultraVideo(mut s)
+ assert s.pixels[0]==0xff000000
+ assert s.pixels[1*320+10]==0xff00ff00
+ assert s.pixels[237*320+10]==0xff00ff00
+ assert s.pixels[238*320+10]==0xff000000
+ assert s.pixels[239*320+10]==0xff000000
+}
+test "N64 two cycle combiner samples distinct TEX0 and TEX1 tiles" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let g=uDrawState()
+ s.dp.other=1<<20
+ s.dp.prim=0x80808080
+ // Cycle 1: (TEX1 - TEX0) * PRIM + TEX0; Cycle 2: PASS2 (COMBINED).
+ g.mux0=(2<<20)|(3<<15)|(15<<5)|31
+ g.mux1=(1<<28)|(1<<15)|(15<<24)|(7<<21)|(7<<18)|(0<<6)|(7<<3)|7
+ assert uUsesTex1(g,s.dp.other)
+ let out=uCombine2(s,g,0xff0000ff,0x0000ffff,0xffffffff)
+ let r=(out>>24)&255;let b=(out>>8)&255
+ assert r>=120 && r<=136 && b>=120 && b<=136
+}
