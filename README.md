@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.1 for Windows x64
+# Blood Arcade 0.21.7.2 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -168,7 +168,9 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
 
-**0.21.7.1 accuracy update**. This finishes the work started in 0.21.6. The processor reports floating point errors and unknown instructions to the game as the console does, and rounds in all four directions. The signal processor knows all of its vector instructions. Controllers, sound and signal processor transfers take their time instead of finishing at once. Games that change between the 3D and the sprite program within a picture are followed, and sprites are drawn. **F12** counts reserved instructions and floating point errors. Older saves still load. The processor's cache and 64-bit addresses are not imitated.
+**0.21.7.2 cache and wide addresses**. The processor now has its two caches, which hold copies of memory until a game writes them back, and understands 64-bit addresses and the limits of programs outside the kernel. The screen stays black where a game asks for it, instead of showing memory for a moment at start-up and between scenes. Games run at the same speed or a little faster. Saves from older versions still load. The Ion Run demo changed, so it starts afresh.
+
+**0.21.7.1 accuracy update**. This finishes the work started in 0.21.6. The processor reports floating point errors and unknown instructions to the game as the console does, and rounds in all four directions. The signal processor knows all of its vector instructions. Controllers, sound and signal processor transfers take their time instead of finishing at once. Games that change between the 3D and the sprite program within a picture are followed, and sprites are drawn. **F12** counts reserved instructions and floating point errors. Older saves still load.
 
 **0.21.7 graphics update**. The merged build also includes the faster CPU, signal processor and triangle renderer from the earlier main branch. If an older snapshot shows depth artifacts, try **Details → Restart**. Shared edges on translucent triangles now blend once. The N64 renderer handles more framebuffer and fog blends, primitive depth for shadows and decals, flat shading, angular reflection mapping, and changes to vertex colours and texture coordinates. Scaled backgrounds keep fractional texture positions. The player also supports four-sample averaging and paired YUV video textures.
 

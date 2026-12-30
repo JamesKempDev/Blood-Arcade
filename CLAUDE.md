@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.1**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -103,6 +103,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | satbios.blood, satsave.blood, satshow.blood | Our own Saturn BIOS: calls and starting discs, save library, opening show |
 | satstate.blood, satdemo.blood, sattest.blood | Saturn snapshots and save files, the Dusk Rings demo, tests |
 | ultra.blood, ultracpu.blood, ultrarun.blood, ultrafp.blood | Nintendo 64 memory, ports and frame loop, its processor, the quick path through it, and floating point |
+| ultracache.blood | Caches of the Nintendo 64 processor, the windows of its addresses |
 | ultratime.blood, ultrasprite.blood | What is still under way (controllers, transfers, sound buffers), telling graphics programs apart and the sprite program |
 | ultrasp.blood, ultraaudio.blood | Nintendo 64 signal processor and recognised sound tasks |
 | ultragfx.blood, ultraclip.blood, ultrapipe.blood, ultratile.blood, ultrapacket.blood, ultradp.blood | Nintendo 64 display lists and shapes, clipping, pixels, texture memory, embedded triangles, display processor and finished picture |
@@ -633,11 +634,25 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - uProgram reads the label of a graphics program: 0 Fast3D, 1 F3DEX, 2 F3DEX2, 5 and 6 the sprite programs of the last two. The real label of the newer one is S2DEX with version 2, which 0.21.7 sent to the interpreter. uDisplay changes the program at 0xdd or 0xaf if the label named before is known, otherwise it counts a skipped command. Sprites are two triangles (g.whole: no wider edges, copy mode allowed). Render mode flags of sprites are ignored.
 - Three commercial games lent by the user ran 2,400 frames from a cold start with scripted buttons, without a reserved instruction, floating point error or skipped command. None of them uses the sprite program or changes programs, so that part has only generated tests. The copies were deleted. Ask again for any other game.
 - 319 of the 320 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos for 120 frames under Wine.
-- Not written: the cache, 64-bit addressing, the watch exception, and stopping the main processor while a transfer runs.
+- Not written: the watch exception, and stopping the main processor while a transfer runs.
+
+### 0.21.7.2 caches and 64-bit addresses
+
+- ultracache.blood holds both caches (16 KB of instructions in lines of 32 bytes, 8 KB of data in lines of 16, written back late) and every CACHE instruction. Lines are picked by the program's address and compared by the place in memory. Only the main memory is cached. Other devices read memory itself, so a program that forgets to write back shows old bytes there, as on the console.
+- The lines live in UFetch while a frame runs. uTake and uGive move them from and to s.cache, which is what snapshots hold. Tests that change the program or look at memory use uPlain (no caches) or uFlush.
+- A miss costs no time. One instruction still counts as one step of Count, which is two cycles and stands for the average with misses.
+- utlb answers with the place in memory, the mark U_HOT if it goes through the caches, or U_MISS, U_INVALID, U_LOCKED or U_WRONG. uWindow knows the address map, uMode the level of the program and its 32 or 64 bits. In 32-bit mode an address must carry on its top bit, otherwise it is an address error.
+- pc, next and the control registers 4, 8, 10, 14, 20 and 30 are full 64-bit numbers now, so 0x80000400 is written 0xffffffff80000400. installUltra widens those of older snapshots, which it knows by their missing caches.
+- The quick path only runs kernel programs. Everything else goes through uCachedStep.
+- c.wait remembers a branch to itself, so later slices return at once until an interrupt moves the program counter. Copying the registers in and out 8,400 times a frame had cost more than the caches do.
+- ultraVideo shows black while the register for the horizontal range has no width. Games do that at start-up and between scenes. loadUltra sets the usual range, because the start-up program would have.
+- GoldenEye 007, Super Mario 64 and Ocarina of Time ran 3,900 frames with the same sound in every one of the first 1,800 and the same pictures, apart from frames that are black now. Per frame on the build machine: 8.5 to 8.2 ms, 7.2 to 6.6 ms and 12.3 to 12.3 ms.
+- 326 of the 327 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine.
+- The user allowed these three for this work. The copies were deleted. Ask again for any other game.
 
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.1-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.2-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

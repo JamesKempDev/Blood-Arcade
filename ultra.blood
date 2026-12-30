@@ -12,7 +12,7 @@ pub struct Ultra {
  io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
  pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
  metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{},
- time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0
+ time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{}
 }
 priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
 priv fn ultraOrder(data:Vec<u8>)->u64 {
@@ -56,11 +56,11 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  for i in 0..if words>262144 {262144} else {words} {
   s.ram[((dest>>2)+i)&0x1fffff]=ngLong(s.rom,4096+i*4).to_u32()
  }
- s.pc=entry;s.next=entry+4
+ s.pc=ux(entry);s.next=s.pc+4;s.cache=uCaches()
  s.cp[12]=0x34000000;s.cp[15]=0xb22;s.cp[16]=0x7006e463
  s.r[20]=if s.pal {0} else {1};s.r[22]=0x3f;s.r[29]=ux(0xa4001ff0);s.r[31]=ux(0xa4001550)
  s.ram[0xc0]=s.r[20].to_u32();s.ram[0xc2]=0xb0000000;s.ram[0xc6]=8388608;s.ram[0xfc]=8388608
- s.io[4]=1;s.io[130]=320;s.io[131]=2;s.io[134]=if s.pal {625} else {525}
+ s.io[4]=1;s.io[130]=320;s.io[131]=2;s.io[134]=if s.pal {625} else {525};s.io[137]=0x6c02ec
  true
 }
 // RCP register banks use 32 words per device.
@@ -225,7 +225,7 @@ priv fn piElapsed(mut s:Ultra,n:u64) {
 // Count increments every two CPU clocks. Interleave SP work with short
 // main processor slices and sample VI interrupts at the half-line counter.
 priv fn ultraFrame(mut s:Ultra) {
- let fetch=UFetch{}
+ let fetch=uTake(s)
  s.transfers=0;s.drawWork=0;s.taskCount=0
  let lines=if s.pal {625u64} else {525}
  let cycles=if s.pal {937500u64} else {781250}
@@ -272,6 +272,7 @@ priv fn ultraFrame(mut s:Ultra) {
   }
   if s.bad {break}
  }
+ uGive(mut s,fetch)
  ultraVideo(mut s)
  s.pcm.clear()
  let rate=if s.pal {50u64} else {60}

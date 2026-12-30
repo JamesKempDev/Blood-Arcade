@@ -51,9 +51,9 @@ pub fn ultraDemo()->Vec<u8> {
   ngPutLong(mut r,0x50c00+i*4,(v<<16)|v)
  }
  let c:Vec<u64> = []
- ionLi(mut c,16,0xa4400000);ionLi(mut c,17,0x80002000)
+ ionLi(mut c,16,0xa4400000);ionLi(mut c,17,0xa0002000)
  ionLi(mut c,18,0xa4100000);ionLi(mut c,19,0xa4800000)
- ionLi(mut c,20,0x80003000);ionLi(mut c,21,0xa4500000)
+ ionLi(mut c,20,0xa0003000);ionLi(mut c,21,0xa4500000)
  ionStore(mut c,16,0,3);ionStore(mut c,16,4,0x4000);ionStore(mut c,16,8,320)
  ionStore(mut c,21,16,1485)
  ionStore(mut c,20,0,0x01040100);ionStore(mut c,20,4,0xfe)

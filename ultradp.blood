@@ -235,6 +235,11 @@ priv fn ultraVideo(mut s:Ultra) {
   s.outW=outW;s.outH=outH
   s.pixels=Vec.filled<u32>(outW*outH,0xff000000)
  }
+ // Games make the picture no dots wide while there is nothing to show.
+ if ((s.io[137]>>16)&1023)>=(s.io[137]&1023) {
+  for i in 0..s.pixels.len() {s.pixels[i]=0xff000000}
+  return
+ }
  let vis=if windowed {(vend-vstart)/2} else {240}
  let visOut=if windowed {vis*outH/240} else {outH}
  let padTop=if windowed && visOut<outH {(outH-visOut)/2} else {0}
