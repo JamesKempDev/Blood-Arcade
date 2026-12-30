@@ -260,16 +260,7 @@ priv fn ultraFrame(mut s:Ultra) {
     }
    }
    ultraCause(mut s)
-   let k:u64=0
-   while k<n && !s.bad {
-    let pc=s.pc
-    uCachedStep(mut s,mut fetch)
-    k+=1
-    // A branch to itself with a NOP delay slot is waiting for an IRQ.
-    if s.delay && s.next==pc && s.pc>=0x80000000 && s.pc<0x80800000 && uram(s,s.pc)==0 {
-     uCachedStep(mut s,mut fetch);break
-    }
-   }
+   uRun(mut s,mut fetch,n)
    let distance=(s.cp[11]+4294967296-s.cp[9])&0xffffffff
    if distance>0 && distance<=n {s.cp[13]|=0x8000}
    s.cp[9]=(s.cp[9]+n)&0xffffffff;s.ticks+=n;done+=n

@@ -1,0 +1,253 @@
+namespace orbit
+
+// Everything about a pixel that stays the same across one triangle or
+// rectangle is worked out once here. Sources of the colour combiner become
+// indices into a small table, so a pixel only looks up and calculates.
+// 0 combined, 1 first texture, 2 second, 3 primitive, 4 shade, 5 environment,
+// 6 ones, 7 zero, 8 to 13 the alpha of 0 to 5, 14 and 15 the two fractions.
+priv struct UMix {
+ a:u64=7,b:u64=7,c:u64=7,d:u64=7,aa:u64=7,ab:u64=7,ac:u64=7,ad:u64=7,form:u64=0,flat:bool=true
+}
+priv struct UTap {
+ tile:UTile=UTile{},id:u64=0,left:u64=0,shiftX:i64=0,shiftY:i64=0,
+ have:u64=0,cx:i64=0,cy:i64=0,p:u64=0,q:u64=0,r:u64=0,s:u64=0,x0:u64=0,y0:u64=0,x1:u64=0,y1:u64=0
+}
+priv struct UPipe {
+ src:[u64;16]=[0;16],one:UMix=UMix{},two:UMix=UMix{},cycles:bool=false,bare:bool=true,
+ tex:bool=false,second:bool=false,filter:bool=false,raw:bool=false,used:u64=0,
+ lod:bool=false,base:u64=0,top:u64=0,level:u64=99,near:UTap=UTap{},far:UTap=UTap{},
+ blend:bool=false,cut:u64=0,holes:bool=false,wide:bool=false,image:u64=0,width:u64=0
+}
+priv fn pipeColour(sel:u64)->u64 {if sel>7 {7} else {sel}}
+priv fn pipeMix(a:u64,b:u64)->UMix {
+ let c=a&31
+ let m=UMix{
+  a:pipeColour((a>>5)&15),b:pipeColour((b>>24)&15),d:(b>>6)&7,
+  c:if c<7 {c} else if c<=12 {c+1} else if c==13 {14} else if c==14 {15} else {7},
+  aa:(b>>21)&7,ab:(b>>3)&7,ad:b&7,ac:(b>>18)&7
+ }
+ if m.ac==0 {m.ac=14} else if m.ac==6 {m.ac=15}
+ // 0 passes on d, 1 multiplies, 2 blends with one weight for all colours.
+ m.form=if m.c==7 || m.a==m.b {0} else if m.b==7 && m.d==7 {1} else if m.b==m.d && m.c>=8 {2} else {3}
+ m.flat=m.ac==7 || m.aa==m.ab
+ m
+}
+priv fn pipeUses(m:UMix)->u64 {
+ let v=(1u64<<m.d)|(1<<m.ad)
+ if m.form!=0 {v|=(1<<m.a)|(1<<m.b)|(1<<m.c)}
+ if !m.flat {v|=(1<<m.aa)|(1<<m.ab)|(1<<m.ac)}
+ v
+}
+priv fn pipeTap(g:UDraw,id:u64)->UTap {
+ let t=g.tiles[id&7]
+ let sx=(t.flags&15).to_i64()
+ let sy=((t.flags>>10)&15).to_i64()
+ UTap{tile:t,id:id&7,shiftX:if sx>10 {sx-16} else {sx},shiftY:if sy>10 {sy-16} else {sy}}
+}
+// textured says that texture coordinates exist, copy that the combiner rests.
+priv fn uPipe(s:Ultra,mut g:UDraw,tile:u64,textured:bool,copy:bool)->UPipe {
+ // Colours of indexed textures depend on the kind of palette.
+ if g.look!=(s.dp.other&0xc000) {g.look=s.dp.other&0xc000;uStale(mut g)}
+ let p=UPipe{tex:textured,raw:!g.loaded,image:s.dp.image,width:s.dp.width,wide:s.dp.size==3}
+ p.src[3]=s.dp.prim;p.src[5]=s.dp.env;p.src[6]=0xffffffff
+ p.src[11]=(s.dp.prim&255)*0x01010101;p.src[13]=(s.dp.env&255)*0x01010101
+ p.src[15]=g.primLod*0x01010101
+ p.src[1]=0xffffffff;p.src[2]=0xffffffff;p.src[9]=0xffffffff;p.src[10]=0xffffffff
+ p.bare=copy || (g.mux0==0 && g.mux1==0)
+ p.cycles=((s.dp.other>>20)&3)==1
+ if !p.bare {
+  let a=g.mux0
+  let b=g.mux1
+  p.two=pipeMix(a,b)
+  p.used=pipeUses(p.two)
+  if p.cycles {
+   p.one=pipeMix((((a>>20)&15)<<5)|((a>>15)&31),(((b>>28)&15)<<24)|(((a>>12)&7)<<21)|(((a>>9)&7)<<18)|(((b>>15)&7)<<6)|(((b>>12)&7)<<3)|((b>>9)&7))
+   p.used|=pipeUses(p.one)
+  }
+ }
+ p.lod=textured && !copy && (s.dp.other&0x10000)!=0 && g.levels>0
+ p.second=textured && p.cycles && !p.raw && (p.used&0x404)!=0
+ p.base=tile;p.top=g.levels
+ p.near=pipeTap(g,tile);p.far=pipeTap(g,tile+1)
+ p.filter=textured && (s.dp.other&0x2000)!=0
+ p.blend=!copy && (s.dp.mode&0x4000)!=0
+ p.cut=if !copy && (s.dp.mode&3)==1 {g.blend&255} else {0}
+ p.holes=!copy && (s.dp.mode&0x5001)!=0
+ p
+}
+// Forget the decoded texels. Their marks hold the number of this texture.
+priv fn uStale(mut g:UDraw) {
+ g.mark+=1
+ if g.mark>=512 {
+  g.mark=1
+  for i in 0..g.texels.len() {g.texels[i]=0}
+ }
+}
+@overflow(wrap)
+priv fn tapTexel(s:Ultra,mut g:UDraw,t:UTap,x:u64,y:u64)->u64 {
+ if (x|y)>1023 || g.texels.len()!=8192 {return uTexel(s,g,t.tile,x,y)}
+ let key=(g.mark<<23)|(t.id<<20)|(y<<10)|x
+ let i=(x^(y<<6)^(t.id<<10))&8191
+ let e=g.texels[i]
+ if (e>>32)==key {return e&0xffffffff}
+ let v=uTexel(s,g,t.tile,x,y)
+ g.texels[i]=(key<<32)|v
+ v
+}
+@overflow(wrap)
+priv fn tapSpace(v:i64,origin:i64,shift:i64)->i64 {
+ (if shift>=0 {v>>shift} else {v<<(0-shift)})-origin
+}
+@overflow(wrap)
+priv fn tapPoint(s:Ultra,mut g:UDraw,t:UTap,u:i64,v:i64)->u64 {
+ let x=uWrap(tapSpace(u,t.tile.left,t.shiftX)>>5,t.tile.width,t.tile.flags)
+ let y=uWrap(tapSpace(v,t.tile.top,t.shiftY)>>5,t.tile.height,t.tile.flags>>10)
+ tapTexel(s,mut g,t,x,y)
+}
+// Three-point filtering splits the unit square along the anti-diagonal.
+// Neighbours wrap independently, and stay at hand for the next pixel.
+@overflow(wrap)
+priv fn tapFilter(s:Ultra,mut g:UDraw,mut t:UTap,u:i64,v:i64)->u64 {
+ let sx=tapSpace(u,t.tile.left,t.shiftX)
+ let sy=tapSpace(v,t.tile.top,t.shiftY)
+ let cx=sx>>5
+ let cy=sy>>5
+ let x=(sx&31).to_u64()
+ let y=(sy&31).to_u64()
+ let upper=x+y<=32
+ if cx!=t.cx || cy!=t.cy || t.have==0 {
+  t.x0=uWrap(cx,t.tile.width,t.tile.flags)
+  t.y0=uWrap(cy,t.tile.height,t.tile.flags>>10)
+  t.x1=uWrap(cx+1,t.tile.width,t.tile.flags)
+  t.y1=uWrap(cy+1,t.tile.height,t.tile.flags>>10)
+  t.q=tapTexel(s,mut g,t,t.x1,t.y0)
+  t.r=tapTexel(s,mut g,t,t.x0,t.y1)
+  t.cx=cx;t.cy=cy;t.have=1
+ }
+ if upper {if (t.have&2)==0 {t.p=tapTexel(s,mut g,t,t.x0,t.y0);t.have|=2}}
+ else if (t.have&4)==0 {t.s=tapTexel(s,mut g,t,t.x1,t.y1);t.have|=4}
+ let p=if upper {t.p} else {t.s}
+ let a=if upper {x} else {32-y}
+ let b=if upper {y} else {32-x}
+ let c=32-a-b
+ let mask:u64=0xff00ff
+ let lo=(((p&mask)*c+(t.q&mask)*a+(t.r&mask)*b+0x100010)>>5)&mask
+ let hi=((((p>>8)&mask)*c+((t.q>>8)&mask)*a+((t.r>>8)&mask)*b+0x100010)>>5)&mask
+ (hi<<8)|lo
+}
+// size is how many 32nds of a texel lie between two neighbouring pixels.
+priv fn pipeLevel(g:UDraw,mut p:UPipe,size:f64) {
+ let level:u64=0
+ let part:u64=0
+ let n=if size>1000000.0 {1000000.0} else {size}
+ if n>32.0 {
+  let k=n.to_u64()
+  while level<p.top && (k>>level)>=64 {level+=1}
+  if level<p.top || (k>>level)<64 {part=((k<<3)>>level)&255} else {part=255}
+ }
+ p.src[14]=part*0x01010101
+ if level!=p.level {
+  p.level=level
+  p.near=pipeTap(g,p.base+level)
+  p.far=pipeTap(g,p.base+if level<p.top {level+1} else {level})
+ }
+}
+priv fn pipeTexture(s:Ultra,mut g:UDraw,mut p:UPipe,u:i64,v:i64) {
+ if p.raw {p.src[1]=dpTexel(s,((u>>5)&4095).to_u64(),((v>>5)&4095).to_u64());p.src[2]=p.src[1]}
+ else {
+  p.src[1]=if p.filter {tapFilter(s,mut g,mut p.near,u,v)} else {tapPoint(s,mut g,p.near,u,v)}
+  p.src[2]=if !p.second {p.src[1]} else if p.filter {tapFilter(s,mut g,mut p.far,u,v)} else {tapPoint(s,mut g,p.far,u,v)}
+ }
+ if (p.used&0x200)!=0 {p.src[9]=(p.src[1]&255)*0x01010101}
+ if (p.used&0x400)!=0 {p.src[10]=(p.src[2]&255)*0x01010101}
+}
+@inline
+@overflow(wrap)
+priv fn mixPart(a:u64,b:u64,c:u64,d:u64)->u64 {
+ let v=(d&255).to_i64()+((a&255).to_i64()-(b&255).to_i64())*(c&255).to_i64()/255
+ if v<0 {0} else if v>255 {255} else {v.to_u64()}
+}
+// n/255 for n below 65535.
+@inline
+@overflow(wrap)
+priv fn part255(n:u64)->u64 {(n+1+(n>>8))>>8}
+@overflow(wrap)
+priv fn pipeCycle(p:UPipe,m:UMix)->u64 {
+ let d=p.src[m.d&15]
+ let rgb=d&0xffffff00
+ if m.form!=0 {
+  let a=p.src[m.a&15]
+  let c=p.src[m.c&15]
+  if m.form==1 {
+   rgb=(part255((a>>24)*(c>>24))<<24)|(part255(((a>>16)&255)*((c>>16)&255))<<16)|(part255(((a>>8)&255)*((c>>8)&255))<<8)
+  } else if m.form==2 {
+   if (c&255)!=0 {rgb=pipeOver(a,d,c&255)&0xffffff00}
+  } else {
+   let b=p.src[m.b&15]
+   rgb=(mixPart(a>>24,b>>24,c>>24,d>>24)<<24)|(mixPart(a>>16,b>>16,c>>16,d>>16)<<16)|(mixPart(a>>8,b>>8,c>>8,d>>8)<<8)
+  }
+ }
+ let alpha=p.src[m.ad&15]&255
+ if !m.flat {alpha=mixPart(p.src[m.aa&15],p.src[m.ab&15],p.src[m.ac&15],alpha)}
+ rgb|alpha
+}
+priv fn pipeColourOf(mut p:UPipe,shade:u64)->u64 {
+ if p.bare {return if p.tex {p.src[1]} else {shade}}
+ p.src[4]=shade
+ if (p.used&0x1000)!=0 {p.src[12]=(shade&255)*0x01010101}
+ if p.cycles {
+  p.src[0]=pipeCycle(p,p.one)
+  if (p.used&0x100)!=0 {p.src[8]=(p.src[0]&255)*0x01010101}
+ }
+ pipeCycle(p,p.two)
+}
+@inline
+priv fn pipeReject(p:UPipe,color:u64)->bool {
+ let alpha=color&255
+ alpha<p.cut || alpha==0 && p.holes
+}
+@overflow(wrap)
+priv fn pipeWrite(mut s:Ultra,p:UPipe,at:u64,color:u64) {
+ let v=color
+ let alpha=v&255
+ if p.wide {
+  let a=p.image+4*at
+  if p.blend && alpha!=255 {v=pipeOver(v,uram(s,a),alpha)}
+  upoke(mut s,a,v)
+ } else {
+  let a=p.image+2*at
+  if p.blend && alpha!=255 {v=pipeOver(v,rgbUltra(uhalf(s,a))<<8,alpha)}
+  uputHalf(mut s,a,rgbaUltra(v))
+ }
+}
+// (x+127)/255 for each colour, two at a time.
+@overflow(wrap)
+priv fn pipeOver(v:u64,old:u64,alpha:u64)->u64 {
+ let k=255-alpha
+ let mask:u64=0xff000000ff
+ let a=((v>>24)&255)|((v&0xff0000)<<16)
+ let b=((old>>24)&255)|((old&0xff0000)<<16)
+ // For n below 65281, (n+1+(n>>8))>>8 is n/255.
+ let n=a*alpha+b*k+0x7f0000007f
+ let r=((n+0x100000001+((n>>8)&0xff000000ff))>>8)&mask
+ let m=((v>>8)&255)*alpha+((old>>8)&255)*k+127
+ ((r&255)<<24)|((r>>16)&0xff0000)|((m/255)<<8)|255
+}
+// The depth buffer of the console holds 14 bits, finer towards the back.
+@overflow(wrap)
+priv fn depthPack(z:u64)->u64 {
+ if z>=0x3f800 {return 0x3800|(z&2047)}
+ if z>=0x3f000 {return 0x3000|(z&2047)}
+ if z>=0x3e000 {return 0x2800|((z>>1)&2047)}
+ if z>=0x3c000 {return 0x2000|((z>>2)&2047)}
+ if z>=0x38000 {return 0x1800|((z>>3)&2047)}
+ if z>=0x30000 {return 0x1000|((z>>4)&2047)}
+ if z>=0x20000 {return 0x800|((z>>5)&2047)}
+ z>>6
+}
+@overflow(wrap)
+priv fn depthOpen(v:u64)->u64 {
+ let e=v>>11
+ let m=v&2047
+ if e==7 {0x3f800+m} else {(0x40000-(0x40000>>e))+(m<<(6-e))}
+}

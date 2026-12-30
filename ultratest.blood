@@ -1,5 +1,25 @@
 namespace orbit
 
+// One texel, or three blended ones, as a shape would read it.
+priv fn ultraProbe(s:Ultra,mut g:UDraw,filter:bool,u:i64,v:i64)->u64 {
+ let p=uPipe(s,mut g,0,true,false)
+ p.filter=filter
+ pipeTexture(s,mut g,mut p,u,v)
+ p.src[1]
+}
+priv fn ultraMix(s:Ultra,mut g:UDraw,tex:u64,shade:u64)->u64 {
+ let p=uPipe(s,mut g,0,true,false)
+ p.src[1]=tex
+ pipeColourOf(mut p,shade)
+}
+priv fn ultraSlab(z:f64,color:u64)->[UVertex;3] {
+ [UVertex{x:0,y:0,z,color,valid:true},UVertex{x:3200,y:0,z:z+900.0,color,valid:true},UVertex{x:0,y:3200,z:z+400.0,color,valid:true}]
+}
+priv fn ultraDice(mut seed:u64)->u64 {
+ seed=(seed*69069+12345)&0xffffffff
+ seed>>8
+}
+
 test "N64 byte orders share the same startup state and reject truncated files" {
  let data=ultraDemo()
  for k in [0u64,1,3] {
@@ -220,7 +240,8 @@ test "N64 bounds excessive device work and reports the reason" {
  let s=Session{}
  assert bootAs(mut s,ultraDemo(),"Nintendo 64")
  s.ultra.drawWork=32000000
- dpRect(mut s.ultra,UDraw{},0xf6000000|(128<<14)|(120<<2),0,0,0,54)
+ let idle=UDraw{}
+ dpRect(mut s.ultra,mut idle,0xf6000000|(128<<14)|(120<<2),0,0,0,54)
  assert s.ultra.bad
  s.fault=true
  assert health(Vitals{},s)=="Device work limit"
@@ -268,10 +289,10 @@ test "N64 load block survives source changes and signed tile wrapping" {
  g.tiles[0].width=2;g.tiles[0].flags=0x10
  uLoadTile(s,mut g,0,0x07001000,true)
  upoke(mut s,0x8000,0)
- assert uSample(s,g,0,0,0)==0xff0000ff
- assert uSample(s,g,0,0-32,0)==0x00ff00ff
- assert uCoord(64,0,2,0x110)==1 && uCoord(96,0,2,0x110)==0
- assert uCoord(0-32,0,2,0x210)==0 && uCoord(64,0,2,0x210)==1
+ assert ultraProbe(s,mut g,false,0,0)==0xff0000ff
+ assert ultraProbe(s,mut g,false,0-32,0)==0x00ff00ff
+ assert uWrap(2,2,0x110)==1 && uWrap(3,2,0x110)==0
+ assert uWrap(0-1,2,0x210)==0 && uWrap(2,2,0x210)==1
 }
 test "N64 ambient and directional light modulate the texture combiner" {
  let g=uDrawState()
@@ -280,7 +301,7 @@ test "N64 ambient and directional light modulate the texture combiner" {
  assert uLit(g,0.0,0.0,1.0,255)==0xff5050ff
  assert uLit(g,0.0,0.0,0.0-1.0,255)==0x102030ff
  g.mux0=(1<<5)|4;g.mux1=(15<<24)|(7<<6)|(7<<18)|1
- assert uCombine(Ultra{},g,0x808080ff,0xff0000ff)==0x800000ff
+ assert ultraMix(Ultra{},mut g,0x808080ff,0xff0000ff)==0x800000ff
 }
 
 test "N64 thin strips consume their clipped area and allow later commands" {
@@ -304,10 +325,12 @@ test "N64 two cycle combined shade and translucent overlays" {
  let g=uDrawState()
  g.mux0=(31<<15)|(7<<9)|4
  g.mux1=(15<<24)|(7<<18)|(1<<15)|(1<<9)|(7<<6)
- assert uCombine(s,g,0x804020ff,0xff00ffff)==0x800020ff
+ assert ultraMix(s,mut g,0x804020ff,0xff00ffff)==0x800020ff
  s.dp.image=0x8000;s.dp.mode=0x4000;s.dp.size=3
  upoke(mut s,0x8000,0x0000ffff)
- assert uBlend(s,0,0,0xff000080)==0x80007fff
+ let pipe=uPipe(s,mut g,0,false,false)
+ pipeWrite(mut s,pipe,0,0xff000080)
+ assert uram(s,0x8000)==0x80007fff
 }
 
 test "N64 palette loads honour both source coordinates and retain separate CI banks" {
@@ -324,15 +347,15 @@ test "N64 palette loads honour both source coordinates and retain separate CI ba
  upoke(mut s,0x810c,0xf80107c1)
  uPalette(s,mut g,(8<<12)|16,(7<<24)|(12<<12)|16)
  upoke(mut s,0x810c,0)
- assert uSample(s,g,0,0,0)==0xff0000ff
- assert uSample(s,g,0,32,0)==0x00ff00ff
+ assert ultraProbe(s,mut g,false,0,0)==0xff0000ff
+ assert ultraProbe(s,mut g,false,32,0)==0x00ff00ff
  g.tiles[7].desc=256
  upoke(mut s,0x8100,0x80400001)
  uPalette(s,mut g,0,7<<24)
  assert g.palette[16]==0xf801
  g.tiles[0].desc=(2<<21)|(1<<19)
- g.memory[0]=0;s.dp.other=0xc000
- assert uSample(s,g,0,0,0)==0x80808040
+ g.memory[0]=0;s.dp.other=0xc000;uStale(mut g)
+ assert ultraProbe(s,mut g,false,0,0)==0x80808040
 }
 test "N64 block DXT distinguishes preswapped rows from linear rows" {
  let s=Ultra{}
@@ -345,12 +368,12 @@ test "N64 block DXT distinguishes preswapped rows from linear rows" {
  upoke(mut s,0x8008,0xf8010001)
  upoke(mut s,0x800c,0x07c10001)
  uLoadTile(s,mut g,0,(7<<24)|(7<<12),true)
- assert uSample(s,g,0,0,0)==0x0000ffff
- assert uSample(s,g,0,0,32)==0x00ff00ff
- assert uSample(s,g,0,64,32)==0xff0000ff
+ assert ultraProbe(s,mut g,false,0,0)==0x0000ffff
+ assert ultraProbe(s,mut g,false,0,32)==0x00ff00ff
+ assert ultraProbe(s,mut g,false,64,32)==0xff0000ff
  uLoadTile(s,mut g,0,(7<<24)|(7<<12)|2048,true)
- assert uSample(s,g,0,0,32)==0xff0000ff
- assert uSample(s,g,0,64,32)==0x00ff00ff
+ assert ultraProbe(s,mut g,false,0,32)==0xff0000ff
+ assert ultraProbe(s,mut g,false,64,32)==0x00ff00ff
 }
 
 test "N64 instruction page cache follows TLB rewrites and address space switches" {
@@ -427,19 +450,20 @@ test "N64 three point filtering respects tile origin, shifts and mirrored seams"
  g.swap[1]=true // This generated second row is in linear order.
  g.memory[1]=128;g.memory[8]=64;g.memory[9]=255
  let s=Ultra{}
- assert uFilter(s,g,0,8,8)==0x30303030
- assert uFilter(s,g,0,24,24)==0xb0b0b0b0
+ assert ultraProbe(s,mut g,true,8,8)==0x30303030
+ assert ultraProbe(s,mut g,true,24,24)==0xb0b0b0b0
  g.tiles[0].left=8;g.tiles[0].flags=0x111
- assert uFilter(s,g,0,48,0)==0x40404040
- assert uFilter(s,g,0,112,0)==0x80808080
+ assert ultraProbe(s,mut g,true,48,0)==0x40404040
+ assert ultraProbe(s,mut g,true,112,0)==0x80808080
 }
 test "N64 fog preserves coverage and alpha compare uses the blend threshold" {
  assert uFog(0xff00007f,0x0000ffff,128)==0x7f00807f
  assert uFog(0x12345680,0xff0000ff,300)==0xff000080
  let s=Ultra{}
- let g=UDraw{}
+ let g=uDrawState()
  g.blend=128;s.dp.mode=1
- assert uReject(s,g,127) && !uReject(s,g,128)
+ let pipe=uPipe(s,mut g,0,false,false)
+ assert pipeReject(pipe,127) && !pipeReject(pipe,128)
  assert loadUltra(mut s,ultraDemo())
  upoke(mut s,0x6000,0xf8000000);upoke(mut s,0x6008,0xf9000000)
  upoke(mut s,0x6010,0xb8000000)
@@ -474,4 +498,154 @@ test "N64 diagnostics distinguish audio fallback and DMA from graphics work" {
  let text=reportText(Lab{},s)
  assert text.contains("Audio tasks (high-level / SP): 0 / 1")
  assert text.contains("Pending stereo: 0 ms") && text.contains("Skipped display commands")
+}
+
+test "N64 shapes that share edges leave no gap and blend each pixel once" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let seed:u64=7
+ s.dp.size=3;s.dp.image=0x200000;s.dp.x1=320;s.dp.y1=240
+ for round in 0..12 {
+  for i in 0..76800 {upoke(mut s,0x200000+4*i,0)}
+  let clear=round>5
+  s.dp.mode=if clear {0x4000} else {0}
+  let g=uDrawState()
+  // A net of corners at odd places covers the whole picture and more.
+  let net:Vec<UVertex> = []
+  for y in 0..9 {
+   for x in 0..11 {
+    net.push(UVertex{x:(x.to_i64()*32)*16+(ultraDice(mut seed)%256).to_i64()-128,y:(y.to_i64()*30)*16+(ultraDice(mut seed)%256).to_i64()-128,color:0xffffff80,valid:true})
+   }
+  }
+  for y in 0..9 {net[y*11].x=0-32;net[y*11+10].x=5300}
+  for x in 0..11 {net[x].y=0-32;net[88+x].y=4000}
+  for y in 0..8 {
+   for x in 0..10 {
+    let i=y*11+x
+    uRaster(mut s,mut g,net[i],net[i+1],net[i+11])
+    uRaster(mut s,mut g,net[i+12],net[i+1],net[i+11])
+   }
+  }
+  let want=if clear {0x808080ffu64} else {0xffffff80}
+  for i in 0..76800 {assert uram(s,0x200000+4*i)==want}
+ }
+}
+test "N64 depth keeps its order when stored, and decals lie on their surface" {
+ let last:u64=0
+ for z in 0..262144 {
+  let p=depthPack(z)
+  assert p>=last && p<16384
+  let back=depthOpen(p)
+  assert back<=z && z-back<64 && depthPack(back)==p
+  last=p
+ }
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.dp.size=3;s.dp.image=0x200000;s.dp.zbuf=0x300000;s.dp.x1=320;s.dp.y1=240
+ for i in 0..38400 {upoke(mut s,0x300000+4*i,0xfffcfffc)}
+ let g=uDrawState()
+ g.geom=1
+ let a=ultraSlab(200000.0,0xff0000ff)
+ let at=0x200000+4*(320*40+40)
+ s.dp.mode=48
+ uRaster(mut s,mut g,a[0],a[1],a[2])
+ assert uram(s,at)==0xff0000ff
+ // Behind it nothing shows, not even a decal, but a decal in place does.
+ let far=ultraSlab(230000.0,0x00ff00ff)
+ uRaster(mut s,mut g,far[0],far[1],far[2])
+ s.dp.mode=0xc10
+ uRaster(mut s,mut g,far[0],far[1],far[2])
+ assert uram(s,at)==0xff0000ff
+ let mark=ultraSlab(200000.0,0x0000ffff)
+ uRaster(mut s,mut g,mark[0],mark[1],mark[2])
+ for y in 0..90 {for x in 0..90 {assert uram(s,0x200000+4*(320*y+x))==0x0000ffff}}
+}
+test "N64 kept texels match a fresh look at texture memory" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let kept=uDrawState()
+ let seed:u64=99
+ kept.loaded=true
+ for i in 0..4096 {kept.memory[i]=(ultraDice(mut seed)&255).to_u8()}
+ for i in 0..256 {kept.palette[i]=ultraDice(mut seed)&65535}
+ let fresh=kept.clone()
+ fresh.texels=[]
+ for round in 0..60 {
+  let desc=((round%5)<<21)|((round/5%4)<<19)|(4<<9)|(ultraDice(mut seed)&127)
+  let flags=ultraDice(mut seed)&0xfffff
+  s.dp.other=if round%2==0 {0xc000} else {0x8000}
+  for g in [0u64,1] {
+   if g==0 {kept.tiles[0]=UTile{desc,flags,width:32,height:16};uStale(mut kept)}
+   else {fresh.tiles[0]=UTile{desc,flags,width:32,height:16}}
+  }
+  for _ in 0..400 {
+   let u=(ultraDice(mut seed)%4096).to_i64()-1024
+   let v=(ultraDice(mut seed)%4096).to_i64()-1024
+   let soft=(u&1)==0
+   assert ultraProbe(s,mut kept,soft,u,v)==ultraProbe(s,mut fresh,soft,u,v)
+  }
+ }
+}
+test "N64 picks the smaller copy of a texture that suits its distance" {
+ let g=uDrawState()
+ g.loaded=true;g.levels=3;g.tile=1
+ let s=Ultra{}
+ s.dp.other=0x10000
+ let p=uPipe(s,mut g,1,true,false)
+ assert p.lod
+ for (size,level,part) in [(8.0f64,0u64,0u64),(32.0,0,0),(48.0,0,128),(64.0,1,0),(96.0,1,128),(200.0,2,144),(260.0,3,4),(90000.0,3,255)] {
+  pipeLevel(g,mut p,size)
+  assert p.level==level && p.near.id==1+level && (p.src[14]&255)==part
+ }
+}
+test "N64 quick processor path agrees with the complete one" {
+ let seed:u64=2024
+ for round in 0..60 {
+  let a=Ultra{}
+  assert loadUltra(mut a,ultraDemo())
+  a.cp[12]=0x34000000
+  // Faults go on behind the instruction that caused them.
+  for v in [0u64,0x180] {
+   let code:Vec<u64> = [0x401a7000,0x275a0004,0x409a7000,0x42000018]
+   for i in 0..4 {upoke(mut a,v+4*i,code[i])}
+  }
+  a.tlb[1]=0x200000;a.tlb[2]=(0x40<<6)|7;a.tlb[3]=(0x41<<6)|7
+  for i in 1..32 {a.r[i]=if i%4==0 {0x80010000+(ultraDice(mut seed)&0xff8)} else if i%4==1 {0x200000+(ultraDice(mut seed)&0xff8)} else {ux(ultraDice(mut seed)*ultraDice(mut seed))}}
+  let kinds:Vec<u64> = [1,4,5,6,7,8,9,10,11,12,13,14,15,20,21,22,23,24,25,26,27,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,49,53,55,57,61,63]
+  for i in 0..1024 {
+   let v=(ultraDice(mut seed)<<16)^ultraDice(mut seed)
+   let kind=if (v&3)==0 {0u64} else {kinds[ultraDice(mut seed)%kinds.len()]}
+   let op=(kind<<26)|(v&0x3ffffff)
+   if kind==0 {op=op&0xffffffc0|[0u64,2,3,4,6,7,8,9,16,17,18,19,20,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,42,43,44,45,46,47,56,58,59,60,62,63][ultraDice(mut seed)%43]}
+   if kind==1 {op=(op&0xffe00000)|((v&3)<<16)|(ultraDice(mut seed)&15)+1}
+   else if kind<8 && kind>1 || kind>19 && kind<24 {op=(op&0xffff0000)|(ultraDice(mut seed)&15)+1}
+   if kind>=32 {op=(op&0xffff0000)|(ultraDice(mut seed)&0x7ff)}
+   upoke(mut a,0x4000+4*i,op)
+  }
+  a.pc=0x80004000;a.next=a.pc+4
+  let b=a.clone()
+  let left=UFetch{}
+  let quick=UFetch{}
+  for _ in 0..40 {
+   let n=1+ultraDice(mut seed)%50
+   uRun(mut a,mut quick,n)
+   for _ in 0..n {uCachedStep(mut b,mut left)}
+   assert a.pc==b.pc && a.next==b.next && a.delay==b.delay && a.r==b.r
+   assert a.hi==b.hi && a.lo==b.lo && a.fp==b.fp && a.cp==b.cp
+   if a.bad || b.bad {break}
+  }
+  assert a.ram==b.ram && a.bad==b.bad
+ }
+}
+test "N64 quick signal processor maths agrees with the complete one" {
+ let seed:u64=5
+ let p=UltraSp{v:Vec.filled<u64>(256,0),acc:Vec.filled<i64>(8,0)}
+ for i in 0..256 {p.v[i]=if i%5==0 {[0u64,1,32767,32768,65535][ultraDice(mut seed)%5]} else {ultraDice(mut seed)&65535}}
+ let q=p.clone()
+ for _ in 0..20000 {
+  let op=0x4a000000|((ultraDice(mut seed)&0xffff)<<9)|(ultraDice(mut seed)&0x1ff)
+  op=(op&0xffffffc0)|[0u64,4,5,6,7,8,12,13,14,15,40,41,42,43,44,45,16,17][ultraDice(mut seed)%18]
+  spMath(mut p,op);spMathAll(mut q,op)
+  assert p.acc==q.acc && p.v==q.v && p.carry==q.carry
+ }
 }

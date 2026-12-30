@@ -41,6 +41,7 @@ priv fn uPacketDraw(mut s:Ultra,mut g:UDraw,w:Vec<u64>) {
   }
  }
  let curr=Vec.filled<i64>(8,0)
+ let pipe=uPipe(s,mut g,tile,textured,false)
  for y in first..last.to_u64() {
   let row=y.to_i64()*4
   let dy=y.to_i64()-(top>>2)
@@ -65,17 +66,16 @@ priv fn uPacketDraw(mut s:Ultra,mut g:UDraw,w:Vec<u64>) {
      shade=(shade<<8)|if n<0 {0} else if n>255 {255} else {n.to_u64()}
     }
    }
-   let tex:u64=0xffffffff
    if textured {
     let u=curr[4]>>16
     let v=curr[5]>>16
     if (s.dp.other&0x80000)!=0 && curr[6]>0 {
      u=curr[4]*32768/curr[6];v=curr[5]*32768/curr[6]
     }
-    tex=if (s.dp.other&8192)!=0 {uFilter(s,g,tile,u,v)} else {uSample(s,g,tile,u,v)}
+    pipeTexture(s,mut g,mut pipe,u,v)
    }
-   let color=uCombine(s,g,tex,shade)
-   if !uReject(s,g,color) {color=uBlend(s,x,y,color);dpPixel(mut s,x,y,color)}
+   let color=pipeColourOf(mut pipe,shade)
+   if !pipeReject(pipe,color) {pipeWrite(mut s,pipe,y*s.dp.width+x,color)}
    for j in 0..7 {curr[j]+=setup[8+j]}
   }
  }

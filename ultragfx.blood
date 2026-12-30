@@ -2,7 +2,7 @@ namespace orbit
 
 // High level adapter for standard Fast3D-family tasks. Nonstandard
 // microprograms still execute through the signal processor interpreter.
-priv struct UVertex {cx:f64=0.0,cy:f64=0.0,cz:f64=0.0,cw:f64=1.0,outside:u64=0,inv:f64=1.0,x:i64=0,y:i64=0,z:i64=0,u:i64=0,v:i64=0,color:u64=0,valid:bool=false}
+priv struct UVertex {cx:f64=0.0,cy:f64=0.0,cz:f64=0.0,cw:f64=1.0,outside:u64=0,inv:f64=1.0,x:i64=0,y:i64=0,z:f64=0.0,u:i64=0,v:i64=0,color:u64=0,valid:bool=false}
 priv struct UDraw {
  segments:Vec<u64> = [],vertices:Vec<UVertex> = [],
  model:Vec<f64> = [],projection:Vec<f64> = [],models:Vec<Vec<f64>> = [],
@@ -11,13 +11,14 @@ priv struct UDraw {
  newer:bool=false,tile:u64=0,tiles:Vec<UTile> = [],memory:Vec<u8> = [],swap:Vec<bool> = [],palette:Vec<u64> = [],loaded:bool=false,
  lights:Vec<u64> = [],dirs:Vec<u64> = [],lightCount:u64=8,mux0:u64=0,mux1:u64=0,
  lookX:u64=0,lookY:u64=0,fog:u64=0,fm:i64=0,fo:i64=0,blend:u64=0,
- budget:u64=8000000
+ budget:u64=8000000,sz:f64=511.0,cz:f64=511.0,levels:u64=0,primLod:u64=0,
+ texels:Vec<u64> = [],mark:u64=1,look:u64=0
 }
 priv fn uIdentity()->Vec<f64> {
  [1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
 }
 priv fn uDrawState()->UDraw {
- UDraw{tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0),swap:Vec.filled<bool>(512,false),palette:Vec.filled<u64>(256,0),lights:Vec.filled<u64>(8,0),dirs:Vec.filled<u64>(8,0),segments:Vec.filled<u64>(16,0),vertices:Vec.filled<UVertex>(80,UVertex{}),model:uIdentity(),projection:uIdentity()}
+ UDraw{texels:Vec.filled<u64>(8192,0),tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0),swap:Vec.filled<bool>(512,false),palette:Vec.filled<u64>(256,0),lights:Vec.filled<u64>(8,0),dirs:Vec.filled<u64>(8,0),segments:Vec.filled<u64>(16,0),vertices:Vec.filled<UVertex>(80,UVertex{}),model:uIdentity(),projection:uIdentity()}
 }
 priv fn uPointer(g:UDraw,p:u64)->u64 {(g.segments[(p>>24)&15]+(p&0xffffff))&0x7fffff}
 priv fn uMatrix(s:Ultra,mut g:UDraw,address:u64,projection:bool,load:bool,push:bool) {
@@ -78,12 +79,11 @@ priv fn uVertices(s:Ultra,mut g:UDraw,addr:u64,first:u64,count:u64) {
    }
   }
   let vert=UVertex{cx:clipX,cy:clipY,cz:clipZ,cw:w,u,v,color,valid:true}
-  for k in 0..7 {if uDistance(vert,k)<0.0 {vert.outside|=1<<k}}
-  if vert.outside==0 {vert=uScreen(g,vert)}
+  for k in 0..11 {if uDistance(vert,k)<0.0 {vert.outside|=1<<k}}
+  if (vert.outside&U_CUT)==0 {vert=uScreen(g,vert)}
   g.vertices[first+i]=move vert
  }
 }
-priv fn uCross(p:UVertex,q:UVertex,x:i64,y:i64)->i64 {(q.x-p.x)*(y-p.y)-(q.y-p.y)*(x-p.x)}
 priv fn uMin(a:i64,b:i64,c:i64)->i64 {if a<b && a<c {a} else if b<c {b} else {c}}
 priv fn uMax(a:i64,b:i64,c:i64)->i64 {if a>b && a>c {a} else if b>c {b} else {c}}
 priv fn uTri(mut s:Ultra,mut g:UDraw,word:u64,den:u64) {
@@ -96,68 +96,175 @@ priv fn uTri(mut s:Ultra,mut g:UDraw,word:u64,den:u64) {
  let c=g.vertices[ic].clone()
  if !a.valid || !b.valid || !c.valid {return}
  if (a.outside&b.outside&c.outside)!=0 {return}
- if (a.outside|b.outside|c.outside)!=0 {
+ if ((a.outside|b.outside|c.outside)&U_CUT)!=0 {
   s.metrics.clipped+=1
   uClip(mut s,mut g,a,b,c)
   return
  }
  uRaster(mut s,mut g,a,b,c)
 }
-priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,b:UVertex,c:UVertex) {
- let area=uCross(a,b,c.x,c.y)
+// Division that rounds down, for a positive divisor.
+@inline
+priv fn floorDiv(a:i64,b:i64)->i64 {if a>=0 {a/b} else {0-1-((0-1-a)/b)}}
+@derive(Copy)
+priv struct UEdge {a:i64=0,b:i64=0,at:i64=0}
+// Corners are in sixteenths of a pixel. at is the least value that counts:
+// opaque shapes reach an eighth of a pixel further, so that no gap opens
+// where shapes share an edge but not its corners. See-through shapes must
+// never touch a pixel twice.
+@overflow(wrap)
+priv fn uEdge(p:UVertex,q:UVertex,x:i64,y:i64,solid:bool)->UEdge {
+ let a=p.y-q.y
+ let b=q.x-p.x
+ let at=b*(y-p.y)+a*(x-p.x)
+ if solid {at+=2*((if a<0 {0-a} else {a})+(if b<0 {0-b} else {b}))}
+ else if !(a>0 || a==0 && b>0) {at-=1}
+ UEdge{a:a*16,b:b*16,at}
+}
+// How a value changes to the right and downwards, and where it starts.
+@derive(Copy)
+priv struct UPlane {x:f64=0.0,y:f64=0.0,at:f64=0.0}
+@derive(Copy)
+priv struct UFrame {bx:f64=0.0,by:f64=0.0,cx:f64=0.0,cy:f64=0.0,dx:f64=0.0,dy:f64=0.0}
+@inline
+priv fn uPlane(f:UFrame,a:f64,b:f64,c:f64)->UPlane {
+ let x=(b-a)*f.cy-(c-a)*f.by
+ let y=(c-a)*f.bx-(b-a)*f.cx
+ UPlane{x,y,at:a+x*f.dx+y*f.dy}
+}
+@inline
+@overflow(wrap)
+priv fn uTint(v:i64)->u64 {if v<0 {0} else if v>=16777216 {255} else {(v>>16).to_u64()}}
+@inline
+priv fn fabs(v:f64)->f64 {if v<0.0 {0.0-v} else {v}}
+@overflow(wrap)
+priv fn uRaster(mut s:Ultra,mut g:UDraw,a:UVertex,first:UVertex,last:UVertex) {
+ let area=(first.x-a.x)*(last.y-a.y)-(first.y-a.y)*(last.x-a.x)
  if area==0 {return}
  let front=if g.newer {0x200u64} else {0x1000}
  if (area>0 && (g.geom&(front<<1))!=0) || (area<0 && (g.geom&front)!=0) {return}
- let left=uMin(a.x,b.x,c.x)
- let right=uMax(a.x,b.x,c.x)
- let top=uMin(a.y,b.y,c.y)
- let bottom=uMax(a.y,b.y,c.y)
+ let b=if area>0 {first} else {last}
+ let c=if area>0 {last} else {first}
+ if area<0 {area=0-area}
+ let left=(uMin(a.x,b.x,c.x)-2)>>4
+ let right=((uMax(a.x,b.x,c.x)+2)>>4)+1
+ let top=(uMin(a.y,b.y,c.y)-2)>>4
+ let bottom=((uMax(a.y,b.y,c.y)+2)>>4)+1
  if left<s.dp.x0.to_i64() {left=s.dp.x0.to_i64()}
  if top<s.dp.y0.to_i64() {top=s.dp.y0.to_i64()}
  if right>s.dp.x1.to_i64() {right=s.dp.x1.to_i64()}
  if bottom>s.dp.y1.to_i64() {bottom=s.dp.y1.to_i64()}
  if right<=left || bottom<=top {return}
- let cost=((right-left)*(bottom-top)).to_u64()
+ let cost=(((right-left)*(bottom-top)).to_u64()+1)/2
  if g.budget<cost {g.budget=0;return}
  g.budget-=cost
  s.drawWork+=cost
  if s.drawWork>32000000 {s.bad=true;return}
+ let pipe=uPipe(s,mut g,g.tile,g.tex,false)
  let fogged=(g.geom&0x10000)!=0 && (s.dp.mode&0xc0000000)==0xc0000000
  if fogged {s.metrics.fog+=1}
- let filter=g.tex && (s.dp.other&0x3000)>=0x2000
- if filter {s.metrics.filtered+=1}
- for yy in top.to_u64()..bottom.to_u64() {
-  for xx in left.to_u64()..right.to_u64() {
-   let p=uCross(b,c,xx.to_i64(),yy.to_i64())
-   let q=uCross(c,a,xx.to_i64(),yy.to_i64())
-   let r=area-p-q
-   if area>0 && (p<0 || q<0 || r<0) || area<0 && (p>0 || q>0 || r>0) {continue}
-   let z=(p*a.z+q*b.z+r*c.z)/area
-   let addr=s.dp.zbuf+2*(yy*s.dp.width+xx)
-   if (g.geom&1)!=0 && (s.dp.mode&16)!=0 && z>uhalf(s,addr).to_i64() {continue}
-   let tex:u64=0xffffffff
-   if g.tex {
-    let pa=p.to_f64()*a.inv
-    let pb=q.to_f64()*b.inv
-    let pc=r.to_f64()*c.inv
-    let total=pa+pb+pc
-    if total==0.0 {continue}
-    let u=((pa*a.u.to_f64()+pb*b.u.to_f64()+pc*c.u.to_f64())/total).to_i64()
-    let v=((pa*a.v.to_f64()+pb*b.v.to_f64()+pc*c.v.to_f64())/total).to_i64()
-    tex=if filter {uFilter(s,g,g.tile,u,v)} else {uSample(s,g,g.tile,u,v)}
+ if pipe.filter {s.metrics.filtered+=1}
+ let check=(g.geom&1)!=0 && (s.dp.mode&16)!=0
+ let store=(g.geom&1)!=0 && (s.dp.mode&32)!=0
+ let decal=(s.dp.mode&0xc00)==0xc00
+ // Coverage is judged at the middle of a pixel, values at its corner.
+ let px=left*16+8
+ let py=top*16+8
+ let e0=uEdge(b,c,px,py,!pipe.blend)
+ let e1=uEdge(c,a,px,py,!pipe.blend)
+ let e2=uEdge(a,b,px,py,!pipe.blend)
+ let k=1.0/(area.to_f64()/256.0)
+ let f=UFrame{
+  bx:(b.x-a.x).to_f64()*0.0625*k,by:(b.y-a.y).to_f64()*0.0625*k,
+  cx:(c.x-a.x).to_f64()*0.0625*k,cy:(c.y-a.y).to_f64()*0.0625*k,
+  dx:left.to_f64()-a.x.to_f64()*0.0625,dy:top.to_f64()-a.y.to_f64()*0.0625
+ }
+ let depth=uPlane(f,a.z,b.z,c.z)
+ let zMin=(if a.z<b.z && a.z<c.z {a.z} else if b.z<c.z {b.z} else {c.z}).to_i64()
+ let zMax=(if a.z>b.z && a.z>c.z {a.z} else if b.z>c.z {b.z} else {c.z}).to_i64()
+ let slack=if decal {((fabs(depth.x)+fabs(depth.y))*2.0).to_i64()+8} else {0}
+ let zStep=(depth.x*65536.0).to_i64()
+ let w=uPlane(f,a.inv,b.inv,c.inv)
+ let u=uPlane(f,a.u.to_f64()*a.inv,b.u.to_f64()*b.inv,c.u.to_f64()*c.inv)
+ let v=uPlane(f,a.v.to_f64()*a.inv,b.v.to_f64()*b.inv,c.v.to_f64()*c.inv)
+ let flat=a.color==b.color && b.color==c.color
+ let tint=[UPlane{};4]
+ let step=[0i64;4]
+ if !flat {
+  for j in 0..4 {
+   let n=j*8
+   tint[j]=uPlane(f,((a.color>>n)&255).to_f64()+0.5,((b.color>>n)&255).to_f64()+0.5,((c.color>>n)&255).to_f64()+0.5)
+   step[j]=(tint[j].x*65536.0).to_i64()
+  }
+ }
+ for yy in top..bottom {
+  let down=yy-top
+  let from:i64=0
+  let to=right-left-1
+  for e in [e0,e1,e2] {
+   let at=e.at+down*e.b
+   if e.a>0 {let n=0-floorDiv(at,e.a);if n>from {from=n}}
+   else if e.a<0 {let n=floorDiv(at,0-e.a);if n<to {to=n}}
+   else if at<0 {to=0-1}
+  }
+  if to<from {continue}
+  let fx=from.to_f64()
+  let fy=down.to_f64()
+  let z=((depth.at+depth.x*fx+depth.y*fy)*65536.0).to_i64()
+  let iw=w.at+w.x*fx+w.y*fy
+  let iu=u.at+u.x*fx+u.y*fy
+  let iv=v.at+v.x*fx+v.y*fy
+  let r:i64=0
+  let gr:i64=0
+  let bl:i64=0
+  let al:i64=0
+  if !flat {
+   al=((tint[0].at+tint[0].x*fx+tint[0].y*fy)*65536.0).to_i64()
+   bl=((tint[1].at+tint[1].x*fx+tint[1].y*fy)*65536.0).to_i64()
+   gr=((tint[2].at+tint[2].x*fx+tint[2].y*fy)*65536.0).to_i64()
+   r=((tint[3].at+tint[3].x*fx+tint[3].y*fy)*65536.0).to_i64()
+  }
+  let at=(yy*s.dp.width.to_i64()+left+from).to_u64()
+  let zAt=s.dp.zbuf+2*at
+  for i in 0..(to-from+1).to_u64() {
+   let n=i.to_i64()
+   let deep=(z+n*zStep)>>16
+   if deep<zMin {deep=zMin}
+   if deep>zMax {deep=zMax}
+   let packed=depthPack(deep.to_u64())
+   if check {
+    let old=uhalf(s,zAt+2*i)>>2
+    if decal {
+     let gap=deep-depthOpen(old).to_i64()
+     if gap>slack || gap<0-slack {continue}
+    } else if packed>old {continue}
    }
-   let value:u64=0
-   for j in 0..4 {
-    let shift=j*8
-    let tint=(p*((a.color>>shift)&255).to_i64()+q*((b.color>>shift)&255).to_i64()+r*((c.color>>shift)&255).to_i64())/area
-    value|=tint.to_u64()<<shift
+   if pipe.tex {
+    let fi=i.to_f64()
+    let q=iw+w.x*fi
+    if q<0.0000000001 {q=0.0000000001}
+    let rcp=1.0/q
+    let tu=(iu+u.x*fi)*rcp
+    let tv=(iv+v.x*fi)*rcp
+    if pipe.lod && (i&7)==0 {
+     let ax=fabs(u.x-tu*w.x)
+     let bx=fabs(v.x-tv*w.x)
+     let ay=fabs(u.y-tu*w.y)
+     let by=fabs(v.y-tv*w.y)
+     let m=if ax>bx {ax} else {bx}
+     let o=if ay>by {ay} else {by}
+     pipeLevel(g,mut pipe,(if m>o {m} else {o})*rcp)
+    }
+    pipeTexture(s,mut g,mut pipe,tu.to_i64(),tv.to_i64())
    }
-   value=uCombine(s,g,tex,value)
-   if uReject(s,g,value) {continue}
-   if fogged {value=uFog(value,g.fog,(z-32760)*g.fm/32760+g.fo)}
-   value=uBlend(s,xx,yy,value)
-   if (g.geom&1)!=0 && (s.dp.mode&32)!=0 {uputHalf(mut s,addr,(z&65535).to_u64())}
-   dpPixel(mut s,xx,yy,value)
+   let shade=if flat {a.color} else {
+    (uTint(r+n*step[3])<<24)|(uTint(gr+n*step[2])<<16)|(uTint(bl+n*step[1])<<8)|uTint(al+n*step[0])
+   }
+   let value=pipeColourOf(mut pipe,shade)
+   if pipeReject(pipe,value) {continue}
+   if fogged {value=uFog(value,g.fog,(shade&255).to_i64())}
+   if store {uputHalf(mut s,zAt+2*i,packed<<2)}
+   pipeWrite(mut s,pipe,at+i,value)
   }
  }
 }
@@ -166,6 +273,8 @@ priv fn uViewport(s:Ultra,mut g:UDraw,at:u64) {
  g.sy=wide16(uhalf(s,at+2)).to_f64()/4.0
  g.cx=wide16(uhalf(s,at+8)).to_f64()/4.0
  g.cy=wide16(uhalf(s,at+10)).to_f64()/4.0
+ g.sz=wide16(uhalf(s,at+4)).to_f64()
+ g.cz=wide16(uhalf(s,at+12)).to_f64()
 }
 priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
  let g=uDrawState()
@@ -226,7 +335,7 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
   } else if op==0xd9 {g.geom=(g.geom&(a&0xffffff))|b}
   else if op==0xb6 {g.geom&=0xffffffff^b}
   else if op==0xb7 {g.geom|=b}
-  else if op==0xbb || op==0xd7 {g.tile=(a>>8)&7;g.tex=(a&255)!=0;g.us=(b>>16).to_i64();g.vs=(b&65535).to_i64()}
+  else if op==0xbb || op==0xd7 {g.tile=(a>>8)&7;g.levels=(a>>11)&7;g.tex=(a&255)!=0;g.us=(b>>16).to_i64();g.vs=(b&65535).to_i64()}
   else if op==0xbf {uTri(mut s,mut g,b,div)}
   else if op==5 && newer {uTri(mut s,mut g,a,2)}
   else if op==0xb1 && version==0 {
@@ -252,7 +361,7 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
    let d=uram(s,pc+12)
    if op!=0xf6 {pc+=16}
    let before=s.drawWork
-   dpRect(mut s,g,a,b,c,d,op&63)
+   dpRect(mut s,mut g,a,b,c,d,op&63)
    let area=s.drawWork-before
    if area>g.budget {break}
    g.budget-=area
@@ -262,6 +371,8 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
    if op==0xf9 {g.blend=b;s.dp.commands+=1;continue}
    if op==0xfc {g.mux0=a&0xffffff;g.mux1=b;continue}
    if op==0xf0 {uPalette(s,mut g,a,b);continue}
+   if op==0xf5 || op==0xf2 {uStale(mut g)}
+   if op==0xfa {g.primLod=a&255}
    if op==0xf5 {g.tiles[id].desc=a;g.tiles[id].flags=b;if id!=0 {s.dp.commands+=1;continue}}
    if op==0xf2 {
     let x=(a>>12)&4095
