@@ -243,7 +243,8 @@ test "N64 bounds excessive device work and reports the reason" {
  let s=Session{}
  assert bootAs(mut s,ultraDemo(),"Nintendo 64")
  s.ultra.drawWork=32000000
- dpRect(mut s.ultra,UDraw{},0xf6000000|(128<<14)|(120<<2),0,0,0,54)
+ let blank=UDraw{}
+ dpRect(mut s.ultra,mut blank,0xf6000000|(128<<14)|(120<<2),0,0,0,54)
  assert s.ultra.bad
  s.fault=true
  assert health(Vitals{},s)=="Device work limit"
@@ -810,7 +811,7 @@ test "N64 TEXRECT honours fractional 10.2 exclusive bounds in 1-cycle mode" {
  // yh = 16.00 (0x40), yl = 16.75 (0x43), xh = 10.00 (0x28), xl = 20.75 (0x53)
  let a:u64=(36<<24)|(0x53<<12)|0x43
  let b:u64=(0x28<<12)|0x40
- dpRect(mut s,g,a,b,0,0x04000400,36)
+ dpRect(mut s,mut g,a,b,0,0x04000400,36)
  let hit=uhalf(s,s.dp.image+2*(16*320+12))
  let miss=uhalf(s,s.dp.image+2*(17*320+12))
  assert (hit>>11)==31 && miss==0

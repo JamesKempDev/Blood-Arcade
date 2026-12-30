@@ -3,7 +3,9 @@ namespace orbit
 // Which of the common graphics programs a task brings, read from the label
 // in its own data: 0 Fast3D, 1 F3DEX, 2 F3DEX2, 5 and 6 the two sprite
 // programs that go with the last two. 3 is the version of Fast3D made for
-// Perfect Dark, which has no label. 9 is anything else.
+// Perfect Dark, which has no label, and 4 the two kinds of F3DEX2 made
+// for Conker's Bad Fur Day, told by their table of commands.
+// 9 is anything else.
 priv fn uProgram(s:Ultra,address:u64)->u64 {
  let text:Vec<u64> = []
  for i in 0..1024 {text.push(ubyte(s,address+i))}
@@ -21,7 +23,7 @@ priv fn uProgram(s:Ultra,address:u64)->u64 {
   if text[i]==50 && text[i+1]==46 && (text[i-1]<46 || text[i-1]>57) {newer=true}
  }
  if sprites {return if newer {6} else {5}}
- if newer {return 2}
+ if newer {return if uhalf(s,address+0x55e)==0x510 && uhalf(s,address+0x5f6)==0x1994 {4} else {2}}
  let next=text[at+3]
  if next==69 || next==76 {1} else {0}
 }
@@ -79,7 +81,7 @@ priv fn uSpriteLoad(mut s:Ultra,mut g:UDraw,at:u64) {
  let lines=uhalf(s,at+12)
  if !uFresh(mut g.sheet,uhalf(s,at+14),uram(s,at+16),uram(s,at+20)) {return}
  s.dp.texture=uPointer(g,uram(s,at+4))
- s.dp.pitch=1;s.dp.format=0;s.dp.depth=2
+ s.dp.pitch=1;s.dp.format=0;s.dp.depth=2;s.dp.grain=2
  let old=g.tiles[7]
  if kind==0x30 {
   g.tiles[7]=UTile{desc:tmem}

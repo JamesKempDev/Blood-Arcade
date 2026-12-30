@@ -12,7 +12,7 @@ pub struct Ultra {
  io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
  pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
  metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{},
- time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{}
+ time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},texels:Vec<u64> = [],low:u64=0
 }
 priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
 priv fn ultraOrder(data:Vec<u8>)->u64 {
@@ -95,6 +95,10 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  for i in 0..if words>262144 {262144} else {words} {
   s.ram[((dest>>2)+i)&0x1fffff]=ngLong(s.rom,4096+i*4).to_u32()
  }
+ // The startup program sets the clock to zero, prepares the memory, copies
+ // a megabyte and adds it up, which takes about a third of a second. Some
+ // games wait until half a second has passed, and do so badly.
+ s.cp[9]=15000000
  s.pc=ux(entry);s.next=s.pc+4;s.cache=uCaches()
  s.cp[12]=0x34000000;s.cp[15]=0xb22;s.cp[16]=0x7006e463
  s.r[20]=if s.pal {0} else {1};s.r[22]=chip;s.r[29]=ux(0xa4001ff0);s.r[31]=ux(0xa4001550)
@@ -163,7 +167,8 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
   if a==0x4300004 {return 0x02020102}
   if a==0x4300008 {return s.irq}
   if a==0x430000c {return s.mask}
-  if a==0x4400010 {return s.line}
+  // With interlace the lowest bit tells which half of the lines is due.
+  if a==0x4400010 {return if (s.io[128]&64)!=0 {(s.line&1022)|(s.frame&1)} else {s.line}}
   if a==0x4500004 {return aiRemaining(s)}
   if a==0x4600010 {return (s.io[196]>>32)&1 | ((s.irq&16)>>1)}
   if a==0x450000c {return 0x1100000|(if s.time.ai>0 {0x40000000u64} else {0})|(if s.time.aiMore>0 {0x80000001u64} else {0})}

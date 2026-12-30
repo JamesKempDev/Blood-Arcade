@@ -4,7 +4,8 @@ namespace orbit
 // rectangle is worked out once here. Sources of the colour combiner become
 // indices into a small table, so a pixel only looks up and calculates.
 // 0 combined, 1 first texture, 2 second, 3 primitive, 4 shade, 5 environment,
-// 6 ones, 7 zero, 8 to 13 the alpha of 0 to 5, 14 and 15 the two fractions.
+// 6 ones, 7 zero, 8 to 13 the alpha of 0 to 5, 14 and 15 the two fractions,
+// 16 and 17 the constants K4 and K5, 18 and 19 centre and scale of the key.
 priv struct UMix {
  a:u64=7,b:u64=7,c:u64=7,d:u64=7,aa:u64=7,ab:u64=7,ac:u64=7,ad:u64=7,form:u64=0,flat:bool=true
 }
@@ -13,22 +14,23 @@ priv struct UTap {
  have:u64=0,cx:i64=0,cy:i64=0,p:u64=0,q:u64=0,r:u64=0,s:u64=0,x0:u64=0,y0:u64=0,x1:u64=0,y1:u64=0
 }
 priv struct UPipe {
- src:[u64;16]=[0;16],one:UMix=UMix{},two:UMix=UMix{},cycles:bool=false,bare:bool=true,
+ src:[u64;20]=[0;20],one:UMix=UMix{},two:UMix=UMix{},cycles:bool=false,bare:bool=true,
  tex:bool=false,second:bool=false,filter:bool=false,raw:bool=false,used:u64=0,
  lod:bool=false,base:u64=0,top:u64=0,level:u64=99,near:UTap=UTap{},far:UTap=UTap{},
  blend:bool=false
 }
 priv fn pipeColour(sel:u64)->u64 {if sel>7 {7} else {sel}}
+priv fn pipeMinus(sel:u64)->u64 {if sel==6 {18} else if sel==7 {16} else if sel>7 {7} else {sel}}
 priv fn pipeMix(a:u64,b:u64)->UMix {
  let c=a&31
  let m=UMix{
-  a:pipeColour((a>>5)&15),b:pipeColour((b>>24)&15),d:(b>>6)&7,
-  c:if c<7 {c} else if c<=12 {c+1} else if c==13 {14} else if c==14 {15} else {7},
+  a:pipeColour((a>>5)&15),b:pipeMinus((b>>24)&15),d:(b>>6)&7,
+  c:if c==6 {19} else if c==15 {17} else if c<7 {c} else if c<=12 {c+1} else if c==13 {14} else if c==14 {15} else {7},
   aa:(b>>21)&7,ab:(b>>3)&7,ad:b&7,ac:(b>>18)&7
  }
  if m.ac==0 {m.ac=14} else if m.ac==6 {m.ac=15}
  // 0 passes on d, 1 multiplies, 2 blends with one weight for all colours.
- m.form=if m.c==7 || m.a==m.b {0} else if m.b==7 && m.d==7 {1} else if m.b==m.d && m.c>=8 {2} else {3}
+ m.form=if m.c==7 || m.a==m.b {0} else if m.b==7 && m.d==7 {1} else if m.b==m.d && m.c>=8 && m.c<18 {2} else {3}
  m.flat=m.ac==7 || m.aa==m.ab
  m
 }
@@ -52,6 +54,7 @@ priv fn uPipe(s:Ultra,mut g:UDraw,tile:u64,textured:bool,copy:bool)->UPipe {
  p.src[3]=s.dp.prim;p.src[5]=s.dp.env;p.src[6]=0xffffffff
  p.src[11]=(s.dp.prim&255)*0x01010101;p.src[13]=(s.dp.env&255)*0x01010101
  p.src[15]=s.dp.primLod*0x01010101
+ p.src[16]=s.dp.k4*0x01010101;p.src[17]=s.dp.k5*0x01010101;p.src[18]=s.dp.keyAt;p.src[19]=s.dp.keyBy
  p.src[1]=0xffffffff;p.src[2]=0xffffffff;p.src[9]=0xffffffff;p.src[10]=0xffffffff
  p.bare=copy || (g.mux0==0 && g.mux1==0)
  p.cycles=((s.dp.other>>20)&3)==1
@@ -172,22 +175,22 @@ priv fn mixPart(a:u64,b:u64,c:u64,d:u64)->u64 {
 priv fn part255(n:u64)->u64 {(n+1+(n>>8))>>8}
 @overflow(wrap)
 priv fn pipeCycle(p:UPipe,m:UMix)->u64 {
- let d=p.src[m.d&15]
+ let d=p.src[m.d]
  let rgb=d&0xffffff00
  if m.form!=0 {
-  let a=p.src[m.a&15]
-  let c=p.src[m.c&15]
+  let a=p.src[m.a]
+  let c=p.src[m.c]
   if m.form==1 {
    rgb=(part255((a>>24)*(c>>24))<<24)|(part255(((a>>16)&255)*((c>>16)&255))<<16)|(part255(((a>>8)&255)*((c>>8)&255))<<8)
   } else if m.form==2 {
    if (c&255)!=0 {rgb=pipeOver(a,d,c&255)&0xffffff00}
   } else {
-   let b=p.src[m.b&15]
+   let b=p.src[m.b]
    rgb=(mixPart(a>>24,b>>24,c>>24,d>>24)<<24)|(mixPart(a>>16,b>>16,c>>16,d>>16)<<16)|(mixPart(a>>8,b>>8,c>>8,d>>8)<<8)
   }
  }
- let alpha=p.src[m.ad&15]&255
- if !m.flat {alpha=mixPart(p.src[m.aa&15],p.src[m.ab&15],p.src[m.ac&15],alpha)}
+ let alpha=p.src[m.ad]&255
+ if !m.flat {alpha=mixPart(p.src[m.aa],p.src[m.ab],p.src[m.ac],alpha)}
  rgb|alpha
 }
 priv fn pipeColourOf(mut p:UPipe,shade:u64)->u64 {

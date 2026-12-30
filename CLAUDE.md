@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.4**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.5**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -107,7 +107,8 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | ultratime.blood, ultrasprite.blood | What is still under way (controllers, transfers, sound buffers), telling graphics programs apart and the sprite program |
 | ultrasp.blood, ultraaudio.blood | Nintendo 64 signal processor and recognised sound tasks |
 | ultragfx.blood, ultraclip.blood, ultrapipe.blood, ultratile.blood, ultrapacket.blood, ultradp.blood | Nintendo 64 display lists and shapes, clipping, pixels, texture memory, embedded triangles, display processor and finished picture |
-| ultrasave.blood, ultrastate.blood, ultrademo.blood, ultratest.blood | Nintendo 64 save chips, snapshots, the Ion Run demo, tests |
+| ultraraw.blood, ultrabright.blood | Lists made by a game's own graphics program, the graphics program of Conker's Bad Fur Day |
+| ultrasave.blood, ultrastate.blood, ultrademo.blood, ultratest.blood, ultramore.blood | Nintendo 64 save chips, snapshots, the Ion Run demo, tests |
 | diagnostics.blood, regression.blood | Reports, input recordings and their replay, and runs of many games in a row |
 | demo.blood, verification.blood, timing.blood | Homegrown fixtures and tests. Other files also contain tests. |
 
@@ -673,9 +674,23 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - To continue a save without its cartridge, decode the JSON, call installUltra and give it an empty image. Loading from the cartridge then gives zeros.
 - 333 of the 334 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures.
 
+### 0.21.7.5 Conker's Bad Fur Day and Rogue Squadron
+
+- The user reported a black screen in Conker's Bad Fur Day and broken graphics in Star Wars: Rogue Squadron (Europe), with a save of each, and lent Conker. The copy was deleted. Rogue Squadron was not in the Games folder, so only its language menu was seen, continued from the save. Ask again for any other game.
+- Conker measures the time since the console was switched on. Count began at 0, so its waits never ended. loadUltra sets it to 15,000,000, about what the original startup takes.
+- Conker draws into pictures of one byte a pixel. They were written as two bytes and overran its memory. dpFill, dpUnder and dpPixelCov know all sizes now.
+- ultrabright.blood: its F3DEX2 packs four triangles into a command (0x10 to 0x1f) and has lamps with a place and a reach. uProgram returns 4 for it, known by two entries of its table. The formulas were read from its program and agree with the exact route in the pictures compared.
+- The exact route is a game's own program run by the signal processor, whose lists dpList draws. dpShape draws those triangles with the same pixels as the short route. s.raw keeps textures and combiner between pieces and is part of a snapshot. s.texels is not.
+- Loading goes by the texel size of the picture (dp.grain), not by a tile set in between. All small texels go through the palette while it is switched on. Four byte texels swap pairs on odd lines as the others swap halves (the torn PAUSED sign). K4, K5 and the key constants reach the combiner.
+- A pixel with alpha 0 is only left out if its own alpha is its weight in the blender (uReject). The backdrop of Rogue Squadron has alpha 0 everywhere and was never drawn.
+- Interlaced pictures: ultraVideo joins both halves if a line of memory is twice as wide as the picture (laced, vWeave). s.low remembers the first half.
+- Conker ran 9,000 frames with scripted buttons without a skipped command: logos, opening film, pause menu and a wooden passage. On the build machine a frame takes 12 to 14 ms on average and 44 at worst, and 20 ms on the exact route. Sound was only checked for level. A few white dots near Conker's eyebrows remain unexplained.
+- 345 of the 346 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine. No other commercial game was run with this version, although the texture and blending fixes reach all of them.
+- The user asked on 30 December 2026 to make the exact route faster next and to aim for full accuracy, before the sound work of 0.21.8.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.4-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.5-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

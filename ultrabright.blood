@@ -1,0 +1,94 @@
+namespace orbit
+
+// Conker's Bad Fur Day brings an F3DEX2 of its own. It packs four triangles
+// into a command and lights a scene with lamps that have a place and a
+// reach instead of a direction. A light takes 48 bytes: its colour, the
+// reach in sixteenths at 12 and the place at 32.
+priv fn uFourTris(mut s:Ultra,mut g:UDraw,a:u64,b:u64) {
+ let high=((a&0x7fff)<<30)|(b&0x3fffffff)
+ uFive(mut s,mut g,((a>>18)&0x3ff)<<5|((a>>15)&7)<<2|(b>>30))
+ for i in 0..3 {uFive(mut s,mut g,(high>>(30-15*i))&0x7fff)}
+}
+priv fn uFive(mut s:Ultra,mut g:UDraw,t:u64) {
+ let i=(t>>10)&31
+ let j=(t>>5)&31
+ let k=t&31
+ if i==j || j==k || i==k {return}
+ uTri(mut s,mut g,(i<<16)|(j<<8)|k,1)
+}
+priv fn uBrightState(s:Ultra,mut g:UDraw,op:u64,a:u64,b:u64,ptr:u64)->bool {
+ if op==0xdc && (a&255)==10 {
+  let ix=((a>>8)&255)/6
+  if ix==0 {g.lookX=uram(s,ptr+8)}
+  else if ix==1 {g.lookY=uram(s,ptr+8)}
+  else if ix<10 {
+   if g.places.is_empty() {g.places=Vec.filled<f64>(32,0.0);g.reach=Vec.filled<f64>(8,0.0)}
+   g.lights[ix-2]=uram(s,ptr)
+   g.dirs[ix-2]=uram(s,ptr+8)
+   g.reach[ix-2]=ubyte(s,ptr+12).to_f64()/16.0
+   for j in 0..4 {g.places[(ix-2)*4+j]=wide16(uhalf(s,ptr+32+2*j)).to_f64()}
+  }
+  return true
+ }
+ // Directions of corners: two bytes each, the third is in the corner.
+ if op==0xdc && (a&255)==14 {
+  let at=((a>>8)&255)*4
+  for i in 0..((a>>19)&31)*4+4 {if at+i<32 {g.normals[at+i]=uhalf(s,ptr+2*i)}}
+  return true
+ }
+ let item=(a>>16)&255
+ if op==0xdb && item==2 {g.lightCount=(b&0xffff)/48;return true}
+ if op==0xdb && item==16 {let at=(a&0xffff)>>2;if at<12 {g.room[at]=b};return true}
+ false
+}
+// The program undoes the projection with one shift and one factor for each
+// axis, which the game has worked out, and measures from there. The last
+// light shines from a direction and the others are lamps. The kind for
+// backdrops has no directions at all.
+@overflow(wrap)
+priv fn uBrightLit(g:UDraw,clip:[f64;4],face:[f64;3],rgba:u64)->u64 {
+ let at=clip
+ for j in 0..4 {
+  let shift=16-(j&1)*16
+  let pair=j/2
+  let whole=wide16((g.room[pair]>>shift)&65535).to_f64()
+  let part=((g.room[4+pair]>>shift)&65535).to_f64()/65536.0
+  at[j]=(at[j]+wide16((g.room[8+pair]>>shift)&65535).to_f64())*(whole+part)
+ }
+ let n=if g.lightCount>7 {7u64} else {g.lightCount}
+ let sum=[0.0f64;3]
+ for j in 0..3 {sum[j]=((g.lights[n]>>(24-8*j))&255).to_f64()}
+ for i in 0..n {
+  let sun=i+1==n
+  if sun && g.plain {break}
+  let part=1.0
+  if !sun {
+   if g.reach.is_empty() || g.reach[i]==0.0 {continue}
+   let far=0.0
+   for j in 0..4 {let d=at[j]-g.places[i*4+j];far+=d*d}
+   if far>=1.0 {part=32768.0*g.reach[i]/far}
+   if part>1.0 {part=1.0}
+  }
+  if sun || !g.plain && (g.geom&0x400000)!=0 {
+   let dx=uNormal(g.dirs[i]>>24)
+   let dy=uNormal(g.dirs[i]>>16)
+   let dz=uNormal(g.dirs[i]>>8)
+   let len=std.f64.sqrt(dx*dx+dy*dy+dz*dz)
+   let dot=face[0]*dx+face[1]*dy+face[2]*dz
+   if len<0.001 || dot<=0.0 {continue}
+   part*=dot/len
+  }
+  for j in 0..3 {sum[j]+=((g.lights[i]>>(24-8*j))&255).to_f64()*part}
+ }
+ let color=rgba&255
+ for j in 0..3 {
+  let light=if sum[j]>255.0 {255.0} else {sum[j]}
+  color|=(light*((rgba>>(24-8*j))&255).to_f64()/255.0).to_u64()<<(24-8*j)
+ }
+ color
+}
+priv fn uBackdrop(s:Ultra,address:u64)->bool {
+ let text:Vec<u64> = []
+ for i in 0..1024 {text.push(ubyte(s,address+i))}
+ uSpot(text,"F3DEXBG")<1024
+}

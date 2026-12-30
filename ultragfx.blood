@@ -14,7 +14,7 @@ priv struct UDraw {
  primDepth:u64=0,budget:u64=8000000,sz:f64=511.0,cz:f64=511.0,
  texels:Vec<u64> = [],mark:u64=1,look:u64=0,
  sheet:USheet=USheet{},whole:bool=false,half:u64=0,
- short:bool=false,hues:u64=0,near:bool=true
+ short:bool=false,bright:bool=false,places:Vec<f64> = [],reach:Vec<f64> = [],room:[u64;12]=[0;12],plain:bool=false,normals:[u64;32]=[0;32],hues:u64=0,near:bool=true
 }
 priv fn uIdentity()->Vec<f64> {
  [1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
@@ -72,15 +72,21 @@ priv fn uVertices(s:Ultra,mut g:UDraw,addr:u64,first:u64,count:u64) {
   let rgba=if g.short {uram(s,g.hues+(uhalf(s,p+6)&255))} else {uram(s,p+12)}
   let color=rgba
   if (g.geom&0x20000)!=0 {
-   let nx=uNormal(rgba>>24)
-   let ny=uNormal(rgba>>16)
-   let nz=uNormal(rgba>>8)
+   let facing=rgba
+   if g.bright && !g.plain {facing=(g.normals[(first+i)&31]<<16)|((uhalf(s,p+6)&255)<<8)}
+   let nx=uNormal(facing>>24)
+   let ny=uNormal(facing>>16)
+   let nz=uNormal(facing>>8)
    let lx=uTransform(g.model,nx,ny,nz,0.0,0)
    let ly=uTransform(g.model,nx,ny,nz,0.0,1)
    let lz=uTransform(g.model,nx,ny,nz,0.0,2)
    let mag=std.f64.sqrt(lx*lx+ly*ly+lz*lz)
+   if g.bright && (uhalf(s,p+6)&0x8000)==0 {
+    let k=if mag>0.000001 {1.0/mag} else {0.0}
+    color=uBrightLit(g,[clipX,clipY,clipZ,w],[lx*k,ly*k,lz*k],rgba)
+   }
    if mag>0.000001 {
-    color=uLit(g,lx/mag,ly/mag,lz/mag,rgba&255)
+    if !g.bright {color=uLit(g,lx/mag,ly/mag,lz/mag,rgba&255)}
     if (g.geom&0x40000)!=0 {
      let tx=uLook(g.lookX,lx/mag,ly/mag,lz/mag,lx/mag)
      let ty=uLook(g.lookY,lx/mag,ly/mag,lz/mag,ly/mag)
@@ -333,9 +339,11 @@ priv fn uModifyVertex(mut g:UDraw,a:u64,b:u64)->bool {
 // program is the number that uProgram gives. A list may change it halfway.
 priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
  let sprites=program>4
- let version=if program==5 {1} else if program==6 {2} else if program==3 {0u64} else {program}
+ let version=if program==5 {1} else if program==6 {2} else if program==3 {0u64} else if program==4 {2} else {program}
  let startWork=s.drawWork
  let g=uDrawState()
+ g.bright=program==4
+ g.plain=g.bright && uBackdrop(s,s.sp[1014].to_u64()&0x7fffff)
  let calls:Vec<u64> = []
  let pc=at
  let newer=version==2
@@ -356,9 +364,11 @@ priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
    let next=uProgram(s,g.half)
    s.dp.commands+=1
    if next==9 {s.metrics.skipped+=1;s.metrics.last=op;continue}
-   if (next>4)!=sprites || (next==2 || next==6)!=newer {g.geom=0;g.models=[]}
+   g.bright=next==4
+   g.plain=g.bright && uBackdrop(s,g.half)
+   if (next>4)!=sprites || (next==2 || next==4 || next==6)!=newer {g.geom=0;g.models=[]}
    sprites=next>4
-   version=if next==5 {1} else if next==6 {2} else {next}
+   version=if next==5 {1} else if next==6 || next==4 {2} else {next}
    newer=version==2;g.newer=newer;g.near=uNearCut(s,g.half)
    div=if version==0 {10} else {2}
    continue
@@ -388,11 +398,13 @@ priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
    let packet=uPacket(s,pc,b)
    if packet.is_empty() {s.metrics.skipped+=1;s.metrics.last=op;continue}
    pc+=8*(packet.len()-1)
-   uPacketDraw(mut s,mut g,packet)
+   dpShape(mut s,mut g,packet)
    s.metrics.embedded+=1;s.dp.commands+=1
    continue
   }
-  if newer && op==2 || version==1 && op==0xb2 {
+  if g.bright && op>=16 && op<=31 {uFourTris(mut s,mut g,a,b)}
+  else if g.bright && uBrightState(s,mut g,op,a,b,ptr) {}
+  else if newer && op==2 || version==1 && op==0xb2 {
    if !uModifyVertex(mut g,a,b) {s.metrics.skipped+=1;s.metrics.last=op}
   } else if newer && op==3 {
    if uCullList(g,(a&65535)>>1,(b&65535)>>1) {
@@ -466,26 +478,20 @@ priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
    let d=uram(s,pc+12)
    if op!=0xf6 {pc+=16}
    let before=s.drawWork
-   dpRect(mut s,g,a,b,c,d,op&63)
+   dpRect(mut s,mut g,a,b,c,d,op&63)
    let area=s.drawWork-before
    if area>g.budget {break}
    g.budget-=area
   } else if op>=0xe6 {
    let id=(b>>24)&7
-   if op==0xf5 || op==0xf2 {uStale(mut g)}
+   if op==0xf5 {uStale(mut g)}
    if op==0xee {g.primDepth=b;s.dp.commands+=1;continue}
    if op==0xf8 {g.fog=b;s.dp.commands+=1;continue}
    if op==0xf9 {g.blend=b;s.dp.commands+=1;continue}
    if op==0xfc {g.mux0=a&0xffffff;g.mux1=b;continue}
    if op==0xf0 {uPalette(s,mut g,a,b);continue}
    if op==0xf5 {g.tiles[id].desc=a;g.tiles[id].flags=b;if id!=0 {s.dp.commands+=1;continue}}
-   if op==0xf2 {
-    let x=(a>>12)&4095
-    let y=a&4095
-    g.tiles[id].left=x.to_i64()*8;g.tiles[id].top=y.to_i64()*8
-    g.tiles[id].width=((((b>>12)+4096-x)&4095)>>2)+1
-    g.tiles[id].height=(((b+4096-y)&4095)>>2)+1
-   }
+   if op==0xf2 {uTileSize(mut g,a,b)}
    if op==0xf3 || op==0xf4 {uLoadTile(s,mut g,a,b,op==0xf3);continue}
    // FullSync in a Fast3D list completes with the scheduled RDP work.
    // Raw FIFO commands still signal directly in dpSetting.
