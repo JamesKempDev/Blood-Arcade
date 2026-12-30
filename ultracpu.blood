@@ -199,11 +199,27 @@ priv fn umemory(mut s:Ultra,kind:u64,addr:u64,t:u64,y:u64,pc:u64,delay:bool) {
   }
  } else {s.bad=true}
 }
-@overflow(wrap)
 priv fn ustep(mut s:Ultra) {
+ let cache=UFetch{}
+ uCachedStep(mut s,mut cache)
+}
+// One instruction page per frame-local cache, outside the serialized CPU.
+// Never memoize faults. TLB operations and EntryHi changes invalidate it.
+@derive(Copy)
+priv struct UFetch {tag:u64=0,base:u64=0}
+@overflow(wrap)
+priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
  let pc=s.pc
  let delay=s.delay
- let addr=if pc>=0x80000000 && pc<0xc0000000 {pc&0x1fffffff} else {utlb(s,pc,false)}
+ let addr=pc&0x1fffffff
+ if pc<0x80000000 || pc>=0xc0000000 {
+  let tag=(pc>>12)+1
+  if cache.tag==tag {addr=cache.base|(pc&4095)}
+  else {
+   addr=utlb(s,pc,false)
+   if addr<=0xffffffff {cache.tag=tag;cache.base=addr&0xfffff000}
+  }
+ }
  if addr>0xffffffff {uFault(mut s,pc,addr,false,pc,delay);return}
  let op=if addr<8388608 {uram(s,addr)} else {uread(s,addr)}
  s.opcode=op
@@ -268,7 +284,10 @@ priv fn ustep(mut s:Ultra) {
  else if kind==11 {s.r[b]=if x<n {1} else {0}}
  else if kind==12 {s.r[b]=x&imm} else if kind==13 {s.r[b]=x|imm}
  else if kind==14 {s.r[b]=x^imm} else if kind==15 {s.r[b]=ux(imm<<16)}
- else if kind==16 {ucontrol(mut s,op)}
+ else if kind==16 {
+  if (a==4 || a==5) && d==10 || a>=16 && (f==1 || f==2 || f==6) {cache.tag=0}
+  ucontrol(mut s,op)
+ }
  else if kind==17 {ultraFp(mut s,op)}
  else if kind==24 || kind==25 {s.r[b]=x+n}
  else {umemory(mut s,kind,x+n,b,y,pc,delay)}

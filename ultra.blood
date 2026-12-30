@@ -215,6 +215,7 @@ priv fn ultraCause(mut s:Ultra) {
 // Count increments every two CPU clocks. Interleave SP work with short
 // main processor slices and sample VI interrupts at the half-line counter.
 priv fn ultraFrame(mut s:Ultra) {
+ let fetch=UFetch{}
  s.transfers=0;s.drawWork=0;s.taskCount=0
  let lines=if s.pal {625u64} else {525}
  let cycles=if s.pal {937500u64} else {781250}
@@ -235,11 +236,11 @@ priv fn ultraFrame(mut s:Ultra) {
    let k:u64=0
    while k<n && !s.bad {
     let pc=s.pc
-    ustep(mut s)
+    uCachedStep(mut s,mut fetch)
     k+=1
     // A branch to itself with a NOP delay slot is waiting for an IRQ.
     if s.delay && s.next==pc && s.pc>=0x80000000 && s.pc<0x80800000 && uram(s,s.pc)==0 {
-     ustep(mut s);break
+     uCachedStep(mut s,mut fetch);break
     }
    }
    let distance=(s.cp[11]+4294967296-s.cp[9])&0xffffffff

@@ -6,6 +6,19 @@ namespace orbit
 priv struct UTile {
  desc:u64=0,flags:u64=0,left:i64=0,top:i64=0,width:u64=1,height:u64=1
 }
+// A palette can follow texels in the same image. Coordinates use quarter
+// texels, including the row component when the image pitch is one.
+priv fn uPalette(s:Ultra,mut g:UDraw,a:u64,b:u64) {
+ let left=(a>>14)&1023
+ let right=(b>>14)&1023
+ if right<left {return}
+ let address=s.dp.texture+2*(left+((a>>2)&1023)*s.dp.pitch)
+ let base=g.tiles[(b>>24)&7].desc&255
+ for i in 0..right-left+1 {
+  if base+i>=256 {break}
+  g.palette[base+i]=uhalf(s,address+2*i)
+ }
+}
 priv fn uLoadTile(s:Ultra,mut g:UDraw,a:u64,b:u64,block:bool) {
  let tile=g.tiles[(b>>24)&7]
  let start=(tile.desc&511)*8
@@ -24,6 +37,11 @@ priv fn uLoadTile(s:Ultra,mut g:UDraw,a:u64,b:u64,block:bool) {
  g.budget-=span*rows
  for row in 0..rows {
   let base=s.dp.texture+((origin+row*s.dp.pitch)*bytes)/8
+  // Block loads advance the bank parity with the DXT accumulator.
+  for k in 0..(span+7)/8 {
+   let word=((start+row*stride)/8+k)&511
+   g.swap[word]=if block {((k*bottom)&2048)!=0} else {(row&1)!=0}
+  }
   for j in 0..span {g.memory[(start+row*stride+j)&4095]=ubyte(s,base+j).to_u8()}
  }
  g.loaded=true
@@ -51,6 +69,7 @@ priv fn uSample(s:Ultra,g:UDraw,tile:u64,u:i64,v:i64)->u64 {
  let fmt=(t.desc>>21)&7
  let stride=((t.desc>>9)&511)*8*(if depth==3 {2u64} else {1})
  let at=(t.desc&511)*8+y*stride+((x<<depth)>>1)
+ if depth<3 && g.swap[(at>>3)&511]!=((y&1)!=0) {at^=4}
  let hi=g.memory[at&4095].to_u64()
  if depth>=2 {
   let c=(hi<<8)|g.memory[(at+1)&4095].to_u64()
@@ -61,7 +80,8 @@ priv fn uSample(s:Ultra,g:UDraw,tile:u64,u:i64,v:i64)->u64 {
  let n=if depth==1 {hi} else {(hi>>((1-(x&1))*4))&15}
  if fmt==2 {
   let idx=if depth==1 {n} else {((t.flags>>20)&15)*16+n}
-  let c=uhalf(s,s.dp.palette+2*idx)
+  let c=g.palette[idx]
+  if (s.dp.other&0xc000)==0xc000 {return (c>>8)*0x01010100+(c&255)}
   return (rgbUltra(c)<<8)|((c&1)*255)
  }
  if fmt==3 {

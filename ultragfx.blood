@@ -9,7 +9,7 @@ priv struct UDraw {
  model:Vec<f64> = [],projection:Vec<f64> = [],models:Vec<Vec<f64>> = [],
  cx:f64=160.0,cy:f64=120.0,sx:f64=160.0,sy:f64=120.0,
  us:i64=65535,vs:i64=65535,tex:bool=false,geom:u64=0,
- newer:bool=false,tile:u64=0,tiles:Vec<UTile> = [],memory:Vec<u8> = [],loaded:bool=false,
+ newer:bool=false,tile:u64=0,tiles:Vec<UTile> = [],memory:Vec<u8> = [],swap:Vec<bool> = [],palette:Vec<u64> = [],loaded:bool=false,
  lights:Vec<u64> = [],dirs:Vec<u64> = [],lightCount:u64=8,mux0:u64=0,mux1:u64=0,
  budget:u64=8000000
 }
@@ -17,7 +17,7 @@ priv fn uIdentity()->Vec<f64> {
  [1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0]
 }
 priv fn uDrawState()->UDraw {
- UDraw{tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0),lights:Vec.filled<u64>(8,0),dirs:Vec.filled<u64>(8,0),segments:Vec.filled<u64>(16,0),vertices:Vec.filled<UVertex>(80,UVertex{}),model:uIdentity(),projection:uIdentity()}
+ UDraw{tiles:Vec.filled<UTile>(8,UTile{}),memory:Vec.filled<u8>(4096,0),swap:Vec.filled<bool>(512,false),palette:Vec.filled<u64>(256,0),lights:Vec.filled<u64>(8,0),dirs:Vec.filled<u64>(8,0),segments:Vec.filled<u64>(16,0),vertices:Vec.filled<UVertex>(80,UVertex{}),model:uIdentity(),projection:uIdentity()}
 }
 priv fn uPointer(g:UDraw,p:u64)->u64 {(g.segments[(p>>24)&15]+(p&0xffffff))&0x7fffff}
 priv fn uMatrix(s:Ultra,mut g:UDraw,address:u64,projection:bool,load:bool,push:bool) {
@@ -231,7 +231,8 @@ priv fn uDisplay(mut s:Ultra,at:u64,version:u64) {
   } else if op>=0xe6 {
    let id=(b>>24)&7
    if op==0xfc {g.mux0=a&0xffffff;g.mux1=b;continue}
-   if op==0xf5 {g.tiles[id].desc=a;g.tiles[id].flags=b}
+   if op==0xf0 {uPalette(s,mut g,a,b);continue}
+   if op==0xf5 {g.tiles[id].desc=a;g.tiles[id].flags=b;if id!=0 {s.dp.commands+=1;continue}}
    if op==0xf2 {
     let x=(a>>12)&4095
     let y=a&4095

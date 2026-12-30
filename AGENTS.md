@@ -2,9 +2,10 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.1, 30 December 2026)
+## Where things stand (0.21.2, 30 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
+- 0.21.2 on feature/n64-0.21.2 corrects palette loading and alternating texture rows. GoldenEye reached a clear dossier portrait on a fresh boot and first-person play from a Dam resume. The CPU fetch translation cache lasts one frame and must be invalidated on mapping changes. Short live samples reached 97 to 99% in the Dam. All 259 tests passed. Check sky, clipping, sustained speed and sound next. See CLAUDE.md for measurements.
 - 0.21.0 is on `feature/n64-0.21.0` based on 0.20.0. Try **Nintendo 64 → Ion Run** first. Follow-up 0.21.1 on feature/n64-0.21.1 restored Super Mario 64 through the opening letter and cold-booted GoldenEye 007 to mission selection using the two supplied games. Details → Restart is needed for the old GoldenEye stall. Gameplay and audio still need testing. Leave their games, settings and Drive connection alone. Keep both branches separate from main until asked.
 - 0.20.0 on `feature/diagnostics-0.20.0` adds F8 diagnostics, F3 process CPU/audio, a private replay check, F12 local reports and manual ratings. Add new systems to programAddress, traceInput and the replay regression in diagnostics.blood. Keep recordings in memory and reports free of user content.
 - `main` holds everything up to 0.19.6 (PR 11). For follow-up changes check the remote and the active feature branch first. Keep unpublished releases intact.
