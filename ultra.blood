@@ -470,6 +470,8 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
    if s.pace!=4 {let all=2*n*s.pace+s.spare;s.spare=all&3;steps=all>>2}
    f.fetch.beat=2*s.ticks%3
    uRenewals(s,mut f.fetch)
+   f.fetch.spBusy=if s.time.sp>0 {2*s.time.sp} else {0}
+   f.fetch.dpBusy=if s.time.dp>0 && !s.time.frozen {2*s.time.dp} else {0}
    f.fetch.cuts=s.pace==4 && (s.io[4]&1)!=0 && s.dpDelay==0 && drawn==0
    let draws=s.time.dp>0 || !f.fetch.cuts
    uRun(mut s,mut f.fetch,steps)

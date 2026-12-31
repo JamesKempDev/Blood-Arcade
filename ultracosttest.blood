@@ -55,9 +55,10 @@ test "N64 processor takes the times that were measured on consoles" {
  assert costOf([0x8c280000,0x8c290010],[])==75
  // A changed line has to go back first.
  assert costOf([0xac280000,0x8c292000],[])==85
- // Past the caches: memory, a port of the picture output, the interrupts.
- assert costOf([0x8c480000],[])==31 && costOf([0x8c680000],[])==21 && costOf([0x8c880000],[])==10
- assert costOf([0xdc480000],[])==31
+ // Past the caches: memory (closed row, then same open row), picture output, interrupts.
+ assert costOf([0x8c480000],[])==40 && costOf([0x8c480000,0x8c490004],[])==72
+ assert costOf([0x8c680000],[])==21 && costOf([0x8c880000],[])==10
+ assert costOf([0xdc480000],[])==40
  // The first four writes wait beside the processor. A read waits for them.
  assert costOf([0xac480000,0xac480004,0xac480008,0xac48000c],[])==0
  assert costOf([0xac480000,0xac480004,0xac480008,0xac48000c,0xac480010,0xac480014],[])==27
@@ -193,4 +194,63 @@ test "N64 instructions are taken apart once and wait as before" {
  s.pc=0xffffffff80004000;s.next=s.pc+4;s.delay=false
  uRun(mut s,mut c,60)
  assert s.r[9]>=was+512
+}
+test "N64 instruction refill tracks open rows and overlaps word-7 execution" {
+ // Cold line after opening the same 2 KiB page vs a different page in the same bank.
+ let s=costCpu([0,0,0,0,0,0,0,0,0])
+ let c=uTake(s)
+ c.timed=true
+ let _=uOpen(mut c,0x4000)
+ uFillCode(mut s,mut c,0,0x4000)
+ let openCost=c.k
+ let d=uTake(s)
+ d.timed=true
+ let _=uOpen(mut d,0x5000)
+ uFillCode(mut s,mut d,0,0x4000)
+ let closedCost=d.k
+ assert openCost>=43 && openCost<=44 && closedCost>=50 && closedCost<=51 && closedCost-openCost>=7
+ // MULTU at word 7 overlaps a cold next-line refill; at word 6 it does not.
+ let mult=(1u64<<21)|(2<<16)|25
+ let w6=costCpu([0,0,0,0,0,0,mult,0,0])
+ let c6=uTake(w6)
+ uHoldCode(mut w6,mut c6,0xffffffff80004000,0x4000)
+ c6.timed=true
+ let _=uOpen(mut c6,0x4000)
+ for _ in 0..9 {c6.k+=1;uCachedStep(mut w6,mut c6)}
+ let w7=costCpu([0,0,0,0,0,0,0,mult,0])
+ let c7=uTake(w7)
+ uHoldCode(mut w7,mut c7,0xffffffff80004000,0x4000)
+ c7.timed=true
+ let _=uOpen(mut c7,0x4000)
+ for _ in 0..9 {c7.k+=1;uCachedStep(mut w7,mut c7)}
+ assert c6.k-c7.k>=3 && c6.k-c7.k<=5
+}
+test "N64 shared bus contention charges active SP and RDP traffic up to remaining time" {
+ let c=UFetch{timed:true}
+ let _=uOpen(mut c,0x10000)
+ uPayRead(mut c,0x10000,0)
+ let quiet=c.k
+ let sp=UFetch{timed:true,spBusy:200}
+ let _=uOpen(mut sp,0x10000)
+ uPayRead(mut sp,0x10000,0)
+ let dp=UFetch{timed:true,dpBusy:200}
+ let _=uOpen(mut dp,0x10000)
+ uPayRead(mut dp,0x10000,0)
+ let short=UFetch{timed:true,spBusy:6}
+ let _=uOpen(mut short,0x10000)
+ uPayRead(mut short,0x10000,0)
+ assert sp.k>=quiet+28 && sp.k<=quiet+30
+ assert dp.k>=quiet+19 && dp.k<=quiet+21
+ assert short.k>=quiet+5 && short.k<=quiet+7
+}
+test "N64 posted writes distinguish DMEM, RDRAM word and RDRAM doubleword" {
+ let ram=UFetch{timed:true}
+ uPayWrite(mut ram,0x10000)
+ let dmem=UFetch{timed:true}
+ uPayWrite(mut dmem,0x4000000)
+ assert ram.queue==16 && dmem.queue==10
+ // Uncached 64-bit store to RDRAM drains slower than a 32-bit store.
+ let sw=costOf([0xac480000,0x8c490004],[])
+ let sd=costOf([0xfc480000,0x8c490004],[])
+ assert sd>=sw+1 && sd<=sw+2
 }
