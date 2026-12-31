@@ -9,6 +9,9 @@ pub struct UltraTimes {
  // Cycles that the main processor has used of the next slice already, and the
  // ones until its write buffer is empty.
  over:u64=0,queue:u64=0,
+ // How many bytes the next write to memory fills, and the place and length
+ // of the last such write until its second half is through.
+ again:u64=0,pair:u64=0,mode:u64=0,
  sp:u64=0,more:bool=false,spMem:u64=0,spRam:u64=0,spLen:u64=0,spRead:bool=false,
  dp:u64=0,sync:bool=false,
  // All drawing time asked for so far, and lists that are not finished: where

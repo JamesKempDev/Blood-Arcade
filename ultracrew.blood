@@ -49,7 +49,7 @@ priv fn xLoaded(dp:UltraDp,a:u64,b:u64,op:u64)->u64 {
  let size=dp.grain&3
  if op==51 {return ((((((b>>12)&4095)+4096-((a>>12)&4095))&4095)+1)*4<<size)/8}
  let w=((((b>>14)&1023)+1024-((a>>14)&1023))&1023)+1
- if op==48 {return w*2}
+ if op==48 {return if size==1 {w} else if size==3 {w*4} else {w*2}}
  let h=((((b>>2)&1023)+1024-((a>>2)&1023))&1023)+1
  ((w*h*4)<<size)/8
 }
@@ -213,6 +213,11 @@ priv fn xBlock(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,a:u64,b:u64,c
    let dx=(x-left).to_i64()
    let u=(wide16(c>>16)*32+du*(if op==36 {dx} else {dy}))>>5
    let v=(wide16(c&65535)*32+dv*(if op==36 {dy} else {dx}))>>5
+   if w.dp.size==1 && !pipe.raw {
+    let v=tHigh(w.dp,g,pipe.near,u,v)
+    if v>=(g.blend&255) || (w.dp.mode&1)==0 {for j in 0..n {w.c[row+x*n+j]=v.to_u32()}}
+    continue
+   }
    let t=if pipe.raw {tRaw(ram,w.dp,((u>>5)&4095).to_u64(),((v>>5)&4095).to_u64())} else {tapPoint(w.dp,mut g,pipe.near,u,v)}
    // Holes only count while the comparison of alpha is switched on.
    if (t&255)!=0 || (w.dp.mode&1)==0 {let color=xCopied(w,t);for j in 0..n {w.c[row+x*n+j]=color}}

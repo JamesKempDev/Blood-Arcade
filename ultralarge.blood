@@ -136,7 +136,9 @@ priv fn largeNeeds(ram:Vec<u32>,mut job:LJob) {
   let op=a>>24&63
   if op==48 {
    let left=(a>>14)&1023
-   largePage(ram,mut job,mut seen,dp.texture+2*(left+((a>>2)&1023)*dp.pitch),512)
+   let right=(b>>14)&1023
+   let size=if dp.grain==1 {0u64} else if dp.grain==3 {2} else {1}
+   if right>=left {largePage(ram,mut job,mut seen,dp.texture+((left+((a>>2)&1023)*dp.pitch)<<size),((right+1-left)<<size)+16)}
    loaded=true
   } else if op==51 || op==52 {
    let size=if dp.grain<4 {dp.grain} else {dp.depth}

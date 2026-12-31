@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.15**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.16**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -110,6 +110,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | ultracost.blood, ultracosttest.blood | What each instruction of the main processor costs, tests of that and of the late inputs of the drawing chip |
 | ultrafast.blood, ultraexact.blood | Quick path of the Nintendo 64 signal processor, drawing with the console's own arithmetic |
 | ultracrew.blood, ultrascreen.blood | Lists of exact graphics drawn by several workers, the console's picture output |
+| ultrameasure.blood | Tests of drawing rules that were measured on consoles |
 | ultralarge.blood, ultralargetest.blood | Drawing Nintendo 64 pictures with more lines and dots, tests of that and of the clock |
 | ultracard.blood, cardtext.blood, painter.blood | Packing that drawing for the graphics card, its programs (GLSL), running them and comparing both ways |
 | ultraraw.blood, ultrabright.blood | Lists made by a game's own graphics program, the graphics program of Conker's Bad Fur Day |
@@ -828,9 +829,28 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - No commercial game was run with this version: the user had not answered yet whether the uploaded ones may be used, nor whether the drawings of Accu64's test program may be compared with ours. Ask first. If a game stops, set UFetch.timed to false in uBegin and halve the cycles in ultraSome to see whether the timing is the cause.
 - 382 of the 383 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The card check found no dot that differs. The Windows build ran all 16 demos under Wine with the same pictures as 0.21.7.14, and Ion Run was played there at 4x with saves, rewind, fullscreen, a recording and its replay, on a software card only. The Windows build uses the profile n64-0.21.7.15.
 
+### 0.21.7.16 measured against a console
+
+- The user allowed two things: testing the timing of 0.21.7.15 with the eleven games they had uploaded, and running the drawing tests of Accu64 (github.com/rcombs/Accu64) through the player. Its expected values were qualified on consoles. Only its documents, expected values and decoders were read, not its generators and no emulator source. The cartridge was built here from its source and is not in the repo.
+- The eleven games (Banjo-Kazooie, Star Fox 64, Majora's Mask, Paper Mario, Perfect Dark, GoldenEye 007, Super Mario 64, Ocarina of Time, Yoshi's Story, Banjo-Tooie, Jet Force Gemini) ran 2,100 frames each from a cold start with scripted buttons, in both graphics modes, beside 0.21.7.14. No stops, reserved instructions or skipped commands, and the same scenes in the stills. Sound was only checked for level. The copies were deleted. Ask again for any other use of a game.
+- Exact graphics matched 35 of the 73 drawing tests before and all 73 now. They cover drawing results only. Its roughly 1,700 tests of processors, memory and timing were not run, as the user was only asked about the drawings.
+- What was wrong, all in the shared model:
+  - Levels of a texture are also looked for with perspective off and with a single level. The part is 255 from the last level on, but only without sharpen and detail. The least level counts for sharpen too (xLevel).
+  - A factor of 256 in the combiner stands for -256.
+  - The colour key uses the whole product with its fraction, and widths with four bits of it (xKey).
+  - With the switch that puts coverage in place of alpha, that value is compared as well, and alpha times coverage keeps its fraction bits. Without the switch the alpha stays as it was.
+  - Beside the coverage in memory the other weight loses its two lowest bits, and coverage counts as four times itself plus three. The difference of the slopes shifts them (xLess). The tests show the shift for the memory's side only. That the pixel's side does the same is our reading. This is what makes edges look a little different in every game.
+  - A place held at the edge of a texture still goes through the mask, and places shifted up keep 16 bits.
+  - A palette holds each colour four times, and each of the four texels of the filter reads its own (tPicked). Texels of two and four bytes name a colour with their upper byte while the palette is on. Loading a palette from a picture or into a tile of an unusual size leaves the console's gaps (tPalette).
+  - Copying into a picture of one byte writes the upper half of the palette's colour (tHigh) and compares that byte.
+  - Three bits of brightness become eight by repeating them, not by dividing.
+- uAgain in ultracache.blood: the first register of the interrupt unit can ask that the next write fills up to 128 bytes. Programs made with libdragon refuse to start without it.
+- The usual route shares tTexel, uWrap and tPalette, so palettes, masks and brightness changed there too.
+- 390 of the 391 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The card check found no dot that differs. The Windows build ran all 16 demos under Wine with the same pictures as 0.21.7.15, and resumed a save of that version in Ion Run at 4x. It uses the profile n64-0.21.7.15.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.15-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.16-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

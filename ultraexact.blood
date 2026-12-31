@@ -36,7 +36,7 @@ priv fn xCycle(src:[u64;21],m:UMix)->u64 {
   let a=src[m.a]
   let c=src[m.c]
   // One weight for all three colours: they are done in one go.
-  if m.c>=8 && m.c<18 && m.form<3 && ((a|(if m.form==1 {0u64} else {d}))&0x0100010001000000)==0 && (c&511)<=256 {
+  if m.c>=8 && m.c<18 && m.form<3 && ((a|(if m.form==1 {0u64} else {d}))&0x0100010001000000)==0 && (c&511)<256 {
    let k=c&511
    let n=if m.form==1 {(a&0x00ff00ff00ff0000)*k} else {(a&0x00ff00ff00ff0000)*k+(d&0x00ff00ff00ff0000)*(256-k)}
    rgb=((n+0x0080008000800000)>>8)&0x00ff00ff00ff0000
@@ -106,6 +106,12 @@ priv fn xShare(p:u64,a:u64,m:u64,b:u64)->u64 {
  let blue=(((p>>16)&255)*a+((m>>16)&255)*b)/n
  ((red&255)<<48)|((green&255)<<32)|((blue&255)<<16)
 }
+// A weight beside the coverage in memory has three bits. The difference of the
+// slopes takes some away (Accu64, 2668 and 2669). They show it for the memory
+// only; that it goes the same way for the pixel is our reading.
+@inline
+@overflow(wrap)
+priv fn xLess(v:u64,mine:u64,other:u64)->u64 {(if mine>other {v>>(mine-other)} else {v})&28}
 // Depth takes 14 bits in memory, and its slope the highest set bit in 4.
 @overflow(wrap)
 priv fn xSlope(v:u64)->u64 {
@@ -165,21 +171,23 @@ priv fn xLevel(dp:UltraDp,g:UDraw,mut p:UPipe,k:u64)->u64 {
  let sharpen=(dp.other&0x20000)!=0
  let detail=(dp.other&0x40000)!=0
  let level:u64=0
- let part:u64=0
  let near=k<32
- if near {
-  if sharpen {part=(k*8+256)&511}
-  else if detail {part=if k<dp.least {dp.least*8} else {k*8}}
- } else {
-  while level<p.top && (k>>level)>=64 {level+=1}
-  part=if level<p.top || (k>>level)<64 {((k<<3)>>level)&255} else {255}
- }
+ while (k>>level)>=64 {level+=1}
+ // From the last level on there is nothing further to mix with. With a
+ // single level that holds from the start (Accu64, 2621 to 2629).
+ let last=level>=p.top
+ let part=((k<<3)>>level)&255
+ let close=if k<dp.least {dp.least} else {k}
+ if near && sharpen {part=(close*8+256)&511}
+ else if near && detail {part=close*8}
+ else if !sharpen && !detail {if last {part=255} else if near {part=0}}
+ if last {level=p.top}
  let mark=level|(if near {16u64} else {0})
  if mark!=p.level {
   p.level=mark
   let base=p.base+level+(if detail && !near {1u64} else {0})
   p.near=pipeTap(g,base)
-  p.far=pipeTap(g,if level<p.top || detail {base+1} else {base})
+  p.far=pipeTap(g,if (if near {detail || sharpen && p.top>0} else {!last}) {base+1} else {base})
  }
  part
 }
@@ -195,11 +203,13 @@ priv fn xFilm(dp:UltraDp,t:u64)->u64 {
  let b=l+((xFactor(dp.k3)*u+64)>>7)
  ((r&511).to_u64()<<48)|((g&511).to_u64()<<32)|((b&511).to_u64()<<16)|(l&511).to_u64()
 }
+// How far a colour is from the one that is to vanish, with all the bits of
+// the product. A half that was rounded up counts one step less (Accu64, 2648).
 @overflow(wrap)
-priv fn xKey(v:u64,width:u64)->u64 {
- let n=xFactor(v)
- let k=width.to_i64()-(if n<0 {0-n} else {n})
- if k<0 {0} else if k>255 {255} else {k.to_u64()}
+priv fn xKey(a:u64,b:u64,c:u64,d:u64,width:u64)->i64 {
+ let n=(xSide(a)-xSide(b))*xFactor(c)+xSide(d)*256+128
+ if n>0 && (n&15)==8 {n-=16}
+ width.to_i64()*16-(if n<0 {0-n} else {n})
 }
 @inline
 @overflow(wrap)
@@ -364,6 +374,10 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
  g.levels=v.levels
  g.tex=v.textured
  let pipe=uPipe(w.dp,mut g,v.tile,v.textured,kind==2)
+ // Levels are looked for even if there is only one.
+ pipe.lod=v.textured && kind!=2 && (w.dp.other&0x10000)!=0
+ pipe.second=v.textured && !pipe.raw && uUsesTex1(g,w.dp.other) && (pipe.lod || g.tiles[(v.tile+1)&7].desc!=0)
+ let bytes=kind==2 && w.dp.size==1 && !pipe.raw
  let src=[0u64;21]
  src[3]=xSpread(w.dp.prim);src[5]=xSpread(w.dp.env);src[6]=xAll(256)
  src[11]=xAll(w.dp.prim&255);src[13]=xAll(w.dp.env&255);src[15]=xAll(w.dp.primLod);src[14]=0
@@ -466,8 +480,12 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
    let farther=true
    let front=true
    let parted=false
+   // The flatter of two shapes counts less where the coverage in memory is a
+   // weight. Without a look at the depth the memory counts as steepest.
+   let steep:u64=15
    if m.zTest {
     let raw=w.z[zAt].to_u64()
+    steep=raw&15
     let old=depthOpen((raw>>4)&16383).to_i64()
     let behind=1u64<<(raw&15)
     // Near depths are stored in coarser steps than their slope may be.
@@ -498,6 +516,15 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
     let tv=cur[5]+k*wide[5]
     let su=tu>>16
     let sv=tv>>16
+    if v.straight && pipe.lod {
+     let a=xApart((((tu+wide[4])>>16)-su)*turn)
+     let b=xApart((((tv+wide[5])>>16)-sv)*turn)
+     let c=xApart(((tu+v.down[4])>>16)-su)
+     let d=xApart(((tv+v.down[5])>>16)-sv)
+     if b>a {a=b}
+     if d>c {c=d}
+     src[14]=xAll(xLevel(w.dp,g,mut pipe,if a>c {a} else {c}))
+    }
     if !v.straight {
      let far=if pipe.lod && ahead==xx {0u64} else {xPart((cur[6]+n*wide[6])>>16)}
      if pipe.lod {
@@ -517,6 +544,12 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
      } else {su=xPlace(su,far);sv=xPlace(sv,far)}
     }
     let t0=if pipe.raw {tRaw(ram,w.dp,((su>>5)&4095).to_u64(),((sv>>5)&4095).to_u64())} else if pipe.filter {tapFilter(w.dp,mut g,mut pipe.near,su,sv)} else {tapPoint(w.dp,mut g,pipe.near,su,sv)}
+    if bytes {
+     // Pictures of one byte take the upper half of a colour as it is.
+     let b=tHigh(w.dp,g,pipe.near,su,sv)
+     if !m.limit || b>=m.least {w.c[row+x]=b.to_u32();w.heldC[y]=3}
+     continue
+    }
     if kind==2 {if (t0&255)!=0 || !m.limit {w.c[row+x]=xCopied(w,t0);w.heldC[y]=3};continue}
     src[1]=xSpread(t0);src[2]=src[1]
     if (film&1)!=0 {src[1]=xFilm(w.dp,src[1])}
@@ -563,12 +596,16 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
    }
    if m.key {
     // How near each colour is to the one that is to vanish.
-    let red=xKey(color>>48,w.dp.keyR)
-    let green=xKey(color>>32,w.dp.keyG)
-    let blue=xKey(color>>16,w.dp.keyB)
+    let a=src[pipe.two.a]
+    let b=src[pipe.two.b]
+    let c=src[pipe.two.c]
+    let d=src[pipe.two.d]
+    let red=xKey(a>>48,b>>48,c>>48,d>>48,w.dp.keyR)
+    let green=xKey(a>>32,b>>32,c>>32,d>>32,w.dp.keyG)
+    let blue=xKey(a>>16,b>>16,c>>16,d>>16,w.dp.keyB)
     let least=if red<green {red} else {green}
     if blue<least {least=blue}
-    color=(src[pipe.two.a]&0x01ff01ff01ff0000)|least
+    color=(a&0x01ff01ff01ff0000)|(if least<0 {0u64} else if least>255 {255} else {least.to_u64()})
    }
    color=xClamp(color)
    // With two cycles the first one's alpha is compared (Accu64, 2671).
@@ -577,14 +614,12 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
    let alpha=color&255
    let cover=count
    if m.times {
-    if alpha==255 {alpha=256}
-    alpha=alpha*count
-    alpha=(alpha+4)>>3
-    cover=alpha>>5
-    if alpha>255 {alpha=255}
-   }
-   if m.cover && !m.times {alpha=if count==8 {255} else {count*32}}
-   else if m.cover {alpha=if cover>=8 {255} else {cover*32}}
+    let part=((if alpha==255 {256} else {alpha})*count+4)>>3
+    cover=part>>5
+    if m.cover {alpha=if part>255 {255} else {part}}
+   } else if m.cover {alpha=if count==8 {255} else {count*32}}
+   // What stands for alpha is also what is compared (Accu64, 2656 to 2663).
+   if m.cover {judged=alpha}
    if m.veil!=3 && !m.cover {
     // Weights only have five bits, so a pattern stands for the rest.
     let d=if m.veil==2 {(dice>>32)&7} else {((if m.dither==1 {0x2637627315045140u64} else {0x0617425335247160})>>((((y&3)<<2)|(x&3))*4))&7}
@@ -623,7 +658,8 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
     let p=if m.p1==1 {early} else if m.p1==2 {m.blend} else if m.p1==3 {m.fog} else {color}
     let q=if m.m1==1 {early} else if m.m1==2 {m.blend} else if m.m1==3 {m.fog} else {color}
     let a=if m.a1==1 {(m.fog&255)>>3} else if m.a1==2 {(shade&255)>>3} else if m.a1==3 {0} else {alpha>>3}
-    let b=if m.b1==1 {kept<<2} else if m.b1==2 {31} else if m.b1==3 {0} else {31-a}
+    if m.b1==1 {a=xLess(a,slope,steep)}
+    let b=if m.b1==1 {xLess(kept<<2,steep,slope)|3} else if m.b1==2 {31} else if m.b1==3 {0} else {31-a}
     // A colour mixed with itself stays as it is.
     if m.p1!=m.m1 || m.b1!=0 {color=xWeigh(p,a,q,b+1)|(color&255)}
    }
@@ -635,7 +671,8 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
     if m.onCover && !over {final=q}
     else if !(m.b2==0 && m.a2==0 && alpha==255) {
      let a=if m.a2==1 {(m.fog&255)>>3} else if m.a2==2 {veiled>>3} else if m.a2==3 {0} else {alpha>>3}
-     let b=if m.b2==1 {kept<<2} else if m.b2==2 {31} else if m.b2==3 {0} else {31-a}
+     if m.b2==1 {a=xLess(a,slope,steep)}
+     let b=if m.b2==1 {xLess(kept<<2,steep,slope)|3} else if m.b2==2 {31} else if m.b2==3 {0} else {31-a}
      final=if m.force {xWeigh(p,a,q,b+1)} else {xShare(p,a,q,b+1)}
     }
    }

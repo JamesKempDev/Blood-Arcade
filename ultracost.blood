@@ -117,6 +117,7 @@ priv fn uSetNext(mut s:Ultra,mut c:UFetch,at:u64,to:u64,v:u64) {
  let k=c.k
  let queue=c.queue
  uSetWord(mut s,mut c,at,to,v)
+ if s.time.pair!=0 && to<U_HOT {uAgainNext(mut s,to&0xffffffff,v)}
  c.k=k;c.queue=queue
 }
 // A byte in memory is written without reading the word before.
@@ -137,5 +138,6 @@ priv fn uStoreNext(mut s:Ultra,mut c:UFetch,at:u64,to:u64,v:u64) {
  let k=c.k
  let queue=c.queue
  uStore(mut s,mut c,at,to,v)
+ if s.time.pair!=0 && to<U_HOT {uAgainNext(mut s,to&0xffffffff,v)}
  c.k=k;c.queue=queue
 }

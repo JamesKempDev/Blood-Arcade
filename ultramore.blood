@@ -377,7 +377,9 @@ test "N64 exact film colours, keys and one over distance" {
  assert xFilm(dp,0x0080008000640064)==0x0064006400640064
  let v=xFilm(dp,0x008000c000640064)
  assert (v>>48)==100+88 && ((v>>32)&511)==56 && ((v>>16)&511)==100
- assert xKey(0,300)==255 && xKey(100,120)==20 && xKey(512-100,120)==20 && xKey(200,120)==0
+ // Width less the size of the product, both with a fraction (Accu64, 2648).
+ assert xKey(0,0,255,0,16)==128 && xKey(1,0,8,0,16)==136 && xKey(0,1,8,0,16)==152 && xKey(1,0,255,0,40)==257
+ assert xKey(0,1,255,0,16)==129 && xKey(0,8,255,0,0)==0-1912 && xKey(3,0,255,0,100)==1600-893
  for w in [1i64,3,100,127,128,2047,2048,16384,20000,32767] {
   let exact=(1000*32768)/w
   let got=xPlace(1000,xPart(w))
@@ -399,6 +401,14 @@ test "N64 exact levels follow sharpen and detail" {
  p.level=99
  assert xLevel(dp,g,mut p,2)==32 && p.near.id==0 && p.far.id==1
  assert xLevel(dp,g,mut p,48)==128 && p.near.id==1 && p.far.id==2
+ // The last level. Only the usual kind stays at the full weight there.
+ assert xLevel(dp,g,mut p,768)==128 && p.near.id==4 && p.far.id==4
+ dp.other=0x20000;p.level=99
+ assert xLevel(dp,g,mut p,768)==128 && p.near.id==3 && p.far.id==3
+ dp.other=0;p.level=99
+ assert xLevel(dp,g,mut p,768)==255 && p.near.id==3 && p.far.id==3
+ let one=UPipe{top:0}
+ assert xLevel(dp,g,mut one,16)==255 && one.far.id==0
 }
 test "N64 drawing takes time before it reports its end" {
  let s=rawTest()

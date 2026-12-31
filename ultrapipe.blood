@@ -87,25 +87,36 @@ priv fn uStale(mut g:UDraw) {
  }
 }
 @overflow(wrap)
-priv fn tapTexel(dp:UltraDp,mut g:UDraw,t:UTap,x:u64,y:u64)->u64 {
- if (x|y)>1023 || g.texels.len()!=8192 {return tTexel(dp,g,t.tile,x,y)}
+priv fn tapTexel(dp:UltraDp,mut g:UDraw,t:UTap,x:u64,y:u64,lane:u64)->u64 {
+ if (x|y)>1023 || g.texels.len()!=8192 {return tTexel(dp,g,t.tile,x,y,lane)}
  let key=(g.mark<<23)|(t.id<<20)|(y<<10)|x
  let i=(x^(y<<6)^(t.id<<10))&8191
  let e=g.texels[i]
  if (e>>32)==key {return e&0xffffffff}
- let v=tTexel(dp,g,t.tile,x,y)
+ let v=tTexel(dp,g,t.tile,x,y,lane)
+ // Colours that differ from texel to texel are not kept.
+ if (v>>32)!=0 {return v}
  g.texels[i]=(key<<32)|v
  v
 }
 @overflow(wrap)
 priv fn tapSpace(v:i64,origin:i64,shift:i64)->i64 {
- (if shift>=0 {v>>shift} else {v<<(0-shift)})-origin
+ // Shifted up, a place keeps to its sixteen bits.
+ (if shift>=0 {v>>shift} else {wide16(((v<<(0-shift))&65535).to_u64())})-origin
 }
 @overflow(wrap)
 priv fn tapPoint(dp:UltraDp,mut g:UDraw,t:UTap,u:i64,v:i64)->u64 {
- let x=uWrap(tapSpace(u,t.tile.left,t.shiftX)>>5,t.tile.width,t.tile.flags)
- let y=uWrap(tapSpace(v,t.tile.top,t.shiftY)>>5,t.tile.height,t.tile.flags>>10)
- tapTexel(dp,mut g,t,x,y)
+ let sx=tapSpace(u,t.tile.left,t.shiftX)
+ let sy=tapSpace(v,t.tile.top,t.shiftY)
+ let x=uWrap(sx>>5,t.tile.width,t.tile.flags)
+ let y=uWrap(sy>>5,t.tile.height,t.tile.flags>>10)
+ let p=tapTexel(dp,mut g,t,x,y,0)
+ if (p>>32)==0 {return p}
+ // One texel is looked up four times, and the results are mixed as ever.
+ let q=tTexel(dp,g,t.tile,x,y,1)
+ let r=tTexel(dp,g,t.tile,x,y,2)
+ let far=(sx&31)+(sy&31)>32
+ uInterpolate((if far {tTexel(dp,g,t.tile,x,y,3)} else {p})&0xffffffff,q&0xffffffff,r&0xffffffff,(sx&31).to_u64(),(sy&31).to_u64())
 }
 // Three-point filtering splits the unit square along the anti-diagonal.
 // Neighbours wrap independently, and stay at hand for the next pixel.
@@ -123,13 +134,13 @@ priv fn tapFilter(dp:UltraDp,mut g:UDraw,mut t:UTap,u:i64,v:i64)->u64 {
   t.y0=uWrap(cy,t.tile.height,t.tile.flags>>10)
   t.x1=uWrap(cx+1,t.tile.width,t.tile.flags)
   t.y1=uWrap(cy+1,t.tile.height,t.tile.flags>>10)
-  t.q=tapTexel(dp,mut g,t,t.x1,t.y0)
-  t.r=tapTexel(dp,mut g,t,t.x0,t.y1)
+  t.q=tapTexel(dp,mut g,t,t.x1,t.y0,1)
+  t.r=tapTexel(dp,mut g,t,t.x0,t.y1,2)
   t.cx=cx;t.cy=cy;t.have=1
  }
- if upper {if (t.have&2)==0 {t.p=tapTexel(dp,mut g,t,t.x0,t.y0);t.have|=2}}
- else if (t.have&4)==0 {t.s=tapTexel(dp,mut g,t,t.x1,t.y1);t.have|=4}
- if x==16 && y==16 && (dp.other&4096)!=0 {return uAverage(t.p,t.q,t.r,tapTexel(dp,mut g,t,t.x1,t.y1))}
+ if upper {if (t.have&2)==0 {t.p=tapTexel(dp,mut g,t,t.x0,t.y0,0);t.have|=2}}
+ else if (t.have&4)==0 {t.s=tapTexel(dp,mut g,t,t.x1,t.y1,3);t.have|=4}
+ if x==16 && y==16 && (dp.other&4096)!=0 {return uAverage(t.p,t.q,t.r,tapTexel(dp,mut g,t,t.x1,t.y1,3))&0xffffffff}
  let p=if upper {t.p} else {t.s}
  let a=if upper {x} else {32-y}
  let b=if upper {y} else {32-x}

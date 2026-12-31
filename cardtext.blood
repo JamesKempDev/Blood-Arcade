@@ -74,11 +74,25 @@ Tap tap(int id) {
  t.sy=int(t.flags>>10&15u);if (t.sy>10) t.sy-=16;
  return t;
 }
-uint texel(Tap t,uint x,uint y) {
+// Bit by bit the same as tPicked: a palette holds each colour four times.
+uint picked(uint index,uint lane) {
+ uint p=2048u+8u*(index&255u)+2u*lane;
+ uint c=byteAt(p)<<8|byteAt(p+1u);
+ if (is(21)) return (c>>8)*0x01010100u+(c&255u);
+ return five(c)<<8|(c&1u)*255u;
+}
+bool differs;
+uint texel(Tap t,uint x,uint y,uint lane) {
  uint depth=t.desc>>19&3u,fmt=t.desc>>21&7u;
  bool split=depth==3u||depth==2u&&fmt==1u;
  uint a=((((t.desc&511u)+y*(t.desc>>9&511u))*8u+(depth==3u?2u*x:split?x:(x<<depth)>>1))^((y&1u)*4u))&(split?2047u:4095u);
  uint hi=byteAt(a);
+ if (is(20)&&(depth<2u||fmt!=1u)) {
+  uint n=depth>=1u?hi:(t.flags>>20&15u)*16u+(hi>>((1u-(x&1u))*4u)&15u);
+  uint p=mem+((2048u+8u*(n&255u))>>2);
+  differs=J[p]!=J[p+1u]||(J[p]&65535u)!=J[p]>>16;
+  return picked(n,lane);
+ }
  if (depth==3u) return hi<<24|byteAt(a|1u)<<16|byteAt(a|2048u)<<8|byteAt(a|2049u);
  if (depth==2u) {
   if (fmt==1u) return byteAt(a&2046u)<<24|byteAt(a|1u)<<16|byteAt(a|2048u)*257u;
@@ -88,16 +102,10 @@ uint texel(Tap t,uint x,uint y) {
  }
  uint n=depth==1u?hi:hi>>((1u-(x&1u))*4u)&15u;
  uint index=depth==1u?n:(t.flags>>20&15u)*16u+n;
- if (is(20)) {
-  uint p=2048u+8u*(index&255u);
-  uint c=byteAt(p)<<8|byteAt(p+1u);
-  if (is(21)) return (c>>8)*0x01010100u+(c&255u);
-  return five(c)<<8|(c&1u)*255u;
- }
  if (fmt==2u) return index*0x01010101u;
  if (fmt==3u) {
   if (depth==1u) return (n>>4)*0x11111100u+(n&15u)*17u;
-  return ((n>>1)*255u/7u)*0x01010100u+(n&1u)*255u;
+  return ((n>>1)*73u>>1)*0x01010100u+(n&1u)*255u;
  }
  return (depth==1u?n:n*17u)*0x01010101u;
 }
@@ -105,25 +113,34 @@ uint wrap(int p,int size,uint mode) {
  int mask=int(mode>>4&15u);
  if (mask==0||(mode&512u)!=0u) {
   if (p<0) return 0u;
-  if (p>=size) return uint(size-1);
+  if (p>=size) p=size-1;
  }
  if (mask==0) return uint(p);
  int period=1<<mask;
  if ((mode&256u)!=0u&&(p&period)!=0) return uint((period-1)^(p&(period-1)));
  return uint(p&(period-1));
 }
-int64_t space(int v,int origin,int shift) {return (shift>=0?int64_t(v>>shift):int64_t(v)<<(-shift))-int64_t(origin);}
+int64_t space(int v,int origin,int shift) {return int64_t(shift>=0?v>>shift:bitfieldExtract(v<<(-shift),0,16))-int64_t(origin);}
 ivec4 point(Tap t,int u,int v) {
- return apart(texel(t,wrap(int(space(u,t.left,t.sx)>>5),t.width,t.flags),wrap(int(space(v,t.top,t.sy)>>5),t.height,t.flags>>10)));
+ int64_t sx=space(u,t.left,t.sx),sy=space(v,t.top,t.sy);
+ uint tx=wrap(int(sx>>5),t.width,t.flags),ty=wrap(int(sy>>5),t.height,t.flags>>10);
+ differs=false;
+ ivec4 p=apart(texel(t,tx,ty,0u));
+ if (!differs) return p;
+ int x=int(sx)&31,y=int(sy)&31;
+ bool upper=x+y<=32;
+ if (!upper) p=apart(texel(t,tx,ty,3u));
+ int a=upper?x:32-y,b=upper?y:32-x;
+ return (p*(32-a-b)+apart(texel(t,tx,ty,1u))*a+apart(texel(t,tx,ty,2u))*b+16)>>5;
 }
 ivec4 filtered(Tap t,int u,int v) {
  int64_t sx=space(u,t.left,t.sx),sy=space(v,t.top,t.sy);
  int cx=int(sx>>5),cy=int(sy>>5),x=int(sx)&31,y=int(sy)&31;
  bool upper=x+y<=32;
  uint x0=wrap(cx,t.width,t.flags),y0=wrap(cy,t.height,t.flags>>10),x1=wrap(cx+1,t.width,t.flags),y1=wrap(cy+1,t.height,t.flags>>10);
- ivec4 q=apart(texel(t,x1,y0)),r=apart(texel(t,x0,y1));
- ivec4 p=upper?apart(texel(t,x0,y0)):apart(texel(t,x1,y1));
- if (x==16&&y==16&&is(19)) return (p+q+r+apart(texel(t,x1,y1))+2)>>2;
+ ivec4 q=apart(texel(t,x1,y0,1u)),r=apart(texel(t,x0,y1,2u));
+ ivec4 p=upper?apart(texel(t,x0,y0,0u)):apart(texel(t,x1,y1,3u));
+ if (x==16&&y==16&&is(19)) return (p+q+r+apart(texel(t,x1,y1,3u))+2)>>2;
  int a=upper?x:32-y,b=upper?y:32-x;
  return (p*(32-a-b)+q*a+r*b+16)>>5;
 }
@@ -132,6 +149,20 @@ ivec4 film(ivec4 t) {
  return ivec4(l+((factor(int(J[st+16u]))*v+64)>>7),l+((factor(int(J[st+17u]))*u+factor(int(J[st+18u]))*v+64)>>7),l+((factor(int(J[st+19u]))*u+64)>>7),l)&511;
 }
 ivec4 src[21];
+void level(int size,int id,int top,inout int near,inout int far) {
+ int n=0;
+ bool close=size<32,sharp=is(23),detail=is(24);
+ while (size>>n>=64) n++;
+ bool last=n>=top;
+ int share=size<<3>>n&255,least=max(size,int(J[st+3u]>>8));
+ if (close&&sharp) share=(least*8+256)&511;
+ else if (close&&detail) share=least*8;
+ else if (!sharp&&!detail) {if (last) share=255; else if (close) share=0;}
+ if (last) n=top;
+ near=id+n+(detail&&!close?1:0);
+ far=(close?detail||sharp&&top>0:!last)?near+1:near;
+ src[14]=ivec4(share);
+}
 ivec4 cycle(uint m,uint n) {
  ivec4 d=src[m>>15&31u];
  ivec3 rgb=d.rgb;
@@ -140,7 +171,7 @@ ivec4 cycle(uint m,uint n) {
   ivec4 a=src[m&31u],c=src[m>>10&31u];
   uint cs=m>>10&31u;
   int k=c.a;
-  if (cs>=8u&&cs<18u&&form<3u&&((a.r|a.g|a.b|(form==1u?0:d.r|d.g|d.b))&256)==0&&k<=256) {
+  if (cs>=8u&&cs<18u&&form<3u&&((a.r|a.g|a.b|(form==1u?0:d.r|d.g|d.b))&256)==0&&k<256) {
    rgb=((form==1u?a.rgb*k:a.rgb*k+d.rgb*(256-k))+128)>>8&255;
   } else if (form==1u&&((a.r|a.g|a.b|c.r|c.g|c.b)&256)==0) rgb=(a.rgb*c.rgb+128)>>8;
   else {
@@ -152,7 +183,12 @@ ivec4 cycle(uint m,uint n) {
  if ((m>>22&1u)==0u) alpha=mixed(src[n&31u].a,src[n>>5&31u].a,src[n>>10&31u].a,alpha);
  return ivec4(rgb,alpha);
 }
-int key(int v,uint width) {int n=factor(v);return clamp(int(width)-abs(n),0,255);}
+int key(int a,int b,int c,int d,uint width) {
+ int n=(side(a)-side(b))*factor(c)+side(d)*256+128;
+ if (n>0&&(n&15)==8) n-=16;
+ return int(width)*16-abs(n);
+}
+int less(int v,int mine,int other) {return (mine>other?v>>(mine-other):v)&28;}
 ivec3 weigh(ivec3 p,int a,ivec3 m,int b) {return (p*a+m*b)>>5&255;}
 ivec3 share(ivec3 p,int a,ivec3 m,int b) {int n=a+b;return n==0?p:(p*a+m*b)/n&255;}
 void main() {
@@ -215,7 +251,7 @@ void main() {
   bool block=(ty>>4&1u)!=0u&&scale>1,textured=(ty>>2&1u)!=0u,shaded=(ty>>1&1u)!=0u;
   uint levels=ty>>8&15u;
   int turn=(ty&1u)!=0u?1:-1;
-  bool lod=textured&&kind!=2u&&is(18)&&levels>0u;
+  bool lod=textured&&kind!=2u&&is(18);
   bool filters=textured&&kind!=2u&&is(17);
   int from=max(least>>3,word(60u));
   int n=xx-from;
@@ -235,9 +271,11 @@ void main() {
   deep=clamp(deep,0,262143);
   uint mode=modes&3u;
   int dz=word(57u);
+  int steep=15,slope=int(J[at+56u]&15u);
   bool nearer=true,farther=true,front=true,parted=false;
   if (is(0)) {
    int old=depthOpen(deepHave>>4&16383u);
+   steep=int(deepHave&15u);
    int behind=max(1<<(deepHave&15u),16>>(deepHave>>15&7u));
    int gap=max(behind,dz)<<3;
    bool empty=old>=0x3ffff;
@@ -273,6 +311,11 @@ void main() {
    int64_t tv=wide(23u)+wide(39u)*dl+((wv*dx)>>8)+int64_t(k)*wv;
    int su=int(tu>>16),sv=int(tv>>16);
    int near=id,far=id+1;
+   if ((ty>>3&1u)!=0u&&lod) {
+    int a=max(pace(turn*(int((tu+wu)>>16)-su)),pace(turn*(int((tv+wv)>>16)-sv)));
+    int b=max(pace(int((tu+wide(46u))>>16)-su),pace(int((tv+wide(47u))>>16)-sv));
+    level(max(a,b),id,int(levels),near,far);
+   }
    if ((ty>>3&1u)==0u) {
     int64_t tw=wide(24u)+wide(40u)*dl+((ww*dx)>>8)+nl*ww;
     ivec2 w=part(int(tw>>16));
@@ -281,18 +324,7 @@ void main() {
      ivec2 nw=part(int((tw+ww)>>16)),dw=part(int((tw+wide(48u))>>16));
      int a=max(pace(turn*(place(int((tu+wu)>>16),nw)-su)),pace(turn*(place(int((tv+wv)>>16),nw)-sv)));
      int b=max(pace(place(int((tu+wide(46u))>>16),dw)-su),pace(place(int((tv+wide(47u))>>16),dw)-sv));
-     uint size=uint(max(a,b)),level=0u,share=0u,finest=J[st+3u]>>8;
-     bool close=size<32u;
-     if (close) {
-      if (is(23)) share=(size*8u+256u)&511u;
-      else if (is(24)) share=max(size,finest)*8u;
-     } else {
-      while (level<levels&&size>>level>=64u) level++;
-      share=level<levels||size>>level<64u?((size<<3)>>level)&255u:255u;
-     }
-     near=id+int(level)+(is(24)&&!close?1:0);
-     far=level<levels||is(24)?near+1:near;
-     src[14]=ivec4(int(share));
+     level(max(a,b),id,int(levels),near,far);
     }
    }
    ivec4 t0=filters?filtered(tap(near),su,sv):point(tap(near),su,sv);
@@ -329,18 +361,19 @@ void main() {
    color=cycle(J[st+22u],J[st+23u]);
   }
   if (is(12)) {
-   int least=min(min(key(color.r,J[st+13u]),key(color.g,J[st+14u])),key(color.b,J[st+15u]));
-   color=ivec4(src[J[st+22u]&31u].rgb,least);
+   uint m=J[st+22u];
+   ivec4 a=src[m&31u],b=src[m>>5&31u],c=src[m>>10&31u],d=src[m>>15&31u];
+   int least=min(min(key(a.r,b.r,c.r,d.r,J[st+13u]),key(a.g,b.g,c.g,d.g,J[st+14u])),key(a.b,b.b,c.b,d.b,J[st+15u]));
+   color=ivec4(a.rgb,clamp(least,0,255));
   }
   color=ivec4(hold(color.r),hold(color.g),hold(color.b),hold(color.a));
   int alpha=color.a,cover=count,judged=!is(13)&&is(14)?hold(src[0].a):color.a;
   if (is(7)) {
-   alpha=((alpha==255?256:alpha)*count+4)>>3;
-   cover=alpha>>5;
-   alpha=min(alpha,255);
-  }
-  if (is(8)&&!is(7)) alpha=count==8?255:count*32;
-  else if (is(8)) alpha=cover>=8?255:cover*32;
+   int part=((alpha==255?256:alpha)*count+4)>>3;
+   cover=part>>5;
+   if (is(8)) alpha=min(part,255);
+  } else if (is(8)) alpha=count==8?255:count*32;
+  if (is(8)) judged=alpha;
   if (veil!=3u&&!is(8)) {
    int d;
    if (veil==2u) d=int(dice>>32)&7;
@@ -367,7 +400,8 @@ void main() {
    ivec3 p=p1==1u?under:p1==2u?blend.rgb:p1==3u?fog.rgb:color.rgb;
    ivec3 q=m1==1u?under:m1==2u?blend.rgb:m1==3u?fog.rgb:color.rgb;
    int a=a1==1u?fog.a>>3:a1==2u?shade.a>>3:a1==3u?0:alpha>>3;
-   int b=b1==1u?kept<<2:b1==2u?31:b1==3u?0:31-a;
+   if (b1==1u) a=less(a,slope,steep);
+   int b=b1==1u?less(kept<<2,steep,slope)|3:b1==2u?31:b1==3u?0:31-a;
    if (p1!=m1||b1!=0u) color.rgb=weigh(p,a,q,b+1);
   }
   uint p2=sel>>8&3u,a2=sel>>10&3u,m2=sel>>12&3u,b2=sel>>14&3u;
@@ -379,7 +413,8 @@ void main() {
    if (is(6)&&!over) final=q;
    else if (!(b2==0u&&a2==0u&&alpha==255)) {
     int a=a2==1u?fog.a>>3:a2==2u?shade.a>>3:a2==3u?0:alpha>>3;
-    int b=b2==1u?kept<<2:b2==2u?31:b2==3u?0:31-a;
+    if (b2==1u) a=less(a,slope,steep);
+    int b=b2==1u?less(kept<<2,steep,slope)|3:b2==2u?31:b2==3u?0:31-a;
     final=is(4)?weigh(p,a,q,b+1):share(p,a,q,b+1);
    }
   }
