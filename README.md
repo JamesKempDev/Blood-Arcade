@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.18 for Windows x64
+# Blood Arcade 0.21.7.19 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. The one exception are three small programs for the graphics card, which draw Nintendo 64 pictures with a higher resolution and have to be in the language of the card (GLSL). Without a suitable card the same work is done in Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -167,6 +167,8 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 2. Start with the defaults. Arrows control the D-pad, WASD the stick, X and Z the A and B buttons, Shift the Z trigger, Enter Start and Q / E the shoulders. The number keys 1–4 are C Up, Down, Left and Right. **F6** remaps them. On a controller use the left stick or D-pad, A, B, Start and the left trigger for Z.
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. The EEPROM size is chosen for you, but can be changed. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
+
+**0.21.7.19 chips that share the memory**. The memory of the Nintendo 64 has to renew its contents once for every line of the picture, and everyone who wants something from it waits for that moment. The main processor, transfers of the signal processor and the drawing chip now do. Filling and copying rectangles takes the time that was measured on consoles, the drawing chip says more precisely how far it has read its list, and a chip that a game starts begins at that very instruction. The first public version of Accu64 still gives the console's answer in all 173 exact checks and all 12 timing checks, and 20 more tests of its much larger current version pass.
 
 **0.21.7.18 cartridge speed and finer timing**. Nintendo 64 games now load from the cartridge at the speed that the cartridge asks for, piece by piece, where the data used to be there at once. Loading can therefore take a moment longer, as on the console. The time for reading and writing memory is closer to the measured one, the picture output can be switched off and on like the real one, and a number of rare instructions behave correctly. The first public version of Accu64 still gives the console's answer in all 173 exact checks and all 12 timing checks, and 79 more tests of its much larger current version pass.
 

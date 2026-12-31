@@ -114,3 +114,62 @@ test "N64 fourth vector control register, odd stores and missing instructions" {
   assert ((t.cp[13]>>2)&31)==10
  }
 }
+test "N64 renewal of the memory holds up those who want it" {
+ // A line that is due while the memory renews itself waits for the end.
+ let c=UFetch{timed:true,k:100,renew:90}
+ uRenew(mut c)
+ assert c.k==90+U_RENEW && c.renew==U_NEVER
+ // One that comes first is finished before it.
+ let c=UFetch{timed:true,k:80,renew:90}
+ uRenew(mut c)
+ assert c.k==80
+ uRenewed(mut c)
+ assert c.renewed==80+U_HOLD+U_RENEW
+ // Who does not need the memory never waits.
+ let c=UFetch{timed:true,k:100,renew:90}
+ uPayRead(mut c,0x4300000,0xffffffff8c880000)
+ assert c.k<90+U_RENEW
+ // Once for each line of the picture, and never when it is switched off.
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ let line=uLine(s)
+ assert uRenewing(s,0,line-1)==0 || uRenewing(s,0,line-1)==U_RENEW/2
+ assert uRenewing(s,0,4*line)>=4*(U_RENEW/2) && uRenewing(s,0,4*line)<=5*(U_RENEW/2)
+ s.ticks=s.time.rowFrom+10*line+1000
+ assert uStood(s,900)==0 && uStood(s,1010)==U_RENEW/2 && uStood(s,1000+line+500)==U_RENEW/2*2
+ uRenewals(s,mut c)
+ assert c.renew==(line-1000)*2
+ s.io[ureg(0x4700010)]=0
+ uRenewals(s,mut c)
+ assert c.renew==U_NEVER && uRenewing(s,0,9*line)==0 && uStood(s,9*line)==0
+}
+test "N64 registers of the memory chips and of their interface" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ // The chips only answer in the mode that names the upper half.
+ assert uread(s,0xa3f00000)==0
+ s.time.mode|=0x200
+ assert uread(s,0xa3f00000)==0xb4190010
+ s.time.mode&=0xfffffdff
+ // Writing clears the note of an error, and two places only answer.
+ uwrite(mut s,0xa4700018,1)
+ assert (uread(s,0xa4700018)&7)==0
+ uwrite(mut s,0xa4700014,0)
+ assert uread(s,0xa4700014)==15
+}
+test "N64 a slice of the processor ends when a chip is started" {
+ // Two stores, the second one starts a transfer, and a loop after them.
+ let s=costCpu([0x3c0ca404,0xad800000,0xad800004,0xad800008,0x25290001,0x25290001,0x25290001,0x25290001])
+ let c=uTake(s)
+ c.timed=true;c.cuts=true
+ uRun(mut s,mut c,2000)
+ assert c.ran<2000 && s.time.spNow==0 && s.pc<0xffffffff80004020
+ // Without a chip nothing ends it early.
+ let s=costCpu([0x25290001,0x25290001])
+ let c=uTake(s)
+ c.timed=true;c.cuts=true
+ uRun(mut s,mut c,40)
+ assert c.ran==40
+ // Filling takes a time for each line and one for its bytes.
+ assert dpPlain(2,320)==345+1280*116/100 && dpPlain(1,320)==345+640*116/100
+}

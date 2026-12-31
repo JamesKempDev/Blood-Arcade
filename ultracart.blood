@@ -154,5 +154,17 @@ priv fn uPort(a:u64)->u64 {
 // The memory's own registers answer while a program asks for them. Of these
 // only the kind of the chip is known here.
 priv fn uChipWord(s:Ultra,a:u64)->u64 {
- if a>=0x3f00000 && a<0x4000000 && (s.time.mode&0x200)!=0 && (a&0x3ff)==0 {0xb4190010} else {0}
+ if a<0x3f00000 || (s.time.mode&0x200)==0 {return 0}
+ // Four chips of two megabytes. The upper half of the place speaks to all.
+ let chip=if (a&0x80000)!=0 {0} else {(a>>10)&511}
+ if chip>3 {return 0}
+ let i=(a&63)>>2
+ if i==0 {0xb4190010} // Its kind.
+ else if i==1 {chip<<27} // Where in the memory it lies.
+ else if i==2 {0x28381808} // Its delays.
+ else if i==3 {0x060080c0} // It sets its own current.
+ else if i==5 {0x80200} // The next row to be renewed.
+ else if i==6 {0x101c0a04} // How long a row takes to open and close.
+ else if i==9 {0x500} // Who made it.
+ else {0}
 }
