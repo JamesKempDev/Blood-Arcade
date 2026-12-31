@@ -1,0 +1,153 @@
+namespace orbit
+
+// Private, headless native-resolution measurements. No input, persistent
+// storage, host audio or display. Timing excludes loading and output hashes.
+@derive(std.Json)
+priv struct Bench64 {
+ version:str="0.21.7.21",mode:str="",status:str="Boot failed",workers:u64=1,
+ warmup:u64=0,frames:u64=0,hz:u64=60,meanUs:u64=0,p50Us:u64=0,p95Us:u64=0,p99Us:u64=0,
+ worstUs:u64=0,overBudget:u64=0,fps:u64=0,slowestPercentFps:u64=0,
+ processUs:u64=0,wallUs:u64=0,peakWorkingSetKiB:u64=0,
+ coreUs:u64=0,flushUs:u64=0,videoUs:u64=0,finishUs:u64=0,
+ skipped:u64=0,shortFrames:u64=0,trims:u64=0,reserved:u64=0,
+ video:u64=0,audio:u64=0
+}
+priv fn benchStats(mut b:Bench64,mut ns:Vec<u64>) {
+ let n=ns.len()
+ if n==0 {return}
+ ns.sort_by { x,y => if x<y {.Less} else if x>y {.Greater} else {.Equal} }
+ let sum:u64=0
+ let tail:u64=0
+ let slow=(n+99)/100
+ for i in 0..n {
+  sum+=ns[i]
+  if i>=n-slow {tail+=ns[i]}
+  if ns[i]>1000000000/b.hz {b.overBudget+=1}
+ }
+ b.frames=n;b.meanUs=sum/n/1000
+ b.p50Us=ns[(n-1)/2]/1000;b.p95Us=ns[(95*n-1)/100]/1000
+ b.p99Us=ns[(99*n-1)/100]/1000;b.worstUs=ns[n-1]/1000
+ if sum>0 {b.fps=n*1000000000/sum}
+ if tail>0 {b.slowestPercentFps=slow*1000000000/tail}
+}
+
+// An optional diagnostic pass interleaves timers with the serial frame
+// boundaries. Keep the production path free of probes. 'core' also includes
+// inline drawing, RSP, DMA and scheduling. 'flush' is deferred drawing only.
+@derive(Copy)
+priv struct BenchParts {core:u64=0,flush:u64=0,video:u64=0,finish:u64=0}
+priv fn benchParts(mut s:Ultra,mut p:BenchParts) needs {Win} {
+ let start=preciseTime()
+ largeCatch(mut s)
+ let f=uBegin(mut s)
+ loop {
+  let again=ultraSome(mut s,mut f)
+  let at=preciseTime()
+  p.core+=at-start
+  xFlush(mut s)
+  start=preciseTime()
+  p.flush+=start-at
+  if !again {break}
+ }
+ uGive(mut s,f.fetch);s.time.over=f.fetch.k;s.time.queue=f.fetch.queue
+ let a=preciseTime()
+ p.core+=a-start
+ ultraVideo(mut s)
+ let b=preciseTime()
+ p.video+=b-a
+ uFinish(mut s)
+ p.finish+=preciseTime()-b
+}
+priv fn benchNs(t:u64,freq:u64)->u64 {
+ t/freq*1000000000+t%freq*1000000000/freq
+}
+priv fn benchRun(data:Vec<u8>,mode:str,n:u64,warm:u64)->Bench64 needs {Win,std.tasks.Tasks} {
+ let b=Bench64{mode:mode.clone(),warmup:warm}
+ let s=Ultra{}
+ if !loadUltra(mut s,data) {return b}
+ s.exact=mode!="quick"
+ if s.pal {b.hz=50}
+ if mode=="crew" {b.workers=std.tasks.Tasks.width();if b.workers>6 {b.workers=6}}
+ let frequency=[0u64]
+ if Win.frequency(mut frequency)==0 || frequency[0]==0 {b.status="No timer";return b}
+ let freq=frequency[0]
+ let parts=BenchParts{}
+ let ns=Vec.new<u64>()
+ let begin:u64=0
+ let cpu:u64=0
+ let before=UltraMetrics{}
+ b.status="Complete"
+ for i in 0..warm+n {
+  if i==warm {parts=BenchParts{};before=s.metrics;cpu=processWork();begin=preciseTime()}
+  let start=preciseTime()
+  if mode=="crew" {ultraFrameCrew(mut s)}
+  else if mode=="parts" {benchParts(mut s,mut parts)}
+  else {ultraFrame(mut s)}
+  let elapsed=preciseTime()-start
+  if s.bad {b.status="Fault at frame ${i+1}";break}
+  if i>=warm {ns.push(benchNs(elapsed,freq))}
+  b.video=(b.video*65599+pictureStamp(s.pixels,1))&0xffffffff
+  b.audio=(b.audio*65599+soundStamp(s.pcm))&0xffffffff
+ }
+ if begin!=0 {
+  b.wallUs=benchNs(preciseTime()-begin,freq)/1000
+  let end=processWork()
+  if end>=cpu && cpu>0 {b.processUs=(end-cpu)/10}
+ }
+ let memory=Vec.filled<u64>(10,0)
+ if Win.benchMemory(Win.process(),mut memory,80)!=0 {b.peakWorkingSetKiB=memory[1]/1024}
+ b.shortFrames=s.metrics.shortFrames-before.shortFrames;b.skipped=s.metrics.skipped-before.skipped
+ b.trims=s.metrics.overruns-before.overruns;b.reserved=s.metrics.reserved-before.reserved
+ benchStats(mut b,mut ns)
+ if b.frames>0 && mode=="parts" {
+  b.coreUs=benchNs(parts.core,freq)/b.frames/1000;b.flushUs=benchNs(parts.flush,freq)/b.frames/1000
+  b.videoUs=benchNs(parts.video,freq)/b.frames/1000;b.finishUs=benchNs(parts.finish,freq)/b.frames/1000
+ }
+ b
+}
+priv fn bench64(args:Vec<str>) needs {Win,std.sys.Fs,std.tasks.Tasks} fails {std.sys.IoError} {
+ std.sys.Fs.make_dir_all("Regression")?
+ let path="Regression/bench64.json"
+ writeRun(path,"{\"status\":\"Incomplete\"}")?
+ let mode=if args.len()>1 {args[1].clone()} else {"exact"}
+ let n=if args.len()>2 {args[2].parse_u64() ?? 0} else {600u64}
+ let warm=if args.len()>3 {args[3].parse_u64() ?? 36001} else {60u64}
+ if n<1 || n>36000 || warm>36000 || args.len()>5 || !(mode=="quick" || mode=="exact" || mode=="parts" || mode=="crew") {
+  writeRun(path,"{\"status\":\"Use --bench64 quick|exact|crew|parts frames warmup [cartridge]\"}")?
+  return
+ }
+ let data=if args.len()==5 {cartridgeAt(args[4]).data} else {ultraDemo()}
+ writeRun(path,std.json.encode(benchRun(data,mode,n,warm)))?
+}
+test "bench64 uses nearest ranks and the slowest one percent mean" {
+ let b=Bench64{}
+ let a=Vec.new<u64>()
+ for i in 0..101 {a.push((101-i)*1000000)}
+ benchStats(mut b,mut a)
+ assert b.frames==101 && b.meanUs==51000 && b.p50Us==51000 && b.p95Us==96000 && b.p99Us==100000
+ assert b.overBudget==85 && b.worstUs==101000 && b.slowestPercentFps==9 && b.fps==19
+ assert benchNs(10000001,10000000)==1000000100
+}
+test "bench64 stage timers preserve the exact frame and sound" {
+ provide {Win} {
+  let a=Ultra{}
+  assert loadUltra(mut a,ultraDemo())
+  a.exact=true
+  let b=a.clone()
+  let p=BenchParts{}
+  for _ in 0..3 {
+   ultraFrame(mut a);benchParts(mut b,mut p)
+   assert !a.bad && !b.bad && a.pixels==b.pixels && a.pcm==b.pcm && a.pc==b.pc && a.ticks==b.ticks
+  }
+ }
+}
+
+test "bench64 warmup contributes to checksums but not phase times" {
+ provide {std.Unsafe} {provide {Win,std.tasks.PoolTasks} {
+  let b=benchRun(ultraDemo(),"parts",2,20)
+  let a=benchRun(ultraDemo(),"exact",22,0)
+  assert b.status=="Complete" && b.frames==2 && a.frames==22
+  assert b.video==a.video && b.audio==a.audio
+  assert b.coreUs+b.flushUs+b.videoUs+b.finishUs<=b.meanUs
+ }}
+}

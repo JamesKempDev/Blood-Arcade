@@ -8,6 +8,7 @@ priv extern service Win {
  fn joinChild(h:u64,ms:u32)->u32 = "WaitForSingleObject"
  fn stopChild(h:u64,status:u32)->i32 = "TerminateProcess"
  fn releaseHandle(h:u64)->i32 = "CloseHandle"
+ fn benchMemory(h:u64,@ptr mut counters:[u64],size:u32)->i32 = "K32GetProcessMemoryInfo"
  fn process()->u64 = "GetCurrentProcess"
  fn times(h:u64,@ptr mut born:[u64],@ptr mut endTime:[u64],@ptr mut kernel:[u64],@ptr mut user:[u64])->i32 = "GetProcessTimes"
  fn monitor(h:u64,flags:u32)->u64 = "MonitorFromWindow"
@@ -355,7 +356,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
     if j==6 {toggleDemos(mut a)}
    }
   }
-  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.21.7.20      Windows x64")
+  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.21.7.21      Windows x64")
   return -1
  }
  if a.details {
@@ -823,6 +824,8 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.task
   regressionCommand(args)?
   return
  }
+ if !args.is_empty() && args[0]=="--bench64" {bench64(args)?;return}
+ if !args.is_empty() && args[0]=="--accuracy64" {accuracy64(args)?;return}
  if !args.is_empty() && args[0]=="--card-check" {cardCheck()?;return}
  std.sys.Fs.make_dir_all("Games")?
  std.sys.Fs.make_dir_all("Saves")?
@@ -864,7 +867,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.task
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.7.20  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.7.21  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
