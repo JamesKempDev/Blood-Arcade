@@ -779,6 +779,10 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - Pictures below 256 dots a line, with 8 bits, or that the program writes itself have no copy. No copy gets more than 1360 dots a line, so a game that already draws 640 stops at 2x (largeScale).
 - largeOpen finds the copy for what the video output shows and makes s.wide with 320 times 2, 3 or 4 dots. Snapshots, slots and previews hold a 640 dot version (largeShrunk, shotPicture). After loading, the first picture is coarse until it is drawn again.
 - s.pace counts quarters. uRun gets more instructions for the same ticks, spRun more units, and dpBusy shorter times. Count, transfers, sound and the picture keep real time. s.ahead counts instructions, uAhead turns them into ticks. The usual route is sped up only on the processors, as its drawing takes no time.
+- Ran headless with games lent by the user, whose copies were deleted. Ask again for any other game. GoldenEye 007, Super Mario 64, Ocarina of Time, Banjo-Kazooie, Paper Mario, Majora's Mask, Star Fox 64 and Perfect Dark for 1,200 frames at 3x: the memory at the end was the same byte for byte as at 1x. These, Yoshi's Story and Banjo-Tooie looked right in the stills seen. A thin dashed line showed at the frame of a picture in Star Fox 64, where two shapes no longer hide their seam.
+- At 200% nine of them ran 2,100 frames without a fault. GoldenEye 007 made 1,319 new pictures against 901. The others gained 0 to 15% in these scenes, as most wait for the screen.
+- Cost on the build machine with four threads, Majora's Mask over 700 frames: 7.6 ms at 1x, 19.9 at 2x and 34.8 at 3x. It is nearly all pixel work in xDraw and spreads over up to 16 threads. The profile for the Windows build is ultra10, the one of 0.21.7.9 with runs of the generated scene added.
+- 374 of the 375 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures, and both switches were used there in Ion Run. No sound was heard, and nothing ran on a real graphics card.
 
 ## Local data and releases
 
