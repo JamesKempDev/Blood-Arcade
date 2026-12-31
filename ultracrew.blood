@@ -199,7 +199,7 @@ priv fn xBlock(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,a:u64,b:u64,c
  for line in y0*n..y1*n {
   if x1<=x0 || !xOwns(w,line) {continue}
   let y=line/n
-  w.cost+=(x1-x0)*(if !fills {5u64} else if w.dp.size==3 {5} else {3})
+  w.cost+=dpPlain(w.dp.size,x1-x0)
   let row=xAt(w,line)*w.wide
   if x0==0 && x1*n==w.wide && fills {w.heldC[line]=3} else {xFetch(ram,hidden,mut w,line,false);w.heldC[line]=3}
   if fills {

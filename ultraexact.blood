@@ -690,6 +690,6 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
    if m.zWrite {w.z[zAt]=((depthPack(deep.to_u64())<<4)|slope).to_u32();w.heldZ[y]=3}
   }
   let across=(to-from).to_u64()
-  w.cost+=if kind>1 {across*5} else {dpSpan(rate,across,((to-1)>>3).to_u64()-(from>>3).to_u64()+1,groups)}
+  w.cost+=if kind>1 {dpPlain(w.dp.size,across)} else {dpSpan(rate,across,((to-1)>>3).to_u64()-(from>>3).to_u64()+1,groups)}
  }
 }

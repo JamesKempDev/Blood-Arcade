@@ -19,14 +19,39 @@ priv const U_WAIT:u64=25
 priv const U_TURN:u64=11
 priv const U_CODE_LINE:u64=44
 priv const U_POST:u64=16
+// With every line of the picture output the memory renews a row in each of its
+// chips. Nobody else is served meanwhile.
+priv const U_RENEW:u64=81
+priv const U_HOLD:u64=18
+priv const U_NEVER:u64=1<<62
 @inline
 priv fn uPay(mut c:UFetch,n:u64) {if c.timed {c.k+=n}}
 // Memory first takes what is left in the write buffer.
 priv fn uDrain(mut c:UFetch) {if c.queue>c.k {c.k=c.queue}}
+// Whoever has just been let in keeps the memory for a while. The renewal
+// begins after that at the earliest.
+@inline
+priv fn uRenew(mut c:UFetch) {
+ if c.k>=c.renew {uRenewed(mut c)}
+ if c.k<c.renewed {c.k=c.renewed}
+ c.hold=c.k+U_HOLD
+}
+priv fn uRenewed(mut c:UFetch) {
+ c.renewed=(if c.hold>c.renew {c.hold} else {c.renew})+U_RENEW
+ c.renew=U_NEVER
+}
+// Where the next renewal begins, in cycles from now on.
+priv fn uRenewals(s:Ultra,mut c:UFetch) {
+ c.renew=U_NEVER
+ if (s.io[ureg(0x4700010)]&0x20000)==0 {return}
+ let line=uLine(s)
+ c.renew=(line-(s.ticks-s.time.rowFrom)%line)*s.pace/2
+}
 priv fn uPayLine(mut c:UFetch,p:u64,storing:bool,changed:bool) {
  if !c.timed {return}
  uDrain(mut c)
  if c.quiet>c.k {c.k=c.quiet}
+ uRenew(mut c)
  let near=uOpen(mut c,p) && !changed
  let at=(2*(c.beat+c.k)+2)/3*3
  let n=if near {U_LINE} else {U_LINE_FAR}
@@ -57,17 +82,24 @@ priv fn uOpen(mut c:UFetch,p:u64)->bool {
 }
 priv fn uPayCode(mut c:UFetch) {
  if !c.timed {return}
- uDrain(mut c)
+ uDrain(mut c);uRenew(mut c)
  c.k+=U_CODE_LINE
 }
 // A read past the caches, by its place.
 priv fn uPayRead(mut c:UFetch,p:u64,word:u64) {
  if !c.timed {return}
  uDrain(mut c)
- if p<0x3f00000 {let _=uOpen(mut c,p);c.last=c.k+32+U_IDLE}
+ if p<0x3f00000 {uRenew(mut c);let _=uOpen(mut c,p);c.last=c.k+32+U_IDLE}
  // The other chips answer with their own clock, which has two beats to three
  // cycles.
- c.k+=if p<0x3f00000 {if (c.beat+c.k)%3==1 {31} else {32}} else if (p>>20)==0x43 {if (c.beat+c.k)%3==1 {10} else {11}} else if p<0x5000000 {21+(if (c.beat+c.k)%3==0 {1} else {0})} else if p<0x1fc00000 || p>=0x1fd00000 {word} else {2959}
+ c.k+=if p<0x3f00000 {if (c.beat+c.k)%3==1 {31} else {32}} else if p<0x4000000 {if (c.beat+c.k)%3==1 {31} else {32}} else if (p>>20)==0x43 {if (c.beat+c.k)%3==1 {10} else {11}} else if p<0x4040000 {27+(if (c.beat+c.k)%3==0 {1} else {0})} else if p<0x5000000 {21+(if (c.beat+c.k)%3==0 {1} else {0})} else if p<0x1fc00000 || p>=0x1fd00000 {word} else {2959}
+}
+// An instruction from the memory of the signal processor.
+priv fn uPayFetch(mut c:UFetch,p:u64,word:u64) {
+ if !c.timed || p>=0x4040000 {uPayRead(mut c,p,word);return}
+ uDrain(mut c)
+ let at=(c.beat+c.k+2)%3
+ c.k+=29-at
 }
 // A write past them. Four of them wait beside the processor.
 priv fn uPayWrite(mut c:UFetch) {

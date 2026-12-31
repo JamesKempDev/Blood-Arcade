@@ -414,8 +414,8 @@ test "N64 drawing takes time before it reports its end" {
  let s=rawTest()
  s.irq=0
  rawRun(mut s,[0xf7000000,0xffffffff,0xef300000,0,0xf64fc3bc,0,0xe9000000,0])
- assert s.time.sync && (s.irq&32)==0 && s.time.dp>14000 && s.time.dp<18000
- dpElapsed(mut s,14000)
+ assert s.time.sync && (s.irq&32)==0 && s.time.dp>32000 && s.time.dp<34500
+ dpElapsed(mut s,32000)
  assert (s.irq&32)==0
  dpElapsed(mut s,5000)
  assert (s.irq&32)!=0 && !s.time.sync && s.time.dp==0
@@ -525,10 +525,14 @@ test "N64 drawing chip says how far it is" {
  uwrite(mut s,0xa4100000,0x300000)
  uwrite(mut s,0xa4100004,0x300018)
  uwrite(mut s,0xa4100004,0x300020)
- // Both lists are taken, but the chip is still at the first.
- assert uread(s,0xa4100008)==0x300000 && (uread(s,0xa410000c)&0x760)==0x160
+ // The chip draws, but has read the short lists already.
+ assert uread(s,0xa4100008)==0x300020 && (uread(s,0xa410000c)&0x760)==0x160
+ // It is no more than 240 bytes ahead.
+ s.time.lists[1]=0x3000f8
+ assert uread(s,0xa4100008)==0x300000
+ s.time.lists[1]=0x300018
  dpElapsed(mut s,s.time.dp*3/4)
- assert uread(s,0xa4100008)==0x300018
+ assert uread(s,0xa4100008)==0x300020
  uwrite(mut s,0xa4100000,0x310000)
  assert (uread(s,0xa410000c)&0x600)==0x400
  uwrite(mut s,0xa4100004,0x310008)

@@ -34,7 +34,7 @@ pub struct UltraTimes {
  fresh:bool=false,
  // The cartridge port: what a transfer has left, how far it is, where the
  // next piece begins on both sides, and a word that is still on its way.
- piLeft:u64=0,piDone:u64=0,piTo:u64=0,piFrom:u64=0,piSkip:u64=0,piNow:u64=0,piRest:u64=0,piAt:u64=0,
+ cut:bool=false,piLeft:u64=0,piDone:u64=0,piTo:u64=0,piFrom:u64=0,piSkip:u64=0,piNow:u64=0,piRest:u64=0,piAt:u64=0,
  piLoads:bool=false,piHalf:bool=false,piShort:bool=false,restart:bool=false,rowOdd:u64=0,rowFrom:u64=0,place:u64=0,watched:bool=false,piFault:bool=false,io:u64=0,ioWord:u64=0,
  ai:u64=0,aiSize:u64=0,aiMore:u64=0,aiNext:u64=0
 }
@@ -78,6 +78,24 @@ priv fn spMarks(mut s:Ultra) {
  s.io[5]=if full {1} else {0}
  s.io[6]=if busy {1} else {0}
 }
+// What the renewals of the memory add to work that keeps it busy for so many
+// ticks and begins after some more. Each takes 54 steps of the chips.
+priv fn uRenewing(s:Ultra,after:u64,ticks:u64)->u64 {
+ if (s.io[ureg(0x4700010)]&0x20000)==0 {return 0}
+ let line=uLine(s)
+ let next=line-(s.ticks+uAhead(s)+after-s.time.rowFrom)%line
+ if ticks<=next {return 0}
+ // Lines go on while the work waits.
+ (1+(ticks-next)*2/(2*line-U_RENEW))*U_RENEW/2
+}
+// How long a transfer of so many ticks up to now has stood still for that.
+priv fn uStood(s:Ultra,gone:u64)->u64 {
+ if (s.io[ureg(0x4700010)]&0x20000)==0 {return 0}
+ let line=uLine(s)
+ let since=(s.ticks+uAhead(s)-s.time.rowFrom)%line
+ if since>=gone {return 0}
+ uSooner(since,U_RENEW/2)+(gone-since)/line*(U_RENEW/2)
+}
 priv fn spStart(mut s:Ultra,v:u64,read:bool) {
  let bytes=((v&4088)+8)*(((v>>12)&255)+1)
  // The addresses stay noted, so the next one without new ones begins there
@@ -85,7 +103,8 @@ priv fn spStart(mut s:Ultra,v:u64,read:bool) {
  s.io[0]=s.time.spMem&8184;s.io[1]=s.time.spRam&0xfffff8
  s.time.spTo=s.io[0];s.time.spFrom=s.io[1];s.time.spNow=v
  spTransfer(mut s,v,read)
- s.time.sp=6+bytes*3/32
+ let ticks=6+bytes*3/32
+ s.time.sp=ticks+uRenewing(s,0,ticks)
  s.time.spAll=s.time.sp
 }
 // How far the transfer has come: the places in both memories and the length
@@ -97,7 +116,10 @@ priv fn spCursor(s:Ultra,which:u64)->u64 {
  let n=(v&4088)+8
  let rows=((v>>12)&255)+1
  let skips=(v>>20)&4088
- let gone=s.time.spAll-s.time.sp
+ // A running program has counted the slice already.
+ let gone=s.time.spAll-s.time.sp+(if (s.io[4]&1)!=0 {uAhead(s)} else {0})
+ if gone>s.time.spAll {gone=s.time.spAll}
+ gone-=uStood(s,gone)
  let done=if gone>6 {(gone-6)*32/3} else {0}
  if done>=n*rows {done=n*rows-1}
  let row=done/n
@@ -191,7 +213,21 @@ priv fn dpHand(mut s:Ultra,from:u64,to:u64) {
  if s.time.lists.len()>=4096 {s.time.ends[4095]=s.time.asked;return}
  s.time.lists.push(from);s.time.ends.push(s.time.asked)
 }
-priv fn dpCurrent(s:Ultra)->u64 {if s.time.lists.is_empty() {s.io[34]} else {s.time.lists[0]}}
+// The chip reads its list up to 240 bytes ahead of what it draws. A short one
+// has been read long before it is finished.
+priv const DP_AHEAD:u64=240
+priv fn dpCurrent(s:Ultra)->u64 {
+ let n=s.time.lists.len()
+ if n==0 {return s.io[34]}
+ let from=s.time.lists[0]
+ let at=from
+ for i in 1..n+1 {
+  let to=if i<n {s.time.lists[i]} else {s.io[34]}
+  if to<at || to>from+DP_AHEAD {break}
+  at=to
+ }
+ at
+}
 // Bit 10: a start was written but no end yet. Bit 9: a new list waits for
 // the one before. Bits 5, 6 and 8 say that something is going on.
 // A new list may start: its place is only noted until its end is known.
@@ -263,17 +299,23 @@ priv fn dpRow(dp:UltraDp)->u64 {
 }
 // One line of a shape, in tenths of a step: at least a step for each pixel
 // and a few to begin, or what the memory needs for each eight pixels.
+// The measured times hold the renewals of the memory, which are counted for
+// themselves here (uRenewing).
 priv fn dpSpan(row:u64,pixels:u64,parts:u64,shown:u64)->u64 {
  let hide=if parts>shown {parts-shown} else {0}
  // The picture is being shown at the same time and takes its share.
- let memory=(DP_SHOWN[row]*shown*(if row>=4 {109u64} else {100})/100+DP_HIDDEN[row&15]*hide)/40
+ let memory=(DP_SHOWN[row]*shown*(if row>=4 {109u64} else {100})/100+DP_HIDDEN[row&15]*hide)*987/40000
  let least=pixels*(if (row&2)!=0 {20u64} else {10})+40
  if memory>least {memory} else {least}
 }
+// Filling and copying a line takes 34 steps and 1.85 for every eight bytes,
+// whatever the size of a pixel. That fits lines of 320 and of 512 dots that
+// were measured (Accu64, 386 and 1224 to 1229). In tenths of a step.
+priv fn dpPlain(size:u64,pixels:u64)->u64 {345+(pixels<<size)*116/100}
 // A first guess, as long as nobody knows what will be hidden.
 priv fn dpTicks(s:Ultra,pixels:u64)->u64 {
  let kind=(s.dp.other>>20)&3
- let tenths=if kind==3 {pixels*(if s.dp.size==3 {5u64} else {3})} else if kind==2 {pixels*5} else {pixels*DP_SHOWN[dpRow(s.dp)]/320}
+ let tenths=if kind>1 {dpPlain(s.dp.size,pixels)} else {pixels*DP_SHOWN[dpRow(s.dp)]/320}
  (tenths*3+20)/40
 }
 // Loading a texture. A block of 2 KB keeps the texture memory busy for 820
@@ -288,6 +330,7 @@ priv fn dpSettle(mut s:Ultra,tenths:u64) {
  let guess=s.time.guess
  s.time.guess=0
  let real=(tenths*3+20)/40
+ real+=uRenewing(s,if s.time.dp>guess {s.time.dp-guess} else {0},real)
  let was=s.time.asked
  if real>=guess {dpBusy(mut s,real-guess);dpMove(mut s,was);return}
  // At least a moment stays, in which the end is reported.

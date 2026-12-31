@@ -346,7 +346,7 @@ priv fn ustep(mut s:Ultra) {
 // k counts the cycles of a slice, queue is when the last waiting write is
 // done, quiet when a line on its way back has arrived, rows the open part of every
 // megabyte of the memory, last until when the memory counts as busy, and held the register that comes late.
-priv struct UFetch {timed:bool=false,beat:u64=0,k:u64=0,queue:u64=0,quiet:u64=0,rows:[u64;8]=[0;8],last:u64=0,held:u64=0,
+priv struct UFetch {timed:bool=false,beat:u64=0,k:u64=0,queue:u64=0,quiet:u64=0,rows:[u64;8]=[0;8],last:u64=0,renew:u64=U_NEVER,renewed:u64=0,hold:u64=0,cuts:bool=false,ran:u64=0,held:u64=0,
  mode:u64=0,wait:u64=1,tag:u64=0,base:u64=0,readTag:[u64;64]=[0;64],readBase:[u64;64]=[0;64],writeTag:[u64;64]=[0;64],writeBase:[u64;64]=[0;64],
  itag:[u32;512]=[0;512],code:[u32;4096]=[0;4096],dtag:[u32;512]=[0;512],data:[u32;2048]=[0;2048]}
 // What is remembered about pages holds for one kind of program only.
@@ -385,7 +385,7 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
  let turn=if (cache.mode&32)!=0 {4u64} else {0}
  let addr=cache.base|((pc&4095)^turn)
  let op:u64=0
- if (addr&0xffffffff)>=8388608 {uPayRead(mut cache,addr&0xffffffff,piWord(s,addr&0xffffffff));op=uread(s,addr&0xffffffff)}
+ if (addr&0xffffffff)>=8388608 {uPayFetch(mut cache,addr&0xffffffff,piWord(s,addr&0xffffffff));op=uread(s,addr&0xffffffff)}
  else if addr<U_HOT {uPayRead(mut cache,0,0);op=uram(s,addr)}
  else {uHoldCode(mut s,mut cache,pc,addr&0xffffffff);op=cache.code[((pc^turn)>>2)&4095].to_u64()}
  s.opcode=op

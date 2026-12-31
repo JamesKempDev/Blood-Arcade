@@ -151,7 +151,7 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  s.io[135]=if s.pal {0x150c69} else {0xc15};s.io[136]=if s.pal {0xc6f0c6e} else {0xc150c15}
  piHeader(mut s)
  // The memory works and is renewed.
- s.io[ureg(0x4700000)]=14;s.io[ureg(0x4700004)]=64;s.io[ureg(0x470000c)]=20;s.io[ureg(0x4700010)]=0x63634
+ s.io[ureg(0x4700000)]=14;s.io[ureg(0x4700004)]=64;s.io[ureg(0x470000c)]=20;s.io[ureg(0x4700010)]=0x7e3634;s.io[ureg(0x4700018)]=7
  true
 }
 // RCP register banks use 32 words per device.
@@ -260,6 +260,11 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
   if a==0x4800018 {return (if s.time.si==0 {0u64} else if s.time.siWord {2} else {1})|(if s.time.siFault {8u64} else {0})|((s.irq&2)<<11)}
   // One bank after the other is renewed, one with every line.
   if a==0x4700010 {return if (s.io[i]&0x20000)!=0 {(s.io[i]&0xfffeffff)|(((s.time.rowOdd+(s.ticks+uAhead(s)-s.time.rowFrom)/uLine(s))&1)<<16)} else {s.io[i]}}
+  // What the memory's side says of itself: what it drives, how long a transfer
+  // may hold it, and that a row is open in every megabyte.
+  if a==0x4700008 {return 6|(s.io[ureg(0x4700000)]&8)|(s.io[ureg(0x470000c)]&16)|(s.io[ureg(0x4700018)]&1)}
+  if a==0x4700014 {return 15}
+  if a==0x470001c {return s.io[i]|255}
   if i<s.io.len() {return s.io[i]}
  }
  if a>=0x1fc007c0 && a<0x1fc00800 {return ngLong(s.pif,a&63)}
@@ -298,10 +303,10 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  if i>=256 {return}
  let old=s.io[i]
  if a==0x4100000 {dpStart(mut s,v&0xfffff8);return}
- if a==0x4100004 {dpEnd(mut s,v&0xfffff8);return}
+ if a==0x4100004 {s.time.cut=true;dpEnd(mut s,v&0xfffff8);return}
  if a==0x4040000 {s.time.spMem=v&8191;return}
  if a==0x4040004 {s.time.spRam=v&0xffffff;return}
- if a==0x4040008 || a==0x404000c {spAsk(mut s,v,a==0x4040008);return}
+ if a==0x4040008 || a==0x404000c {s.time.cut=true;spAsk(mut s,v,a==0x4040008);return}
  // These can only be read.
  if a==0x4040014 || a==0x4040018 || a==0x4100008 || a==0x4300004 || a==0x4300008 {return}
  if a==0x4600008 || a==0x460000c {piStart(mut s,v,a==0x460000c);return}
@@ -321,9 +326,11 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
    if (v&(2<<(2*j)))!=0 {s.mask|=1<<j}
   }
  } else if a==0x4400010 {s.irq&=55}
+ else if a==0x4700018 {s.io[i]=0}
+ else if a==0x4700014 || a==0x470001c {s.io[i]=old}
  else if a==0x4400038 {lineSeek(mut s,v)}
  else if a==0x440003c {lineStore(mut s,v)}
- else if a==0x4500004 {uaudio(mut s,v)}
+ else if a==0x4500004 {s.time.cut=true;uaudio(mut s,v)}
  else if a==0x450000c {s.irq&=59}
  else if a==0x4600010 {
   // Bit 0 stops everything, bit 1 takes the interrupt back.
@@ -332,6 +339,7 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  }
  else if a==0x4800018 {s.irq&=61}
  else if a==0x4800004 || a==0x4800010 {
+  s.time.cut=true
   // While one is under way another is refused.
   if s.time.si>0 {s.time.siFault=true;return}
   let p=s.io[224]&0x7ffff8
@@ -461,13 +469,18 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
    let steps=2*n
    if s.pace!=4 {let all=2*n*s.pace+s.spare;s.spare=all&3;steps=all>>2}
    f.fetch.beat=2*s.ticks%3
+   uRenewals(s,mut f.fetch)
+   f.fetch.cuts=s.pace==4 && (s.io[4]&1)!=0 && s.dpDelay==0 && drawn==0
+   let draws=s.time.dp>0 || !f.fetch.cuts
    uRun(mut s,mut f.fetch,steps)
+   if f.fetch.cuts && f.fetch.ran<steps {n=f.fetch.ran/2;if sp>n {sp=n}}
+   s.time.cut=false
    if pi>=0x100000000 {piElapsed(mut s,n)}
    else if s.io[196]>=0x100000000 && n>s.time.piAt {piElapsed(mut s,n-s.time.piAt)}
    if io {s.time.io=if s.time.io>n {s.time.io-n} else {0}}
    if si {siElapsed(mut s,n)}
    if ai {aiElapsed(mut s,n)}
-   if s.time.dp>0 && n>drawn {dpElapsed(mut s,n-drawn)}
+   if s.time.dp>0 && draws && n>drawn {dpElapsed(mut s,n-drawn)}
    if sp>0 {spElapsed(mut s,sp)}
    let distance=(s.cp[11]+4294967296-s.cp[9])&0xffffffff
    if distance>0 && distance<=n {s.cp[13]|=0x8000}
