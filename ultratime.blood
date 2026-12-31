@@ -12,7 +12,13 @@ pub struct UltraTimes {
  // How many bytes the next write to memory fills, and the place and length
  // of the last such write until its second half is through.
  again:u64=0,pair:u64=0,mode:u64=0,
+ // The drawing chip is held back by a program, with a list that ends there,
+ // and whether its clock runs since the last end of drawing.
+ frozen:bool=false,owed:bool=false,held:bool=false,heldTo:u64=0,heldNext:bool=false,heldMore:u64=0,awake:bool=false,
+ // The controller chip is written by the processor itself.
+ siWord:bool=false,siFault:bool=false,
  sp:u64=0,more:bool=false,spMem:u64=0,spRam:u64=0,spLen:u64=0,spRead:bool=false,
+ latched:bool=false,bus:u64=0,half:u64=0,odd:u64=0,wrote:u64=0,wiredAt:u64=0,wiredWas:u64=0,wiredAtWas:u64=0,spAll:u64=0,spTo:u64=0,spFrom:u64=0,spNow:u64=0,
  dp:u64=0,sync:bool=false,
  // All drawing time asked for so far, and lists that are not finished: where
  // each starts in memory and what had been asked for by its end. turn is the
@@ -37,7 +43,7 @@ priv fn uTimes(v:UltraTimes)->bool {
 // The serial chip talks to the controllers at a quarter of a million bits a
 // second. Each command takes the bytes of both directions.
 priv fn joyTime(s:Ultra)->u64 {
- let bits:u64=0
+ let total:u64=31500
  let pos:u64=0
  while pos<63 {
   let n=s.pif[pos].to_u64()
@@ -45,11 +51,15 @@ priv fn joyTime(s:Ultra)->u64 {
   if n==254 {break}
   if n==0 || n>=253 {continue}
   let size=if pos<64 {s.pif[pos].to_u64()} else {0}
-  // No answer: the chip gives up after a short while.
-  bits+=if (size&128)!=0 {9*(n&63)+16} else {9*((n&63)+(size&63))+4}
+  let bytes=(n&63)+(size&63)
+  // One that does not fit is not sent at all.
+  if pos+1+bytes>63 {break}
+  // Ticks for each place, as Accu64 measured them. Nobody answers at an empty
+  // one. Longer answers take 32 microseconds for every byte.
+  total+=if (size&128)!=0 {if bytes>4 {9860} else {10700}} else if bytes<=5 {8468+753*bytes} else {12233+1500*(bytes-5)}
   pos+=1+(n&63)+(size&63)
  }
- 2000+bits*188
+ total
 }
 priv fn siStart(mut s:Ultra,time:u64) {s.time.si=time}
 priv fn siElapsed(mut s:Ultra,n:u64) {
@@ -66,19 +76,48 @@ priv fn spMarks(mut s:Ultra) {
 }
 priv fn spStart(mut s:Ultra,v:u64,read:bool) {
  let bytes=((v&4088)+8)*(((v>>12)&255)+1)
+ // The addresses stay noted, so the next one without new ones begins there
+ // again.
+ s.io[0]=s.time.spMem&8184;s.io[1]=s.time.spRam&0xfffff8
+ s.time.spTo=s.io[0];s.time.spFrom=s.io[1];s.time.spNow=v
  spTransfer(mut s,v,read)
  s.time.sp=6+bytes*3/32
+ s.time.spAll=s.time.sp
+}
+// How far the transfer has come: the places in both memories and the length
+// that is left. The chip moves pieces of 128 bytes, which end at every 2 KB
+// of the main memory.
+priv fn spCursor(s:Ultra,which:u64)->u64 {
+ if s.time.sp==0 || s.time.spAll<s.time.sp {return s.io[which]}
+ let v=s.time.spNow
+ let n=(v&4088)+8
+ let rows=((v>>12)&255)+1
+ let skips=(v>>20)&4088
+ let gone=s.time.spAll-s.time.sp
+ let done=if gone>6 {(gone-6)*32/3} else {0}
+ if done>=n*rows {done=n*rows-1}
+ let row=done/n
+ let ram=s.time.spFrom+row*(n+skips)
+ let part=done%n
+ let at:u64=0
+ while at<part {
+  let more=uSooner(uSooner(128,2048-((ram+at)&2047)),n-at)
+  if at+more>part {break}
+  at+=more
+ }
+ if which==0 {(s.time.spTo&4096)|((s.time.spTo+row*n+at)&4095)}
+ else if which==1 {(ram+at)&0xffffff}
+ else {(skips<<20)|((rows-1-row)<<12)|((n-at-8)&4088)}
 }
 priv fn spAsk(mut s:Ultra,v:u64,read:bool) {
  if s.time.sp==0 {spStart(mut s,v,read)}
- else {s.time.more=true;s.time.spMem=s.io[0];s.time.spRam=s.io[1];s.time.spLen=v;s.time.spRead=read}
+ else if !s.time.more {s.time.more=true;s.time.spLen=v;s.time.spRead=read}
  spMarks(mut s)
 }
 priv fn spNext(mut s:Ultra) {
  s.time.sp=0
  if s.time.more {
   s.time.more=false
-  s.io[0]=s.time.spMem;s.io[1]=s.time.spRam
   let v=s.time.spLen
   let read=s.time.spRead
   spStart(mut s,v,read)
@@ -105,7 +144,7 @@ priv fn uAhead(s:Ultra)->u64 {if s.pace==4 {s.ahead} else {s.ahead*4/s.pace}}
 // A shorter time if the player has raised the clock.
 priv fn uQuick(s:Ultra,ticks:u64)->u64 {if s.pace==4 {ticks} else {(ticks*4+s.pace-1)/s.pace}}
 priv fn dpSync(mut s:Ultra) {
- if s.time.dp==0 {s.irq|=32;return}
+ if s.time.dp==0 {s.irq|=32;s.time.awake=false;return}
  s.time.sync=true
  if s.time.syncs.len()<4096 {s.time.syncs.push(s.time.asked)}
 }
@@ -116,11 +155,12 @@ priv fn dpNext(s:Ultra)->u64 {
  if s.time.syncs[0]>done {s.time.syncs[0]-done} else {1}
 }
 priv fn dpElapsed(mut s:Ultra,n:u64) {
+ if s.time.frozen {return}
  if s.time.dp>n {s.time.dp-=n;dpPast(mut s);return}
  s.time.dp=0
  dpPast(mut s)
  // States of older versions only know that one is due.
- if s.time.sync {s.time.sync=false;s.irq|=32}
+ if s.time.sync {s.time.sync=false;s.irq|=32;s.time.awake=false}
  s.time.syncs=[]
 }
 // Forgets the lists that are done by now.
@@ -143,7 +183,6 @@ priv fn dpPast(mut s:Ultra) {
 // at where the chip is before it writes on, and waits if there is no room.
 // An empty list is a list too: its end answers the start.
 priv fn dpHand(mut s:Ultra,from:u64,to:u64) {
- s.time.opens=false
  if s.time.dp==0 || to<=from {return}
  if s.time.lists.len()>=4096 {s.time.ends[4095]=s.time.asked;return}
  s.time.lists.push(from);s.time.ends.push(s.time.asked)
@@ -151,8 +190,42 @@ priv fn dpHand(mut s:Ultra,from:u64,to:u64) {
 priv fn dpCurrent(s:Ultra)->u64 {if s.time.lists.is_empty() {s.io[34]} else {s.time.lists[0]}}
 // Bit 10: a start was written but no end yet. Bit 9: a new list waits for
 // the one before. Bits 5, 6 and 8 say that something is going on.
+// A new list may start: its place is only noted until its end is known.
+priv fn dpStart(mut s:Ultra,at:u64) {
+ if s.time.opens {return}
+ s.io[32]=at;s.time.opens=true
+ if s.time.dp>0 {s.time.turn=s.time.asked}
+}
+priv fn dpEnd(mut s:Ultra,end:u64) {
+ s.io[33]=end;s.time.awake=true
+ if s.time.held {
+  // The list after the one that is held back waits with its own place.
+  if s.time.opens {s.time.heldNext=true;s.time.heldMore=end} else {s.time.heldTo=end}
+  return
+ }
+ if s.time.opens {s.io[34]=s.io[32];s.time.opens=false}
+ if s.time.frozen {s.time.held=true;s.time.heldTo=end;return}
+ dpList(mut s,end)
+}
+// The usual route has drawn a whole list and says so. A chip that is held
+// back only does it once it may go on, and games wait for that order.
+priv fn dpTold(mut s:Ultra) {if s.time.frozen {s.time.owed=true} else {s.irq|=32}}
+priv fn dpFreeze(mut s:Ultra,on:bool) {
+ s.time.frozen=on
+ if !on && s.time.owed {s.time.owed=false;s.irq|=32}
+ if on || !s.time.held {return}
+ s.time.held=false
+ let end=s.time.heldTo
+ dpList(mut s,end)
+ if s.time.heldNext {
+  s.time.heldNext=false;s.time.opens=false
+  s.io[34]=s.io[32]
+  let more=s.time.heldMore
+  dpList(mut s,more)
+ }
+}
 priv fn dpStatus(s:Ultra)->u64 {
- s.io[35]|128|(if s.time.dp>0 {0x160u64} else {0})|(if s.time.opens {0x400u64} else {0})|(if s.time.turn>0 && !s.time.opens {0x200u64} else {0})
+ (s.io[35]&7)|128|(if s.time.dp>0 {0x160u64} else {0})|(if s.time.awake {0x28u64} else {0})|(if s.time.opens {0x400u64} else {0})|(if s.time.heldNext {0x200u64} else {0})|(if s.time.turn>0 && !s.time.opens {0x600u64} else {0})
 }
 // The counters run with the chip, 62.5 million a second.
 priv fn dpCounter(s:Ultra,which:u64)->u64 {
@@ -229,7 +302,7 @@ priv fn dpMove(mut s:Ultra,was:u64) {
 }
 // The sound output holds two buffers. It asks for more as one begins.
 priv fn aiTicks(s:Ultra,bytes:u64)->u64 {
- (bytes>>2)*((s.io[164]&16383)+1)*46875000/(if s.pal {49656530u64} else {48681812})
+ (bytes>>2)*uDivider(s)*46875000/(if s.pal {49656530u64} else {48681812})
 }
 priv fn aiElapsed(mut s:Ultra,n:u64) {
  if s.time.ai==0 {return}
@@ -240,7 +313,7 @@ priv fn aiElapsed(mut s:Ultra,n:u64) {
 }
 priv fn aiRemaining(s:Ultra)->u64 {
  if s.time.ai==0 {return 0}
- let left=(s.time.ai*(if s.pal {49656530u64} else {48681812})/((s.io[164]&16383)+1)/46875000)*4
+ let left=(s.time.ai*(if s.pal {49656530u64} else {48681812})/uDivider(s)/46875000)*4+8
  (if left>s.time.aiSize {s.time.aiSize} else {left})&0x3fff8
 }
 // Pairs that wait for the host beyond what the console has yet to play.

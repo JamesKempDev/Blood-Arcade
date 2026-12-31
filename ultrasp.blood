@@ -2,40 +2,47 @@ namespace orbit
 @derive(std.Json)
 pub struct UltraSp {
  pc:u64=0,next:u64=4,r:Vec<u64> = [],v:Vec<i32> = [],acc:Vec<i64> = [],
- carry:u64=0,cond:u64=0,extra:u64=0,div:u64=0,high:u64=0,long:bool=false,invalid:u64=0
+ carry:u64=0,cond:u64=0,extra:u64=0,div:u64=0,high:u64=0,long:bool=false,breaks:bool=false,invalid:u64=0
 }
 priv fn spTransfer(mut s:Ultra,v:u64,read:bool) {
  let local=s.io[0]&8184
- let ram=s.io[1]&0x7ffff8
+ let ram=s.io[1]&0xfffff8
  let n=(v&4088)+8
- let skips=v>>20
- for _ in 0..((v>>12)&255)+1 {
+ // The gap comes in steps of eight bytes and only between rows.
+ let skips=(v>>20)&4088
+ let rows=((v>>12)&255)+1
+ for row in 0..rows {
   for j in 0..n/4 {
    let index=((local&4096)|((local+4*j)&4095))>>2
-   if read {s.sp[index]=uram(s,ram).to_u32()} else {upoke(mut s,ram,s.sp[index].to_u64())}
+   // Nothing answers above the memory.
+   if (ram&0xffffff)>=8388608 {if read {s.sp[index]=0}}
+   else if read {s.sp[index]=uram(s,ram).to_u32()} else {upoke(mut s,ram,s.sp[index].to_u64())}
    ram+=4
   }
-  ram+=skips
+  if row+1<rows {ram+=skips}
   local=(local&4096)|((local+n)&4095)
  }
  if read && (local&4096)!=0 {s.plan=[]}
- s.io[0]=local;s.io[1]=ram&0xffffff;s.io[2]=4088;s.io[3]=4088
+ s.io[0]=local;s.io[1]=ram&0xffffff;s.io[2]=4088|(skips<<20);s.io[3]=s.io[2]
 }
 priv fn spStatus(mut s:Ultra,old:u64,v:u64) {
  let status=old
- if (v&1)!=0 {status&=0xfffe}
- if (v&2)!=0 {status|=1}
+ s.rsp.breaks=(old&64)!=0
+ if (v&3)==1 {status&=0xfffe}
+ if (v&3)==2 {status|=1}
  if (v&4)!=0 {status&=0xfffd}
- if (v&8)!=0 {s.irq&=62}
- if (v&16)!=0 {s.irq|=1}
+ if (v&24)==8 {s.irq&=62}
+ if (v&24)==16 {s.irq|=1}
  for j in 0..10 {
-  if (v&(32<<(j*2)))!=0 {status&=0xffff^(32<<j)}
-  if (v&(64<<(j*2)))!=0 {status|=32<<j}
+  // Asking for both leaves a switch as it was.
+  let ask=(v>>(5+j*2))&3
+  if ask==1 {status&=0xffff^(32<<j)}
+  if ask==2 {status|=32<<j}
  }
  if s.dpDelay>0 && (v&0x400)!=0 {
   s.dpDelay=0;status|=0x203
   if (status&64)!=0 {s.irq|=1}
-  s.irq|=32
+  dpTold(mut s)
  }
  if (old&1)!=0 && (status&1)==0 {s.rsp.next=(s.rsp.pc+4)&4095}
  s.io[4]=status
@@ -296,6 +303,25 @@ priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
   }
  } else {s.rsp.invalid=op}
 }
+// The end of a program. A change of the interrupt switch by the instruction
+// just before comes too late for it.
+priv fn spBreak(mut s:Ultra,pc:u64) {
+ let on=(s.io[4]&64)!=0
+ if pc>=4 {
+  let op=s.sp[1024+((pc-4)>>2)].to_u64()
+  let branch=pc>=8 && spBranch(s.sp[1024+((pc-8)>>2)].to_u64())
+  if ((op>>26)==16 || (op>>26)==17) && ((op>>21)&6)==4 && ((op>>11)&15)==4 && !branch {
+   let ask=(s.rsp.r[(op>>16)&31]>>7)&3
+   if ask==1 || ask==2 {on=s.rsp.breaks}
+  }
+ }
+ s.io[4]|=3
+ if on {s.irq|=1}
+}
+priv fn spBranch(op:u64)->bool {
+ let kind=op>>26
+ kind>0 && kind<8 || kind==0 && ((op&63)==8 || (op&63)==9)
+}
 @overflow(wrap)
 priv fn spStep(mut s:Ultra) {
  let pc=s.rsp.pc&4092
@@ -319,7 +345,7 @@ priv fn spStep(mut s:Ultra) {
   if f==0 {v=y<<h} else if f==2 {v=y>>h} else if f==3 {v=uasr(ux(y),h)}
   else if f==4 {v=y<<(x&31)} else if f==6 {v=y>>(x&31)} else if f==7 {v=uasr(ux(y),x&31)}
   else if f==8 || f==9 {s.rsp.next=x&4092;if f==8 {return};v=(pc+8)&4095}
-  else if f==13 {s.io[4]|=3;if (s.io[4]&64)!=0 {s.irq|=1};return}
+  else if f==13 {spBreak(mut s,pc);return}
   else if f==32 || f==33 {v=x+y} else if f==34 || f==35 {v=x-y}
   else if f==36 {v=x&y} else if f==37 {v=x|y} else if f==38 {v=x^y} else if f==39 {v=(x|y)^0xffffffff}
   else if f==42 {v=if dpEdge(x)<dpEdge(y) {1} else {0}}
@@ -335,12 +361,16 @@ priv fn spStep(mut s:Ultra) {
  else if kind==10 {v=if dpEdge(x)<dpEdge(n) {1} else {0}}
  else if kind==11 {v=if x<n {1} else {0}}
  else if kind==12 {v=x&imm} else if kind==13 {v=x|imm} else if kind==14 {v=x^imm} else if kind==15 {v=imm<<16}
- else if kind==16 {
-  let port=if d<8 {0x4040000+4*d} else {0x4100000+4*(d-8)}
-  if a==4 {uwrite(mut s,port,y);return}
+ else if kind==16 || kind==17 {
+  // Two bits of the second field decide, and the unit without a purpose
+  // here reaches the same ports.
+  let from=d&15
+  let port=if from<8 {0x4040000+4*from} else {0x4100000+4*(from-8)}
+  if (a&6)==4 {uwrite(mut s,port,y);return}
+  if (a&6)!=0 {return}
   v=uread(s,port)
   // Reading the semaphore takes it.
-  if a==0 && d==7 {s.io[7]=1}
+  if from==7 {s.io[7]=1}
  } else if kind==18 {
   let at=h>>1
   if a>=16 {

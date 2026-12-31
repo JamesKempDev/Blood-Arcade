@@ -12,7 +12,7 @@ pub struct Ultra {
  io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
  pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
  metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{},
- time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},texels:Vec<u64> = [],low:u64=0,hidden:Vec<u8> = [],exact:bool=false,queue:Vec<u32> = [],queueDp:UltraDp=UltraDp{},queueDue:bool=false,
+ time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,branch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},texels:Vec<u64> = [],low:u64=0,hidden:Vec<u8> = [],exact:bool=false,queue:Vec<u32> = [],queueDp:UltraDp=UltraDp{},queueDue:bool=false,
  // Choices of the player: how much larger the picture is drawn, and the clock
  // of the console in quarters of its usual speed. The larger picture itself
  // and its copies of the memory stay out of snapshots.
@@ -112,7 +112,7 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  // and at the bottom of the main memory, and misbehave if it is missing.
  let left:u32=if chip==0x78 || chip==0x85 {0xffffffff} else if chip==0x91 {0xa4002000} else {0}
  for i in 0..2048 {s.sp[i]=left}
- uLeave(mut s,chip);s.time.fresh=true
+ uLeave(mut s,chip);s.time.fresh=true;s.time.latched=true
  if chip==0x78 {s.sp[1024]=6103;s.ram[0xc4]=6103}
  if chip==0x91 {
   s.ram[0xc4]=6105
@@ -142,10 +142,17 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  s.r[20]=if s.pal {0} else {1};s.r[22]=chip;s.r[29]=ux(0xa4001ff0);s.r[31]=ux(0xa4001550)
  s.ram[0xc0]=s.r[20].to_u32();s.ram[0xc2]=0xb0000000;s.ram[0xc6]=8388608;s.ram[0xfc]=8388608
  s.io[4]=1;s.io[130]=320;s.io[131]=2;s.io[134]=if s.pal {625} else {525};s.io[137]=0x6c02ec
+ s.io[135]=if s.pal {0x150c69} else {0xc15};s.io[136]=if s.pal {0xc6f0c6e} else {0xc150c15}
+ // The memory works and is renewed.
+ s.io[ureg(0x4700000)]=14;s.io[ureg(0x4700004)]=64;s.io[ureg(0x470000c)]=20;s.io[ureg(0x4700010)]=0x63634
  true
 }
 // RCP register banks use 32 words per device.
-priv fn ureg(a:u64)->u64 {(if a>=0x4800000 {7u64} else {(a>>20)&15})*32+((a>>2)&31)}
+// The memory's own registers sit behind the eight of the controller chip.
+priv fn ureg(a:u64)->u64 {
+ if a>=0x4700000 {return (if a>=0x4800000 {224u64} else {232})+((a>>2)&7)}
+ ((a>>20)&15)*32+((a>>2)&31)
+}
 priv fn ubuttons(p:u64,stick:u64)->u64 {
  let map:Vec<u64> = [8,9,11,10,15,14,13,12,3,2,5,4,1,0,0,0]
  let bits:u64=0
@@ -227,6 +234,7 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
  if a==0x4080000 {return s.rsp.pc}
  if a>=0x4040000 && a<0x4900000 {
   let i=ureg(a)
+  if a>=0x4040000 && a<0x4040010 {return spCursor(s,if i==3 {2} else {i&3})}
   if a==0x410000c {return dpStatus(s)}
   if a==0x4100008 {return dpCurrent(s)}
   if a>=0x4100010 && a<0x4100020 {return dpCounter(s,(a&15)>>2)}
@@ -239,15 +247,25 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
   if a==0x4500004 {return aiRemaining(s)}
   if a==0x4600010 {return (s.io[196]>>32)&1 | ((s.irq&16)>>1)}
   if a==0x450000c {return 0x1100000|(if s.time.ai>0 {0x40000000u64} else {0})|(if s.time.aiMore>0 {0x80000001u64} else {0})}
-  if a==0x4800018 {return (if s.time.si>0 {1u64} else {0})|((s.irq&2)<<11)}
+  if a==0x4800018 {return (if s.time.si==0 {0u64} else if s.time.siWord {2} else {1})|(if s.time.siFault {8u64} else {0})|((s.irq&2)<<11)}
+  // One bank after the other is renewed, one with every line.
+  if a==0x4700010 {return if (s.io[i]&0x20000)!=0 {(s.io[i]&0xfffeffff)|((((s.ticks+uAhead(s))/uLine(s))&1)<<16)} else {s.io[i]}}
   if i<s.io.len() {return s.io[i]}
  }
  if a>=0x1fc007c0 && a<0x1fc00800 {return ngLong(s.pif,a&63)}
  if a>=0x8000000 {return (cartByte(s,a)<<24)|(cartByte(s,a+1)<<16)|(cartByte(s,a+2)<<8)|cartByte(s,a+3)}
  0
 }
+// The ticks of a whole line of the picture output.
+priv fn uLine(s:Ultra)->u64 {
+ let n=(((s.io[135]&4095)+1)*46875000)/(if s.pal {49656530u64} else {48681812})
+ if n<200 {2979} else {n}
+}
+// The sound chip only counts in steps of two: 1520 and 1521 play at the same
+// speed on a console, as Accu64 measured.
+priv fn uDivider(s:Ultra)->u64 {(s.io[164]&16382)+2}
 priv fn uClockRate(s:Ultra)->u64 {
- (if s.pal {49656530u64} else {48681812})*65536/((s.io[164]&16383)+1)/32768
+ (if s.pal {49656530u64} else {48681812})*65536/uDivider(s)/32768
 }
 priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  let a=addr&0x1ffffffc
@@ -257,7 +275,8 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  if a==0x4080000 {s.rsp.pc=v&4092;s.rsp.next=(s.rsp.pc+4)&4095;return}
  if a>=0x1fc007c0 && a<0x1fc00800 {
   for i in 0..4 {s.pif[(a&63)+i]=((v>>(24-8*i))&255).to_u8()}
-  if (a&63)==60 {uAnswer(mut s);joyUltra(mut s);siStart(mut s,600)}
+  if (a&63)==60 {uAnswer(mut s);joyUltra(mut s)}
+  siStart(mut s,600);s.time.siWord=true
   return
  }
  if a==0x8010000 {flashCommand(mut s,v);return}
@@ -269,6 +288,12 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  let i=ureg(a)
  if i>=256 {return}
  let old=s.io[i]
+ if a==0x4100000 {dpStart(mut s,v&0xfffff8);return}
+ if a==0x4100004 {dpEnd(mut s,v&0xfffff8);return}
+ if a==0x4040000 {s.time.spMem=v&8191;return}
+ if a==0x4040004 {s.time.spRam=v&0xffffff;return}
+ if a==0x4040008 || a==0x404000c {spAsk(mut s,v,a==0x4040008);return}
+ if a==0x4800000 && s.time.si>0 {s.time.siFault=true;return}
  s.io[i]=v
  if a==0x4300000 {
   if (v&2048)!=0 {s.irq&=31}
@@ -311,19 +336,25 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
   s.io[196]=0x100000000+32+(count+1)/2
  } else if a==0x4800018 {s.irq&=61}
  else if a==0x4800004 || a==0x4800010 {
-  // A program that does not wait gets its first answer early.
-  if s.time.si>0 {s.irq|=2}
+  // While one is under way another is refused.
+  if s.time.si>0 {s.time.siFault=true;return}
   let p=s.io[224]&0x7ffff8
   let time:u64=1900
   if a==0x4800010 {for j in 0..64 {s.pif[j]=ubyte(s,p+j).to_u8()};uAnswer(mut s)}
   else {joyUltra(mut s);time=joyTime(s);for j in 0..64 {uput(mut s,p+j,s.pif[j].to_u64())}}
-  siStart(mut s,time)
- } else if a==0x4040008 || a==0x404000c {spAsk(mut s,v,a==0x4040008)}
+  siStart(mut s,time);s.time.siWord=false;s.io[224]=(p+56)&0xffffff
+ }
  else if a==0x4040010 {spStatus(mut s,old,v)}
  else if a==0x404001c {s.io[i]=0}
- else if a==0x4100000 {s.io[34]=v&0xfffff8;if s.time.dp>0 {s.time.opens=true;s.time.turn=s.time.asked}}
- else if a==0x4100004 {dpList(mut s,v&0xfffff8)}
- else if a==0x410000c {s.io[i]=if (v&2)!=0 {1} else if (v&1)!=0 {0} else {old};dpReset(mut s,v)}
+ else if a==0x410000c {
+  let now=old&7
+  for j in 0..3 {
+   let ask=(v>>(2*j))&3
+   if ask==1 {now&=7^(1<<j)} else if ask==2 {now|=1<<j}
+  }
+  s.io[i]=now;dpReset(mut s,v)
+  if ((now&2)!=0)!=s.time.frozen {dpFreeze(mut s,(now&2)!=0)}
+ }
 }
 priv fn ultraCause(mut s:Ultra) {
  if (s.mask&s.irq)!=0 {s.cp[13]|=1024} else {s.cp[13]&=0xfffffbff}
@@ -434,6 +465,7 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
    // Two cycles of the processor to a tick.
    let steps=2*n
    if s.pace!=4 {let all=2*n*s.pace+s.spare;s.spare=all&3;steps=all>>2}
+   f.fetch.beat=2*s.ticks%3
    uRun(mut s,mut f.fetch,steps)
    if pi>=0x100000000 {piElapsed(mut s,n)}
    if si {siElapsed(mut s,n)}
@@ -446,7 +478,7 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
     if s.dpDelay<=n {
      s.dpDelay=0;s.io[4]|=0x203
      if (s.io[4]&64)!=0 {s.irq|=1}
-     s.irq|=32
+     dpTold(mut s)
     } else {s.dpDelay-=n}
    }
    s.cp[9]=(s.cp[9]+n)&0xffffffff;s.ticks+=n;f.done+=n

@@ -4,21 +4,41 @@ namespace orbit
 // figures are measurements on consoles that others published (see CLAUDE.md).
 // UFetch.k counts the cycles of a slice, two to a tick of Count. Without
 // UFetch.timed every instruction takes one, for tests that count them.
-priv const U_LINE:u64=40
-priv const U_LINE_NEXT:u64=36
+// Lines of data, in half cycles. The memory works with the clock of the other
+// chips, three half cycles to a beat. A line of the row that is open takes 22
+// beats, another 26. Before a store there are three more. With an old line
+// that was changed the memory is busy for 47.
+priv const U_LINE:u64=66
+priv const U_LINE_FAR:u64=78
+priv const U_LINE_STORE:u64=9
+priv const U_LINE_OLD:u64=141
+priv const U_BACK:u64=21
 priv const U_CODE_LINE:u64=44
-priv const U_DIRTY:u64=32
 priv const U_POST:u64=15
 @inline
 priv fn uPay(mut c:UFetch,n:u64) {if c.timed {c.k+=n}}
 // Memory first takes what is left in the write buffer.
 priv fn uDrain(mut c:UFetch) {if c.queue>c.k {c.k=c.queue}}
-// A line for the data. The second of two in a row comes a little faster.
-priv fn uPayLine(mut c:UFetch) {
+priv fn uPayLine(mut c:UFetch,p:u64,storing:bool,changed:bool) {
  if !c.timed {return}
  uDrain(mut c)
- c.k+=if c.k<c.quiet {U_LINE_NEXT} else {U_LINE}
- c.quiet=c.k+8
+ if c.quiet>c.k {c.k=c.quiet}
+ let row=1+(p>>11)
+ let at=(2*(c.beat+c.k)+2)/3*3
+ let n=if row==c.row && !changed {U_LINE} else {U_LINE_FAR}
+ if storing {n+=U_LINE_STORE}
+ c.row=row
+ c.k=(at+n+1)/2-c.beat
+ // The old line leaves after the new one has come, while the program goes on.
+ if changed {c.quiet=(at+U_LINE_OLD)/2-c.beat}
+}
+// A changed line that a CACHE instruction sends back. One is under way while
+// the program goes on, and a second one may wait.
+priv fn uPayBack(mut c:UFetch) {
+ if !c.timed {return}
+ uDrain(mut c)
+ if c.quiet>c.k+U_BACK {c.k=c.quiet-U_BACK}
+ c.quiet=(if c.quiet>c.k {c.quiet} else {c.k})+U_BACK
 }
 priv fn uPayCode(mut c:UFetch) {
  if !c.timed {return}
@@ -29,7 +49,10 @@ priv fn uPayCode(mut c:UFetch) {
 priv fn uPayRead(mut c:UFetch,p:u64) {
  if !c.timed {return}
  uDrain(mut c)
- c.k+=if p<0x3f00000 {32} else if (p>>20)==0x43 {10} else if p<0x5000000 {21} else if p<0x1fc00000 {213} else {2959}
+ if p<0x3f00000 {c.row=1+(p>>11)}
+ // The other chips answer with their own clock, which has two beats to three
+ // cycles.
+ c.k+=if p<0x3f00000 {32} else if (p>>20)==0x43 {10} else if p<0x5000000 {21+(if (c.beat+c.k)%3==0 {1} else {0})} else if p<0x1fc00000 {213} else {2959}
 }
 // A write past them. Four of them wait beside the processor.
 priv fn uPayWrite(mut c:UFetch) {
@@ -40,7 +63,7 @@ priv fn uPayWrite(mut c:UFetch) {
 }
 // The CACHE instruction without the lines that it moves.
 priv fn uCacheCost(t:u64,hit:bool)->u64 {
- if (t&3)==0 {6} else if t==13 {if hit {4} else {6}} else {5}
+ if (t&3)==0 || t==1 {6} else if t==13 {if hit {4} else {6}} else {5}
 }
 // Does the instruction read this register? Those from 32 on are the ones of
 // the floating point unit. The answer of a load is a cycle late for the next.
@@ -82,12 +105,12 @@ priv fn fpCost(s:Ultra,op:u64)->u64 {
  let f=op&63
  if fmt<16 || f>=48 || f>=5 && f<8 {return 0}
  let wide=(fmt&1)!=0
- let p=fpRead(s,(op>>11)&31,wide)
+ let p=fpFirst(s,op,wide)
  let full:u64=if fmt==17 {57} else {28}
  match f {
   0 => 2
-  1 => if fpNull(p,wide) || fpNull(fpRead(s,(op>>16)&31,wide),wide) {1} else {2}
-  2 => if fpPlain(p,wide) || fpPlain(fpRead(s,(op>>16)&31,wide),wide) {1} else if fmt==17 {7} else {4}
+  1 => if fpNull(p,wide) || fpNull(fpSecond(s,op,wide),wide) {1} else {2}
+  2 => if fpPlain(p,wide) || fpPlain(fpSecond(s,op,wide),wide) {1} else if fmt==17 {7} else {4}
   3 | 4 => if fpNull(p,wide) {1} else {full}
   32 | 33 => if fmt==16 {0} else if fmt==17 || (if wide {p} else {p&0xffffffff})==0 {1} else {4}
   _ => 4

@@ -48,13 +48,13 @@ test "N64 processor takes the times that were measured on consoles" {
  assert costOf([fpWord(16,6,8,0,0),0,fpWord(16,6,10,8,0)],v)==0
  assert costOf([fpWord(16,6,8,0,0),0x01094020],v)==0
  // Loads: the first of a line, then one that is there, read by its follower.
- assert costOf([0x8c280000],[])==U_LINE
- assert costOf([0x8c280000,0x8c290004],[])==U_LINE
- assert costOf([0x8c280000,0x01084821],[])==U_LINE+1
- assert costOf([0x8c280000,0,0x01084821],[])==U_LINE
- assert costOf([0x8c280000,0x8c290010],[])==U_LINE+U_LINE_NEXT
+ assert costOf([0x8c280000],[])==40
+ assert costOf([0x8c280000,0x8c290004],[])==40
+ assert costOf([0x8c280000,0x01084821],[])==41
+ assert costOf([0x8c280000,0,0x01084821],[])==40
+ assert costOf([0x8c280000,0x8c290010],[])==73
  // A changed line has to go back first.
- assert costOf([0xac280000,0x8c292000],[])==U_LINE+U_LINE_NEXT+U_DIRTY
+ assert costOf([0xac280000,0x8c292000],[])==84
  // Past the caches: memory, a port of the picture output, the interrupts.
  assert costOf([0x8c480000],[])==32 && costOf([0x8c680000],[])==21 && costOf([0x8c880000],[])==10
  assert costOf([0xdc480000],[])==32
@@ -63,7 +63,7 @@ test "N64 processor takes the times that were measured on consoles" {
  assert costOf([0xac480000,0xac480004,0xac480008,0xac48000c,0xac480010,0xac480014],[])==25
  assert costOf([0xac480000,0x8c490004],[])==46
  // Lines written back or cleared by hand.
- assert costOf([0xbc210000],[])==5 && costOf([0xac280000,0xbc210000],[])==U_LINE+5+U_DIRTY
+ assert costOf([0xbc210000],[])==6 && costOf([0xac280000,0xbc210000],[])==50
  // A likely branch that is not taken still spends the time of its slot.
  assert costOf([0x50200003],[])==1
 }
@@ -105,6 +105,7 @@ test "N64 processor time is the same both ways and for every size of slice" {
    left.k-=n
    left.queue=if left.queue>n {left.queue-n} else {0}
    left.quiet=if left.quiet>n {left.quiet-n} else {0}
+   left.beat=(left.beat+n)%3
    let rest=n
    while rest>0 {let part=if rest<7 {rest} else {7};uRun(mut d,mut fine,part);rest-=part}
    assert a.pc==b.pc && a.next==b.next && a.delay==b.delay && a.r==b.r && a.fp==b.fp && a.hi==b.hi && a.lo==b.lo && a.cp==b.cp

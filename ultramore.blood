@@ -532,14 +532,13 @@ test "N64 drawing chip says how far it is" {
  uwrite(mut s,0xa4100000,0x310000)
  assert (uread(s,0xa410000c)&0x600)==0x400
  uwrite(mut s,0xa4100004,0x310008)
- assert (uread(s,0xa410000c)&0x600)==0x200
+ assert (uread(s,0xa410000c)&0x600)==0x600
  // A list with nothing in it ends the wait as well.
  uwrite(mut s,0xa4100000,0x320000)
  assert (uread(s,0xa410000c)&0x400)!=0
  uwrite(mut s,0xa4100004,0x320000)
- assert (uread(s,0xa410000c)&0x400)==0
  dpElapsed(mut s,3000000)
- assert uread(s,0xa4100008)==0x320000 && (uread(s,0xa410000c)&0x760)==0 && s.time.lists.is_empty()
+ assert uread(s,0xa4100008)==0x320000 && (uread(s,0xa410000c)&0x740)==0 && s.time.lists.is_empty()
 }
 test "N64 start-up check of older snapshots is mended" {
  let s=rawTest()
@@ -635,4 +634,27 @@ test "N64 startup program adds up the first part of the game" {
  // A game joins the eight sums into one with three additions.
  spMathAll(mut s.rsp,0x4a6d6b54);spMathAll(mut s.rsp,0x4acd6b54);spMathAll(mut s.rsp,0x4b8d6b54)
  assert s.rsp.v[104].to_u64()==total&65535
+}
+test "N64 drawing chip keeps two lists while it is held back" {
+ let s=rawTest()
+ s.irq=0
+ upoke(mut s,0x300000,0xe7000000);upoke(mut s,0x310000,0xe7000000);upoke(mut s,0x310008,0xe9000000)
+ uwrite(mut s,0xa410000c,8)
+ uwrite(mut s,0xa4100000,0x300000);uwrite(mut s,0xa4100004,0x300000)
+ // The next list has a place of its own, and its end moves on alone.
+ uwrite(mut s,0xa4100000,0x310000);uwrite(mut s,0xa4100004,0x310008)
+ uwrite(mut s,0xa4100004,0x310010)
+ dpElapsed(mut s,100000)
+ assert (uread(s,0xa410000c)&0x602)==0x602 && uread(s,0xa4100008)==0x300000 && s.irq&32==0
+ uwrite(mut s,0xa410000c,4)
+ dpElapsed(mut s,100000)
+ assert (uread(s,0xa410000c)&0x602)==0 && uread(s,0xa4100008)==0x310010 && s.irq&32==32
+}
+test "N64 usual drawing reports its end once the chip may go on" {
+ let s=rawTest()
+ s.irq=0
+ uwrite(mut s,0xa410000c,8);dpTold(mut s)
+ assert (s.irq&32)==0
+ uwrite(mut s,0xa410000c,4)
+ assert (s.irq&32)==32
 }

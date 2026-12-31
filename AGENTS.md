@@ -2,9 +2,10 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7.16, 31 December 2026)
+## Where things stand (0.21.7.17, 31 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
+- 0.21.7.17 passes the first Accu64 cartridge of 260 tests without a difference (173 exact, 12 of 12 timings in range, 74 only record a value), and more of the later ones. Registers and timing of nearly every Nintendo 64 chip changed. Run commercial-style programs too after such a change: a ring of lists for the drawing chip while it is held back (dpEnd, dpFreeze) was only caught by games.
 - 0.21.7.16 matches all 73 default drawing tests of the public Accu64 cartridge (measured on consoles) with exact graphics. ultrameasure.blood keeps the rules as generated tests. A change to xDraw, xCycle, xLevel, xKey, tapPoint, tapFilter or tTexel also belongs into cardtext.blood.
 - 0.21.7.15 gives the main N64 processor the times measured on consoles (ultracost.blood). uRun counts cycles, and both ways through an instruction have to charge the same. A larger picture stays on the graphics card: call paintFetch before looking at s.wide in the player. Eleven commercial games ran 2,100 frames each with it, in both graphics modes.
 - 0.21.7.14 draws larger Nintendo 64 pictures on the graphics card (ultracard.blood, cardtext.blood, painter.blood), or beside the game on the processor. Run `--card-check` after any change to the exact drawing, as both have to give the same dots.

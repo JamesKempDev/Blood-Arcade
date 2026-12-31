@@ -30,9 +30,12 @@ priv fn fpInput(v:u64,long:bool)->u64 {
 }
 @inline
 priv fn fpEndless(v:u64,long:bool)->bool {if long {(v&0x7fffffffffffffff)==0x7ff0000000000000} else {(v&0x7fffffff)==0x7f800000}}
+// A result fills the whole register, also one of 32 bits.
+@inline
+priv fn fpPut(mut s:Ultra,dest:u64,v:u64) {s.fp[dest]=v}
 priv fn fpBad(mut s:Ultra,dest:u64,long:bool)->bool {
  if fpNote(mut s,FP_INVALID) {return true}
- fpWrite(mut s,dest,if long {0x7ff7ffffffffffff} else {0x7fbfffff},long)
+ fpPut(mut s,dest,if long {0x7ff7ffffffffffff} else {0x7fbfffff})
  false
 }
 // What a product misses of the exact one. Nothing for extreme sizes.
@@ -48,14 +51,25 @@ priv fn fpMissing(a:f64,b:f64,p:f64)->f64 {
  let bl=b-bh
  ((ah*bh-p)+ah*bl+al*bh)+al*bl
 }
+// The same digits with a size between one and two.
+priv fn fpNear(v:u64)->f64 {ufloat((v&0x800fffffffffffff)|0x3ff0000000000000)}
 // n is the nearest double, rest the direction in which the exact result
 // lies from there. tiny marks a result that vanished altogether.
 @overflow(wrap)
 priv fn fpFinish(mut s:Ultra,n:f64,rest:f64,tiny:bool,dest:u64,long:bool)->bool {
  let mode=s.fcr&3
- let raw=if long {ubits(n)} else {usbits(n)}
+ let exact=n
  let away=rest
- if !long {let gap=n-usfloat(raw);if gap!=0.0 {away=gap}}
+ // A single is rounded once. What was lost on the way to the double stays
+ // visible in its last bit.
+ if !long && rest!=0.0 {
+  let b=ubits(n)
+  if (rest>0.0)==(n<0.0) {b-=1}
+  exact=ufloat(b|1)
+ }
+ let raw=if long {ubits(n)} else {usbits(exact)}
+ if !long {away=exact-usfloat(raw)}
+ let small=if long {(raw&0x7ff0000000000000)==0} else {std.f64.abs(exact)<0.000000000000000000000000000000000000011754943508222875}
  let top=if long {63u64} else {31}
  let limit=if long {0x7ff0000000000000u64} else {0x7f800000}
  let below=(raw>>top)!=0
@@ -65,7 +79,7 @@ priv fn fpFinish(mut s:Ultra,n:f64,rest:f64,tiny:bool,dest:u64,long:bool)->bool 
   else if mode==2 && up || mode==3 && !up {raw+=1}
  }
  let bits:u64=if away!=0.0 {FP_INEXACT} else {0}
- if (raw&limit)==0 && (tiny || n!=0.0) {
+ if tiny || small && exact!=0.0 {
   if (s.fcr&0x1000000)==0 || (s.fcr&0x180)!=0 {return fpNote(mut s,FP_MISSING)}
   bits=FP_UNDER|FP_INEXACT
   raw=(if below {1u64<<top} else {0})|(if mode==2 && !below || mode==3 && below {if long {0x10000000000000u64} else {0x800000}} else {0})
@@ -74,7 +88,7 @@ priv fn fpFinish(mut s:Ultra,n:f64,rest:f64,tiny:bool,dest:u64,long:bool)->bool 
   if mode==1 || mode==2 && below || mode==3 && !below {raw=(if below {1u64<<top} else {0})|(limit-1)}
  }
  if fpNote(mut s,bits) {return true}
- fpWrite(mut s,dest,raw,long)
+ fpPut(mut s,dest,raw)
  false
 }
 // Runs one instruction and says whether it interrupts the program. In that
@@ -90,6 +104,7 @@ priv fn ultraFp(mut s:Ultra,op:u64)->bool {
  if fmt==1 {s.r[t]=fpRead(s,a,true);return false}
  if fmt==2 {s.r[t]=if a==31 {ux(s.fcr)} else if a==0 {0xa00} else {0};return false}
  if fmt==4 || fmt==5 {let v=s.r[t];fpWrite(mut s,a,v,fmt==5);return false}
+ if fmt==8 {return fpNote(mut s,FP_MISSING)}
  if fmt==6 {
   if a!=31 {return false}
   s.fcr=s.r[t]&0x183ffff
@@ -97,8 +112,8 @@ priv fn ultraFp(mut s:Ultra,op:u64)->bool {
  }
  if fmt!=16 && fmt!=17 && fmt!=20 && fmt!=21 {return fpNote(mut s,FP_MISSING)}
  let long=fmt==17
- let p=fpRead(s,a,(fmt&1)!=0)
- if f==6 && fmt<20 {fpWrite(mut s,dest,p,long);return false}
+ let p=fpFirst(s,op,(fmt&1)!=0)
+ if f==6 && fmt<20 {let v=fpFirst(s,op,true);fpPut(mut s,dest,v);return false}
  if fmt>=20 {
   // Whole numbers can only be converted.
   if f!=32 && f!=33 {return fpNote(mut s,FP_MISSING)}
@@ -109,7 +124,7 @@ priv fn ultraFp(mut s:Ultra,op:u64)->bool {
  }
  let x=if long {ufloat(p)} else {usfloat(p)}
  if f>=48 || f<4 {
-  let q=fpRead(s,t,long)
+  let q=fpSecond(s,op,long)
   let y=if long {ufloat(q)} else {usfloat(q)}
   if f>=48 {
    let unordered=x!=x || y!=y
@@ -125,18 +140,39 @@ priv fn ultraFp(mut s:Ultra,op:u64)->bool {
   if n!=n {return fpBad(mut s,dest,long)}
   if fpEndless(p,long) || fpEndless(q,long) || f==3 && y==0.0 {
    if fpNote(mut s,if f==3 && y==0.0 && !fpEndless(p,long) {FP_ZERO} else {0}) {return true}
-   fpWrite(mut s,dest,if long {ubits(n)} else {usbits(n)},long)
+   fpPut(mut s,dest,if long {ubits(n)} else {usbits(n)})
    return false
   }
   if f<2 {
    let z=if f==0 {y} else {0.0-y}
+   // Nothing is left: the zero is negative if both are, or rounding goes down.
+   if n==0.0 && (s.fcr&3)==3 && ((ubits(x)^ubits(z))>>63)!=0 {n=ufloat(0x8000000000000000)}
    let b=n-x
    return fpFinish(mut s,n,(x-(n-b))+(z-b),false,dest,long)
   }
-  if f==2 {return fpFinish(mut s,n,if long {fpMissing(x,y,n)} else {0.0},n==0.0 && x!=0.0 && y!=0.0,dest,long)}
-  let back=n*y
-  let rest=if long {(x-back)-fpMissing(n,y,back)} else {x-back}
-  return fpFinish(mut s,n,if y<0.0 {0.0-rest} else {rest},n==0.0 && x!=0.0,dest,long)
+  if !long {
+   if f==2 {return fpFinish(mut s,n,0.0,false,dest,false)}
+   let rest=x-n*y
+   return fpFinish(mut s,n,if y<0.0 {0.0-rest} else {rest},false,dest,false)
+  }
+  // Doubles are calculated between one and two, where nothing can get lost,
+  // and get their size back afterwards.
+  if x==0.0 || y==0.0 {return fpFinish(mut s,n,0.0,false,dest,true)}
+  let u=fpNear(p)
+  let v=fpNear(q)
+  let m=if f==2 {u*v} else {u/v}
+  let rest=0.0
+  if f==2 {rest=fpMissing(u,v,m)} else {
+   let back=m*v
+   rest=(u-back)-fpMissing(m,v,back)
+   if v<0.0 {rest=0.0-rest}
+  }
+  let power=(if f==2 {((p>>52)&2047)+((q>>52)&2047)+4096-1023} else {((p>>52)&2047)+4096+1023-((q>>52)&2047)})+((ubits(m)>>52)&2047)-1023
+  let edge=(ubits(m)&0xfffffffffffff)==0 && rest!=0.0 && (rest>0.0)==(m<0.0)
+  let back=ubits(m)&0x800fffffffffffff
+  if power<4097 || power==4097 && edge {return fpFinish(mut s,ufloat(back&0x8000000000000000),rest,true,dest,true)}
+  if power>=4096+2047 {return fpFinish(mut s,ufloat((back&0x8000000000000000)|0x7ff0000000000000),0.0,false,dest,true)}
+  return fpFinish(mut s,ufloat(back|((power-4096)<<52)),rest,false,dest,true)
  }
  if f<8 || f==32 || f==33 {
   if f==32 && !long || f==33 && long {return fpNote(mut s,FP_MISSING)}
@@ -145,24 +181,29 @@ priv fn ultraFp(mut s:Ultra,op:u64)->bool {
   let wide=f==33 || f!=32 && long
   if odd!=0 || f==4 && x<0.0 {return fpBad(mut s,dest,wide)}
   if f==4 && x>0.0 && !fpEndless(p,long) {
-   let n=std.f64.sqrt(x)
+   if !long {let n=std.f64.sqrt(x);return fpFinish(mut s,n,x-n*n,false,dest,false)}
+   // An odd power of two leaves one factor under the root.
+   let power=(p>>52)&2047
+   let odd=(power+1)&1
+   let u=ufloat((p&0xfffffffffffff)|((1023+odd)<<52))
+   let n=std.f64.sqrt(u)
    let back=n*n
-   return fpFinish(mut s,n,if long {(x-back)-fpMissing(n,n,back)} else {x-back},false,dest,long)
+   return fpFinish(mut s,ufloat((ubits(n)&0xfffffffffffff)|(((power+1023-odd)/2)<<52)),(u-back)-fpMissing(n,n,back),false,dest,true)
   }
   if f==32 && !fpEndless(p,long) {return fpFinish(mut s,x,0.0,false,dest,false)}
   s.fcr&=0xfffc0fff
   let top=if long {0x8000000000000000u64} else {0x80000000}
-  fpWrite(mut s,dest,if f==5 {p&(top^0xffffffffffffffff)} else if f==7 {p^top} else if f==4 {p} else if wide {ubits(x)} else {usbits(x)},wide)
+  fpPut(mut s,dest,if f==5 {p&(top^0xffffffffffffffff)} else if f==7 {p^top} else if f==4 {p} else if wide {ubits(x)} else {usbits(x)})
   return false
  }
  if f<16 || f==36 || f==37 {
   let whole=f<12 || f==37
   let limit=if whole {9007199254740992.0} else {2147483648.0}
-  if fpInput(p,long)!=0 || !(x<limit) || x<0.0-limit {return fpNote(mut s,FP_MISSING)}
+  if fpInput(p,long)!=0 || !(x<limit) || x<0.0-limit || whole && x==0.0-limit {return fpNote(mut s,FP_MISSING)}
   let v=toUltraInt(x,if f<16 {f&3} else {s.fcr&3})
   if !whole && v==0x80000000 {return fpNote(mut s,FP_MISSING)}
   if fpNote(mut s,if signedU(v).to_f64()!=x {FP_INEXACT} else {0}) {return true}
-  fpWrite(mut s,dest,v,whole)
+  fpPut(mut s,dest,v)
   return false
  }
  fpNote(mut s,FP_MISSING)

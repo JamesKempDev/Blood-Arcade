@@ -70,6 +70,7 @@ priv fn installUltra(mut u:Ultra,move state:Ultra) {
  }
  u.packed=[];u.dirty=true
  if !u.time.fresh {uDisarm(mut u)}
+ if !u.time.latched {u.time.latched=true;if !u.time.more {u.time.spMem=u.io[0];u.time.spRam=u.io[1]}}
 }
 // Games started by older versions failed their own check of the start-up
 // state (see loadUltra) and changed the first word of the program that starts
