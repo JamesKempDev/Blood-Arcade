@@ -291,28 +291,36 @@ priv struct XShape {
  // The line that the values are given for, and the last pixel of a rectangle.
  line:i64=0,block:bool=false,lastX:i64=0,lastY:i64=0
 }
+// Both the native renderer and the card packer borrow the command directly.
+// The high and low coefficient halves are four words apart.
+@inline
+priv fn xCoeff(words:[u32],base:u64,channel:u64)->i64 {
+ let i=base+channel/2
+ let shift=(1-(channel&1))*16
+ dpEdge((((words[i].to_u64()>>shift)&65535)<<16)|((words[i+4].to_u64()>>shift)&65535))
+}
 @overflow(wrap)
-priv fn xTriangle(dp:UltraDp,w:Vec<u64>)->XShape {
+priv fn xTriangle(dp:UltraDp,w:[u32])->XShape {
  let v=XShape{
-  shaded:(w[0]&0x04000000)!=0,textured:(w[0]&0x02000000)!=0,left:(w[0]&0x00800000)!=0,
-  tile:(w[0]>>16)&7,levels:(w[0]>>19)&7,straight:(dp.other&0x80000)==0,
-  top:wide16((w[1]&16383)<<2)>>2,mid:wide16(((w[1]>>16)&16383)<<2)>>2,bottom:wide16((w[0]&16383)<<2)>>2,
-  xh:dpEdge(w[4]),dh:dpEdge(w[5]),xm:dpEdge(w[6]),dm:dpEdge(w[7]),xl:dpEdge(w[2]),dl:dpEdge(w[3])
+  shaded:(w[0].to_u64()&0x04000000)!=0,textured:(w[0].to_u64()&0x02000000)!=0,left:(w[0].to_u64()&0x00800000)!=0,
+  tile:(w[0].to_u64()>>16)&7,levels:(w[0].to_u64()>>19)&7,straight:(dp.other&0x80000)==0,
+  top:wide16((w[1].to_u64()&16383)<<2)>>2,mid:wide16(((w[1].to_u64()>>16)&16383)<<2)>>2,bottom:wide16((w[0].to_u64()&16383)<<2)>>2,
+  xh:dpEdge(w[4].to_u64()),dh:dpEdge(w[5].to_u64()),xm:dpEdge(w[6].to_u64()),dm:dpEdge(w[7].to_u64()),xl:dpEdge(w[2].to_u64()),dl:dpEdge(w[3].to_u64())
  }
  for group in 0..2 {
   if group==0 && !v.shaded || group==1 && !v.textured {continue}
   let from=if group==1 && v.shaded {24u64} else {8}
   for j in 0..4 {
    let i=group*4+j
-   v.base[i]=uCoeff(w,from,j)
-   v.right[i]=uCoeff(w,from+2,j)
-   v.along[i]=uCoeff(w,from+8,j)
-   v.down[i]=uCoeff(w,from+10,j)
+   v.base[i]=xCoeff(w,from,j)
+   v.right[i]=xCoeff(w,from+2,j)
+   v.along[i]=xCoeff(w,from+8,j)
+   v.down[i]=xCoeff(w,from+10,j)
   }
  }
- if (w[0]&0x01000000)!=0 {
+ if (w[0].to_u64()&0x01000000)!=0 {
   let from=8+(if v.shaded {16u64} else {0})+(if v.textured {16u64} else {0})
-  for j in 0..4 {v.z[j]=dpEdge(w[from+j])}
+  for j in 0..4 {v.z[j]=dpEdge(w[from+j].to_u64())}
  }
  v
 }

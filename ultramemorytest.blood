@@ -1,0 +1,54 @@
+namespace orbit
+
+test "N64 native filters and scaled output preserve the 0.21.7.21 pictures" {
+ let s=rawTest()
+ let seed:u64=17
+ for i in 0..160000 {upoke(mut s,0x200000+4*i,ultraDice(mut seed)&0xffffffff)}
+ s.io[129]=0x200000
+ let hashes:Vec<u64> = []
+ for i in 0..12 {
+  s.exact=i>=6
+  s.io[128]=match i%6 {0=>0x10012,1=>0x10002,2=>0x12,3=>0x10e,4=>0x20f,_=>0x30a}
+  s.io[130]=if i==1 || i==7 {437} else if i==2 {160} else {320}
+  s.io[137]=(117<<16)|725
+  s.io[138]=(41<<16)|487
+  s.io[140]=if i==9 {0} else {0x5000200}
+  s.io[141]=0x2000400
+  s.frame=i
+  ultraVideo(mut s)
+  hashes.push(pictureStamp(s.pixels,1))
+  if s.exact {
+   let before=s.pixels.clone()
+   provide {std.tasks.PoolTasks} {ultraVideoCrew(mut s)}
+   assert before==s.pixels
+  }
+ }
+ assert hashes==[763187645,1108795049,3657104677,1371280978,2984500343,1371280978,457338238,1837349484,3276946362,2399712043,181285214,4132535040]
+}
+
+test "N64 compact gamma and borrowed triangle coefficients match full tables" {
+ let gamma=vBright(VShow{gamma:true})
+ let noisy=vBright(VShow{gamma:true,rough:true})
+ assert gamma.len()==256 && noisy.len()==16384
+ for i in 0..256 {assert gamma[i]==noisy[i*64]}
+ let seed:u64=29
+ let words=Vec.new<u64>()
+ let q=Vec.new<u32>()
+ for _ in 0..44 {
+  let v=ultraDice(mut seed)&0xffffffff
+  words.push(v);q.push(v.to_u32())
+ }
+ for base in [8u64,10,16,18,24,26,32,34] {
+  for j in 0..4 {assert xCoeff(q,base,j)==uCoeff(words,base,j)}
+ }
+}
+
+test "N64 reused screen clears borders even when fewer than eight dots are visible" {
+ let s=rawTest()
+ s.exact=true;s.io[128]=0x302;s.io[129]=0x200000;s.io[130]=320
+ s.io[137]=(110<<16)|114;s.io[138]=(35<<16)|515
+ s.io[140]=512;s.io[141]=1024
+ s.outW=640;s.outH=480;s.pixels=Vec.filled<u32>(640*480,0xffffffff)
+ ultraVideo(mut s)
+ for c in s.pixels {assert c==0xff000000}
+}

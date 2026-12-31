@@ -185,9 +185,7 @@ priv fn cardList(mut k:CPack,ram:Vec<u32>,q:Vec<u32>,p:XPart,mut w:XWork,mut g:U
     let d=if n==4 {q[at+3].to_u64()} else {0}
     if ((w.dp.other>>21)&1)!=0 {cBlock(mut k,w,g,a,b,c,d,op,across)} else {cShape(mut k,mut w,g,xRect(a,b,c,d,op),across)}
    } else {
-    let words:Vec<u64> = Vec.with_capacity<u64>(n)
-    for i in 0..n {words.push(q[at+i].to_u64())}
-    cShape(mut k,mut w,g,xTriangle(w.dp,words),across)
+    cShape(mut k,mut w,g,xTriangle(w.dp,q.view_of()[at..at+n]),across)
    }
   } else {
    if op!=38 && op!=39 && op!=40 {k.stale=true}
