@@ -92,6 +92,38 @@ priv fn spKind(op:u64)->u64 {
  if kind==16 && a==4 && ((op>>11)&31)<2 {return 45}
  match kind {1 => 17,2 => 18,3 => 19,4 => 20,5 => 21,6 => 22,7 => 23,8 => 24,9 => 24,10 => 25,11 => 26,12 => 27,13 => 28,14 => 29,15 => 30,32 => 33,33 => 34,35 => 35,36 => 36,37 => 37,39 => 35,40 => 38,41 => 39,43 => 40,50 => 41,58 => 42,_ => 0}
 }
+// Does this branch lead back over a few instructions that only calculate and
+// ask, together with the one behind it? Programs wait like that for a transfer
+// or for the drawing chip. The clock is left out, as it never stands still.
+priv fn spTurns(m:Vec<u32>,i:u64)->bool {
+ let op=m[1024+i].to_u64()
+ let kind=spKind(op)
+ let to=(i+1+(op&65535))&1023
+ if kind!=17 && (kind<20 || kind>23) || kind==17 && ((op>>16)&31)>1 || to>i || i-to>8 || i==1023 {return false}
+ for k in to..i+2 {
+  if k!=i {
+   let o=m[1024+k].to_u64()
+   let n=spKind(o)
+   if !(n>0 && n<7 || n>8 && n<17 || n>23 && n<32 || n>32 && n<38 || n==44 || n==43 && ((o>>11)&31)!=12) {return false}
+  }
+ }
+ true
+}
+// Games load the same few programs again and again, so their plans are kept
+// next to a copy of the program that each belongs to. The newest is last.
+@derive(std.Json)
+priv struct SpPlanned {code:Vec<u32> = [],plan:Vec<u16> = []}
+priv const SP_PLANS:u64=8
+priv fn spRecall(mut s:Ultra) {
+ let i=s.plans.len()
+ while i>0 {
+  i-=1
+  if s.plans[i].code.view_of()[0..1024]==s.sp.view_of()[1024..2048] {s.plan=s.plans[i].plan.clone();return}
+ }
+ spPlan(mut s)
+ if s.plans.len()>=SP_PLANS {let _=s.plans.remove(0) ?? SpPlanned{}}
+ s.plans.push(SpPlanned{code:s.sp.slice(1024,2048),plan:s.plan.clone()})
+}
 // Goes through the loaded program from top to bottom and notes for every
 // instruction its number, and the steps from the start of the one before
 // it to its own start. 0 means that both start together.
@@ -140,6 +172,7 @@ priv fn spPlan(mut s:Ultra) {
    // Nothing falls through to here.
    loads=0;for r in 0..64 {ready[r]=0}
   }
+  if spTurns(s.sp,i) {s.plan[i]=s.plan[i]|0x8000}
   // The place after a branch is never paired, on either side.
   was=u
  }
@@ -176,9 +209,7 @@ priv fn spBits(low:simd<i32,8>,high:simd<i32,8>)->u64 {
  std.simd.boolx8.bitmask(low!=sp8(0)).to_u64()|(std.simd.boolx8.bitmask(high!=sp8(0)).to_u64()<<8)
 }
 priv fn spLanes(v:u64)->simd<i32,8> {
- let out=[0i32;8]
- for i in 0..8 {if ((v>>i)&1)!=0 {out[i]=0-1}}
- std.simd.i32x8.from_array(out)
+ spYes((sp8((v&255).to_i32())&std.simd.i32x8.from_array([1i32,2,4,8,16,32,64,128]))!=sp8(0))
 }
 @inline
 priv fn spLimit(top:simd<i32,8>)->simd<i32,8> {std.simd.i32x8.max(std.simd.i32x8.min(top,sp8(32767)),sp8(0-32768))&sp8(65535)}
@@ -193,11 +224,16 @@ priv fn spLowest(top:simd<i32,8>,low:simd<i32,8>)->simd<i32,8> {
 // to run, most a number of instructions.
 @overflow(wrap)
 priv fn spGo(mut s:Ultra,units:u64,most:u64)->SpRan {
- if s.plan.len()!=1024 {spPlan(mut s)}
+ if s.plan.len()!=1024 {spRecall(mut s)}
  let end=units.to_i64()
  let used:i64=0
  let count:u64=0
  let port=false
+ // The last waiting loop that turned, with the time and all registers then.
+ let turned:u64=0xffff
+ let since:i64=0
+ let number:u64=0
+ let seen=[0u64;32]
  let r=[0u64;32]
  let top=sp8(0)
  let low=sp8(0)
@@ -321,7 +357,7 @@ priv fn spGo(mut s:Ultra,units:u64,most:u64)->SpRan {
      }
     }
     if keep {std.simd.i32x8.store_slice(out,mut v,dest)}
-    used+=((mark>>8)*SP_STEP).to_i64();count+=1
+    used+=(((mark>>8)&127)*SP_STEP).to_i64();count+=1
     pc=next;next=later
     continue
    }
@@ -397,12 +433,25 @@ priv fn spGo(mut s:Ultra,units:u64,most:u64)->SpRan {
    }
    if slow {break}
    if dest!=0 {r[dest]=z&0xffffffff}
-   used+=((mark>>8)*SP_STEP).to_i64();count+=1
+   used+=(((mark>>8)&127)*SP_STEP).to_i64();count+=1
    if jump {
     // Branches count from their own place, plain jumps name theirs.
     if kind>=17 && kind!=18 && kind!=19 {later=(at+4+wide*4)&4095}
     // One step is lost, and what comes next starts in a step of its own.
-    used+=(2*SP_STEP).to_i64()-((steps[(later&4092)>>2].to_u64()>>8)*SP_STEP).to_i64()
+    used+=(2*SP_STEP).to_i64()-(((steps[(later&4092)>>2].to_u64()>>8)&127)*SP_STEP).to_i64()
+    // If a whole round changed nothing, the next ones will not either, as the
+    // ports only answer differently once this turn is over.
+    if mark>=0x8000 {
+     if turned!=at {turned=at;since=used;number=count;seen=r}
+     else if seen!=r || used>=end || count>=most {turned=0xffff}
+     else {
+      let one=used-since
+      let rounds=((end-1-used)/one).to_u64()
+      if rounds>(most-1-count)/(count-number) {rounds=(most-1-count)/(count-number)}
+      used+=rounds.to_i64()*one;count+=rounds*(count-number)
+      turned=0xffff
+     }
+    } else {turned=0xffff}
    }
    pc=next;next=later
   }
@@ -416,7 +465,7 @@ priv fn spGo(mut s:Ultra,units:u64,most:u64)->SpRan {
   s.rsp.carry=spBits(carry,differ);s.rsp.cond=spBits(less,more)
   let here=(pc&4092)>>2
   let op=mem[1024+here].to_u64()
-  if slow {used+=((plan[here].to_u64()>>8)*SP_STEP).to_i64();count+=1}
+  if slow {used+=(((plan[here].to_u64()>>8)&127)*SP_STEP).to_i64();count+=1}
   s.sp=move mem
   s.plan=move plan
   if slow {

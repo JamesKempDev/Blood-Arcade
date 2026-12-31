@@ -348,7 +348,7 @@ priv fn ustep(mut s:Ultra) {
 // megabyte of the memory, last until when the memory counts as busy, and held the register that comes late.
 priv struct UFetch {timed:bool=false,beat:u64=0,k:u64=0,queue:u64=0,quiet:u64=0,rows:[u64;8]=[0;8],last:u64=0,renew:u64=U_NEVER,renewed:u64=0,hold:u64=0,cuts:bool=false,ran:u64=0,held:u64=0,
  mode:u64=0,wait:u64=1,tag:u64=0,base:u64=0,readTag:[u64;64]=[0;64],readBase:[u64;64]=[0;64],writeTag:[u64;64]=[0;64],writeBase:[u64;64]=[0;64],
- itag:[u32;512]=[0;512],code:[u32;4096]=[0;4096],dtag:[u32;512]=[0;512],data:[u32;2048]=[0;2048]}
+ itag:[u32;512]=[0;512],code:[u32;4096]=[0;4096],mark:[u32;4096]=[0;4096],dtag:[u32;512]=[0;512],data:[u32;2048]=[0;2048]}
 // What is remembered about pages holds for one kind of program only.
 priv fn uKeep(s:Ultra,mut cache:UFetch) {
  let mode=uMode(s)

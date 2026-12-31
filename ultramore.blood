@@ -662,3 +662,92 @@ test "N64 usual drawing reports its end once the chip may go on" {
  uwrite(mut s,0xa410000c,4)
  assert (s.irq&32)==32
 }
+test "N64 waiting loops of the signal processor end at the same moment" {
+ // Each loop waits for something that does not happen, or counts down.
+ let loops:Vec<Vec<u64>> = [
+  [0x40023000,0x1440fffe,0],            // while a transfer runs, which none does: goes on
+  [0x40022000,0x30420004,0x1040fffd,0], // asks the status
+  [0x8c020010,0x1040fffe,0],            // asks its own memory
+  [0x24420001,0x1440fffe,0],            // counts, so no round is like another
+  [0x40026000,0x1440fffe,0],            // the clock never stands still
+  [0x24630001,0x1000fffe,0x4a031040]    // with a vector instruction
+ ]
+ for k in 0..loops.len() {
+  let a=rawTest()
+  for i in 0..loops[k].len() {uwrite(mut a,0x4001000+4*i,loops[k][i])}
+  uwrite(mut a,0x4001000+4*loops[k].len(),0x08000000)
+  a.rsp.pc=0;a.rsp.next=4
+  let b=a.clone()
+  for n in [7u64,100,3001,50000] {
+   let long=spGo(mut a,n,0xffffffff)
+   let used:i64=0
+   let count:u64=0
+   // One instruction at a time never sees a whole round.
+   while used<n.to_i64() {let r=spGo(mut b,(n.to_i64()-used).to_u64(),1);used+=r.used;count+=r.count}
+   if k!=4 {assert a.rsp.r==b.rsp.r && a.rsp.pc==b.rsp.pc && a.rsp.next==b.rsp.next && long.used==used && long.count==count}
+   // The same with a limit to the number of instructions.
+   let c=a.clone();let d=a.clone()
+   let _=spGo(mut c,1000000,n)
+   if k!=4 {
+    for _ in 0..(if n>4000 {0u64} else {n}) {let _=spGo(mut d,1000000,1)}
+    if n<=4000 {assert c.rsp.r==d.rsp.r && c.rsp.pc==d.rsp.pc}
+   }
+  }
+ }
+}
+test "N64 plans of signal programs are found again" {
+ let seed:u64=19
+ let s=rawTest()
+ let codes:Vec<Vec<u32>> = []
+ for _ in 0..11 {
+  let one:Vec<u32> = []
+  for _ in 0..1024 {one.push(((ultraDice(mut seed)&0xffff)<<16|(ultraDice(mut seed)&0xffff)).to_u32())}
+  codes.push(move one)
+ }
+ for k in 0..60 {
+  let w=if k<11 {k} else {ultraDice(mut seed)%11}
+  for i in 0..1024 {s.sp[1024+i]=codes[w][i]}
+  s.plan=[]
+  spRecall(mut s)
+  let found=s.plan.clone()
+  spPlan(mut s)
+  assert found==s.plan && s.plans.len()<=SP_PLANS
+ }
+ let u=Ultra{}
+ assert loadUltra(mut u,ultraDemo())
+ u.plans=move s.plans
+ assert ultraPoint(mut u).plans.is_empty() && u.plans.len()==SP_PLANS
+}
+test "N64 combiner and picture filter do several values at once" {
+ let seed:u64=23
+ for round in 0..40000 {
+  let v=[0u64;4]
+  for i in 0..4 {v[i]=((ultraDice(mut seed)&0xffff)<<16)|(ultraDice(mut seed)&0xffff);if round%7==i {v[i]=0xff00ff00}}
+  let want:u64=0
+  for j in 0..4 {let k=j*8;want|=mixPart(v[0]>>k,v[1]>>k,v[2]>>k,v[3]>>k)<<k}
+  assert mixAll(v[0],v[1],v[2],v[3])==want
+ }
+ for a in 0..256 {for c in 0..256 {
+  assert (mixAll(a,0,c,0)&255)==mixPart(a,0,c,0) && (mixAll(0,a,c,255)&255)==mixPart(0,a,c,255)
+ }}
+ let row:Vec<u32> = []
+ for i in 0..4000 {
+  let near=ultraDice(mut seed)&0x3f3f
+  row.push((0xff000000|(if i%3==0 {ultraDice(mut seed)*37&0xffffff} else {0x505050+near+((near&63)<<16)})).to_u32())
+ }
+ let out=Vec.filled<u32>(8,0)
+ for i in 1..3990 {
+  std.simd.u32x8.store_slice(vSmooth(std.simd.u32x8.load_slice(row,i),std.simd.u32x8.load_slice(row,i-1),std.simd.u32x8.load_slice(row,i+1)),mut out,0)
+  for n in 0..8 {
+   let want:u64=0xff000000
+   for j in 0..3 {
+    let k=j*8
+    let cv=(row[i+n].to_u64()>>k)&255;let lv=(row[i+n-1].to_u64()>>k)&255;let rv=(row[i+n+1].to_u64()>>k)&255
+    let dl=if cv>lv {cv-lv} else {lv-cv}
+    let dr=if cv>rv {cv-rv} else {rv-cv}
+    want|=((cv*2+(if dl<=16 {lv} else {cv})+(if dr<=16 {rv} else {cv})+2)>>2)<<k
+   }
+   assert out[n].to_u64()==want
+  }
+ }
+}

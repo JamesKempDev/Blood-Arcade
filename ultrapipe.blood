@@ -186,6 +186,24 @@ priv fn mixPart(a:u64,b:u64,c:u64,d:u64)->u64 {
 @inline
 @overflow(wrap)
 priv fn part255(n:u64)->u64 {(n+1+(n>>8))>>8}
+// All four parts of mixPart at once.
+@inline
+@overflow(wrap)
+priv fn mixSplit(v:u64)->simd<i32,4> {
+ (std.simd.i32x4.splat(((v<<32).to_i64()>>32).to_i32())>>std.simd.i32x4.from_array([0i32,8,16,24]))&std.simd.i32x4.splat(255)
+}
+@inline
+@overflow(wrap)
+priv fn mixAll(a:u64,b:u64,c:u64,d:u64)->u64 {
+ let n=(mixSplit(a)-mixSplit(b))*mixSplit(c)
+ let sign=n>>std.simd.i32x4.splat(31)
+ let size=(n^sign)-sign
+ // Divided by 255 without its sign, as the rest is dropped towards zero.
+ let part=(size+std.simd.i32x4.splat(1)+(size>>std.simd.i32x4.splat(8)))>>std.simd.i32x4.splat(8)
+ let v=mixSplit(d)+((part^sign)-sign)
+ let held=std.simd.i32x4.max(std.simd.i32x4.min(v,std.simd.i32x4.splat(255)),std.simd.i32x4.splat(0))
+ std.simd.i32x4.reduce_add(held<<std.simd.i32x4.from_array([0i32,8,16,24])).to_i64().to_u64()&0xffffffff
+}
 @overflow(wrap)
 priv fn pipeCycle(p:UPipe,m:UMix)->u64 {
  let d=p.src[m.d]
@@ -199,7 +217,11 @@ priv fn pipeCycle(p:UPipe,m:UMix)->u64 {
    if (c&255)!=0 {rgb=pipeOver(a,d,c&255)&0xffffff00}
   } else {
    let b=p.src[m.b]
-   rgb=(mixPart(a>>24,b>>24,c>>24,d>>24)<<24)|(mixPart(a>>16,b>>16,c>>16,d>>16)<<16)|(mixPart(a>>8,b>>8,c>>8,d>>8)<<8)
+   if !m.flat {
+    let high=0xffffff00u64
+    return mixAll((a&high)|(p.src[m.aa]&255),(b&high)|(p.src[m.ab]&255),(c&high)|(p.src[m.ac]&255),(d&high)|(p.src[m.ad]&255))
+   }
+   return mixAll(a&0xffffff00,b&0xffffff00,c&0xffffff00,(d&0xffffff00)|(p.src[m.ad]&255))
   }
  }
  let alpha=p.src[m.ad]&255

@@ -5,7 +5,7 @@ namespace orbit
 @derive(std.Json)
 pub struct Ultra {
  rom:Vec<u8> = [],name:str="",identity:str="",ram:Vec<u32> = [],packed:Vec<u32> = [],
- store:UltraStore=UltraStore{},save:Vec<u8> = [],dirty:bool=false,sp:Vec<u32> = [],plan:Vec<u16> = [],pif:Vec<u8> = [],
+ store:UltraStore=UltraStore{},save:Vec<u8> = [],dirty:bool=false,sp:Vec<u32> = [],plan:Vec<u16> = [],plans:Vec<SpPlanned> = [],pif:Vec<u8> = [],
  tlb:Vec<u64> = [],r:Vec<u64> = [],cp:Vec<u64> = [],fp:Vec<u64> = [],fcr:u64=0,lo:u64=0,hi:u64=0,
  pc:u64=0,next:u64=0,delay:bool=false,bad:bool=false,opcode:u64=0,
  ticks:u64=0,line:u64=0,frame:u64=0,irq:u64=0,mask:u64=0,pal:bool=false,

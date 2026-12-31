@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.19**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.20**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -902,9 +902,24 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - 404 of the 405 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The card check found no dot that differs. The Windows build ran all 16 demos under Wine with the same pictures as 0.21.7.18. It uses the profile n64-0.21.7.15.
 - When a score is read from pictures of the window, look at their times first. A folder of the last run looks the same.
 
+### 0.21.7.20 speed
+
+- The user chose three things from a list: a new compiler profile, decoding instructions once and skipping more waiting loops. A second core for the signal processor was not part of it. They want to try that with GPT on a branch of its own.
+- Everything here has to give the same result bit for bit. The sum of all pictures and sound of a run says whether it does.
+- uMark in ultracost.blood turns an instruction into one number: what to branch on (64 and the function for the first kind, 65 for nothing), the two registers it waits for, and whether it needs the data cache. UFetch.mark keeps it next to the code cache, and uFillCode clears it. uRun has one match for both kinds of instruction. uMarked has to agree with uNeeds, which the complete path still uses, and a test compares them.
+- spTurns marks a branch that leads back over at most eight instructions that only calculate and ask (bit 15 of a plan). If a whole round left all registers as they were, spGo counts the rounds that still fit instead of running them. The clock register is left out, as it moves by itself.
+- The same for the main processor worked, but its check cost more than it saved in most games, so it is not here.
+- spRecall keeps the plans of the last eight programs of the signal processor with a copy of each program. Snapshots leave them out.
+- mixAll in ultrapipe.blood does the four parts of the combiner at once, vSmooth in ultradp.blood eight pixels of the picture filter.
+- Compare variants only with a profile of their own. Without one, the same change looked useless or harmful. Linking with --lto full or --opt 3 gained nothing.
+- Time per frame on the build machine, each version with its own profile. Usual mode over eleven games, one thread: 7.3 ms before and 6.2 now (12 to 24% less for each). Exact graphics on one thread: 10.2 and 9.7. Exact graphics with four threads, both processors alone: Banjo-Kazooie 8.7 and 7.3, Perfect Dark 10.9 and 9.1, Super Mario 64 6.2 and 5.7. The whole frame there fell by 13, 11 and 6%.
+- The eleven games lent by the user gave the same checksum of all pictures and sound as 0.21.7.19 over 2,100 frames each, in both modes. The copies were deleted. Ask again for any other use of a game. Sound was not heard.
+- Accu64 in the finished Windows build under Wine: both cartridges gave every count as in 0.21.7.19 (173 exact, 0 different and 12 of 12 timings of the 260 tests, and 1,137 passed and 407 failed for the version of the day, 62972f5).
+- 408 of the 409 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The card check found no dot that differs. The Windows build ran all 16 demos under Wine with the same pictures as 0.21.7.19. It uses the profile n64-0.21.7.20, recorded from the eleven games in both modes, three of them at 2x or 3x, and the generated scenes.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.19-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.20-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 
