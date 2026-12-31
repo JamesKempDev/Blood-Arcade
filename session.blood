@@ -212,6 +212,7 @@ pub fn shotArea(system:str,count:u64)->Viewport {
   for w in widths {for h in heights {if w*h==count {area.w=w.to_i32();area.h=h.to_i32();return area}}}
  }
  if system=="Nintendo 64" {
+  if count==307200 || count==368640 {return Viewport{x:0,y:0,w:640,h:(count/640).to_i32()}}
   let widths:Vec<u64> = [320,440,640]
   let heights:Vec<u64> = [240,330,480]
   for w in widths {for h in heights {if w*h==count {area.w=w.to_i32();area.h=h.to_i32();return area}}}

@@ -25,7 +25,7 @@ priv fn vRows(ram:Vec<u32>,hidden:Vec<u8>,v:VShow,from:u64,to:u64)->Vec<u32> {
   let row=vSource(v,y)*v.pitch
   let at=(y-low)*w
   for x in 0..w {
-   let index=row+(if v.pitch==w {x} else {x*v.pitch/w})
+   let index=row+(if v.screen || v.pitch==w {x} else {x*v.pitch/w})
    if v.fmt==3 {
     let c=ram[((v.base+index*4)>>2)&0x1fffff].to_u64()
     marks[at+x]=((c>>5)&7).to_u8()
@@ -38,6 +38,7 @@ priv fn vRows(ram:Vec<u32>,hidden:Vec<u8>,v:VShow,from:u64,to:u64)->Vec<u32> {
    }
   }
  }
+ if v.screen && !v.edgeAA {return was.slice((from-low)*w,(to-low)*w)}
  vExact(was,marks,w,from-low,to-low,v.restore,v.stray)
 }
 // Lines top to end of a picture. Lines around them are only looked at.
@@ -141,4 +142,61 @@ priv fn vEdge(was:Vec<u32>,marks:Vec<u8>,at:u64,up:u64,down:u64,x:u64,w:u64)->u3
   out|=(if v<0 {0u64} else if v>255 {255} else {v.to_u64()})<<k
  }
  out.to_u32()
+}
+// Lines from to to of the screen, each twice. The repaired picture is read at
+// steps of 1024ths and mixed from the four pixels around a place, down first
+// and then across. Five bits of the place count, like in the textures: that
+// is our reading, as no document gives the number. The first dots of a line
+// stay dark while the console fills its buffers.
+priv const V_DARK:u64=8
+@overflow(wrap)
+priv fn vStretch(ram:Vec<u32>,hidden:Vec<u8>,v:VShow,from:u64,to:u64)->Vec<u32> {
+ if to<=from {return Vec.new<u32>()}
+ let first=(v.yoff+from*v.yscale)>>10
+ let last=((v.yoff+(to-1)*v.yscale)>>10)+2
+ let rows=v
+ rows.outW=((v.xoff+v.dots*v.xscale)>>10)+3
+ rows.padTop=0;rows.padEnd=((v.yoff+v.lines*v.yscale)>>10)+2
+ let w=rows.outW
+ let near=vRows(ram,hidden,rows,first,last)
+ let made=Vec.filled<u32>((to-from)*1280,0xff000000)
+ let bright:Vec<u8> = []
+ // A square root in fourteen bits. The lowest six are noise if asked for.
+ if v.gamma {for i in 0..16384 {bright.push(vRoot(i))}}
+ let mixed=Vec.filled<u64>(w,0)
+ for y in from..to {
+  let py=v.yoff+y*v.yscale
+  let row=((py>>10)-first)*w
+  let fy=if v.smooth {(py>>5)&31} else {0}
+  for x in 0..w {
+   let a=vWide(near[row+x])
+   mixed[x]=if fy==0 {a} else {vMix(a,vWide(near[row+w+x]),fy)}
+  }
+  let at=(y-from)*1280+v.left
+  let px=v.xoff+V_DARK*v.xscale
+  for x in V_DARK..v.dots {
+   let i=px>>10
+   let fx=if v.smooth {(px>>5)&31} else {0}
+   let c=if fx==0 {mixed[i]} else {vMix(mixed[i],mixed[i+1],fx)}
+   if v.gamma {
+    let n=if v.rough {xGrain(v.frame*1048576+y*1024+x)} else {0}
+    c=(bright[((c>>32)&255)*64+(n&63)].to_u64()<<32)|(bright[((c>>16)&255)*64+((n>>6)&63)].to_u64()<<16)|bright[(c&255)*64+((n>>12)&63)].to_u64()
+   }
+   made[at+x]=(0xff000000|((c>>16)&0xff0000)|((c>>8)&0xff00)|(c&255)).to_u32()
+   px+=v.xscale
+  }
+  for x in 0..640 {made[at-v.left+640+x]=made[at-v.left+x]}
+ }
+ made
+}
+@inline
+priv fn vWide(c:u32)->u64 {let v=c.to_u64();((v&0xff0000)<<16)|((v&0xff00)<<8)|(v&255)}
+@inline
+@overflow(wrap)
+priv fn vMix(a:u64,b:u64,part:u64)->u64 {
+ ((a*(32-part)+b*part+0x001000100010)>>5)&0x00ff00ff00ff
+}
+priv fn vRoot(v:u64)->u8 {
+ let root=std.f64.sqrt(v.to_f64()).to_u64()*2
+ (if root>=254 {255u64} else {root}).to_u8()
 }

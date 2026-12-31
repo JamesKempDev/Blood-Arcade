@@ -10,6 +10,7 @@ priv const X_QUEUE:u64=262144
 // Takes in what the program has written.
 priv fn dpList(mut s:Ultra,end:u64) {
  let at=s.io[34]&0xfffff8
+ let begun=at
  let work:u64=0
  while at<end && work<32768 && !s.bad {
   let a=dpValue(s,at)
@@ -25,17 +26,32 @@ priv fn dpList(mut s:Ultra,end:u64) {
     let pixels=xSize(s.dp,s.queue,from)
     s.drawWork+=pixels
     if s.drawWork>32000000 {s.bad=true}
-    if pixels>0 {dpBusy(mut s,dpTicks(s,pixels))}
-   } else {dpSet(mut s.dp,op,a,s.queue[from+1].to_u64())}
+    if pixels>0 {let t=dpTicks(s,pixels);s.time.guess+=t;dpBusy(mut s,t+12)}
+   } else {
+    // Waits of a fixed length (n64brew.dev, Reality Display Processor).
+    if op==38 {dpBusy(mut s,19)} else if op==39 {dpBusy(mut s,37)} else if op==40 {dpBusy(mut s,25)}
+    else if op==48 || op==51 || op==52 {dpLoads(mut s,xLoaded(s.dp,s.queue[from].to_u64(),s.queue[from+1].to_u64(),op))}
+    dpSet(mut s.dp,op,a,s.queue[from+1].to_u64())}
    if s.queue.len()>=X_QUEUE {s.queueDue=true}
   }
   at+=n;s.dp.commands+=1;work+=1
  }
  s.io[34]=at
+ dpHand(mut s,begun,at)
 }
 priv fn xLength(op:u64)->u64 {
  if op>=8 && op<=15 {return 32+((op>>2)&1)*64+((op>>1)&1)*64+(op&1)*16}
  if op==36 || op==37 {16} else {8}
+}
+// How many bytes a command brings into texture memory.
+@overflow(wrap)
+priv fn xLoaded(dp:UltraDp,a:u64,b:u64,op:u64)->u64 {
+ let size=dp.grain&3
+ if op==51 {return ((((((b>>12)&4095)+4096-((a>>12)&4095))&4095)+1)*4<<size)/8}
+ let w=((((b>>14)&1023)+1024-((a>>14)&1023))&1023)+1
+ if op==48 {return w*2}
+ let h=((((b>>2)&1023)+1024-((a>>2)&1023))&1023)+1
+ ((w*h*4)<<size)/8
 }
 priv fn xDraws(op:u64)->bool {op>=8 && op<=15 || op==36 || op==37 || op==54}
 // About how many pixels a shape has inside the frame.
@@ -174,6 +190,7 @@ priv fn xBlock(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,a:u64,b:u64,c
  let pipe=uPipe(w.dp,mut g,(b>>24)&7,true,true)
  for y in y0..y1 {
   if x1<=x0 || !xOwns(w,y) {continue}
+  w.cost+=(x1-x0)*(if !fills {5u64} else if w.dp.size==3 {5} else {3})
   let row=y*w.wide
   if x0==0 && x1==w.wide && fills {w.heldC[y]=3} else {xFetch(ram,hidden,mut w,y,false);w.heldC[y]=3}
   if fills {for x in x0..x1 {w.c[row+x]=xPlain(w,row+x)};continue}
@@ -220,22 +237,24 @@ priv fn xBegin(mut s:Ultra)->UDraw {
  s.queueDue=false
  rawTake(mut s)
 }
-priv fn xEnd(mut s:Ultra,mut g:UDraw) {
+priv fn xEnd(mut s:Ultra,mut g:UDraw,cost:u64) {
  rawGive(mut s,mut g)
  s.dp.seed=(s.dp.seed+s.queue.len())&0xffffffff
  s.queue.clear()
+ dpSettle(mut s,cost)
 }
 // Draws everything that waits, without help.
 priv fn xFlush(mut s:Ultra) {
  s.queueDue=false
  if s.queue.is_empty() {return}
  let g=xBegin(mut s)
+ let cost:u64=0
  for p in xParts(s) {
   let r=xPlay(s.ram,s.hidden,s.queue,p,g,0,1)
-  xStore(mut s,r.w)
+  xStore(mut s,r.w);cost+=r.w.cost
   g=move r.g
  }
- xEnd(mut s,mut g)
+ xEnd(mut s,mut g,cost)
 }
 // The same with a crew. Small stretches are not worth waking it.
 priv fn xFlushCrew(mut s:Ultra) needs {std.tasks.Tasks} {
@@ -244,19 +263,20 @@ priv fn xFlushCrew(mut s:Ultra) needs {std.tasks.Tasks} {
  let crew=std.tasks.Tasks.width()
  if crew>6 {crew=6}
  let g=xBegin(mut s)
+ let cost:u64=0
  for p in xParts(s) {
   let n=if p.pixels<12000 {1u64} else {crew}
   if n<2 {
    let r=xPlay(s.ram,s.hidden,s.queue,p,g,0,1)
-   xStore(mut s,r.w)
+   xStore(mut s,r.w);cost+=r.w.cost
    g=move r.g
    continue
   }
   let lots:Vec<u64> = []
   for i in 0..n {lots.push(i)}
   let all=std.tasks.par_map(lots,|k| xPlay(s.ram,s.hidden,s.queue,p,g,k,n))
-  for r in all {xStore(mut s,r.w)}
+  for r in all {xStore(mut s,r.w);cost+=r.w.cost}
   g=all[0].g.clone()
  }
- xEnd(mut s,mut g)
+ xEnd(mut s,mut g,cost)
 }

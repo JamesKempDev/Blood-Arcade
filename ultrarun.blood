@@ -30,6 +30,9 @@ priv fn uReachNew(s:Ultra,mut c:UFetch,a:u64,writing:bool)->u64 {
  else {c.readTag[page&63]=page+1;c.readBase[page&63]=base}
  to
 }
+// Still in the same waiting loop, and nothing interrupted it.
+@inline
+priv fn uWaits(s:Ultra,c:UFetch)->bool {c.wait==s.pc && !s.delay && s.next==s.pc+4 && (s.irq&s.mask)==0}
 // Runs up to n instructions, less if the program only waits.
 priv const U_NOWHERE:u64=0xffffffffffffffff
 @overflow(wrap)

@@ -213,7 +213,9 @@ priv fn vWeave(mut s:Ultra,at:u64,row:u64)->u64 {
 priv struct VShow {
  on:bool=false,exact:bool=false,edgeAA:bool=false,laced:bool=false,europe:bool=false,windowed:bool=false,
  fmt:u64=0,base:u64=0,pitch:u64=0,outW:u64=0,outH:u64=0,
- yscale:u64=0,yoff:u64=0,visOut:u64=0,padTop:u64=0,padEnd:u64=0,restore:bool=false,stray:bool=false
+ yscale:u64=0,yoff:u64=0,visOut:u64=0,padTop:u64=0,padEnd:u64=0,restore:bool=false,stray:bool=false,
+ // For the picture as the video output stretches it over the screen.
+ screen:bool=false,xscale:u64=0,xoff:u64=0,left:u64=0,dots:u64=0,lines:u64=0,smooth:bool=true,gamma:bool=false,rough:bool=false,frame:u64=0
 }
 // The line of the memory behind a line of the picture.
 priv fn vSource(v:VShow,y:u64)->u64 {
@@ -225,6 +227,7 @@ priv fn vSource(v:VShow,y:u64)->u64 {
 priv fn ultraVideo(mut s:Ultra) {
  let v=vOpen(mut s)
  if !v.on {return}
+ if v.screen {vPlace(mut s,v.padTop*v.outW,vStretch(s.ram,s.hidden,v,0,v.lines));return}
  if v.exact {vPlace(mut s,v.padTop*v.outW,vRows(s.ram,s.hidden,v,v.padTop,v.padEnd))}
  vClose(mut s,v)
 }
@@ -236,13 +239,19 @@ priv fn ultraVideoCrew(mut s:Ultra) needs {std.tasks.Tasks} {
   let n=std.tasks.Tasks.width()
   if n>6 {n=6}
   if n<1 {n=1}
-  let tall=v.padEnd-v.padTop
+  let first=if v.screen {0} else {v.padTop}
+  let tall=if v.screen {v.lines} else {v.padEnd-v.padTop}
   let lots:Vec<u64> = []
   for i in 0..n {lots.push(i)}
-  let all=std.tasks.par_map(lots,|k| vRows(s.ram,s.hidden,v,v.padTop+tall*k/n,v.padTop+tall*(k+1)/n))
+  let all=std.tasks.par_map(lots,|k| {
+   let from=first+tall*k/n
+   let to=first+tall*(k+1)/n
+   if v.screen {vStretch(s.ram,s.hidden,v,from,to)} else {vRows(s.ram,s.hidden,v,from,to)}
+  })
   let at=v.padTop*v.outW
   for part in all {vPlace(mut s,at,part);at+=part.len()}
  }
+ if v.screen {return}
  vClose(mut s,v)
 }
 priv fn vPlace(mut s:Ultra,at:u64,part:Vec<u32>) {
@@ -264,6 +273,10 @@ priv fn vOpen(mut s:Ultra)->VShow {
  let laced=(s.io[128]&64)!=0 && windowed && wide>320 && wide<=641 && pitch>=2*wide-2 && pitch<=2*wide+2 && pitch<=1280
  if laced {wide=pitch/2}
  if laced {base=vWeave(mut s,base,wide*(if fmt==3 {4} else {2}));pitch=wide}
+ let dots=((s.io[137]&1023)+1024-((s.io[137]>>16)&1023))&1023
+ if s.exact && windowed && !laced && dots>0 && dots<=640 && (s.io[140]&4095)>0 && (s.io[137]&1023)>((s.io[137]>>16)&1023) {
+  return vScreen(mut s,VShow{on:true,exact:true,screen:true,laced:true,fmt,base,pitch,yscale,yoff,dots})
+ }
  let outW=if pitch>320 && pitch<=640 {pitch} else {320u64}
  // European machines show up to 288 lines. Leaving some out would cut
  // through letters.
@@ -292,6 +305,40 @@ priv fn vOpen(mut s:Ultra)->VShow {
  let edgeAA=!exact && fmt==2 && ((s.io[128]>>8)&3)<2 && (s.io[128]&0x10010)!=0
  VShow{on:true,exact,edgeAA,laced,europe,windowed,fmt,base,pitch,outW,outH,yscale,yoff,visOut,padTop,padEnd,
   restore:fmt==2 && (s.io[128]&0x10000)!=0,stray:(s.io[128]&16)!=0}
+}
+// The screen has 640 dots on 240 lines, or up to 288 in Europe. Every line is
+// kept twice, so that the picture has its usual shape on square dots.
+priv fn vScreen(mut s:Ultra,now:VShow)->VShow {
+ let v=now
+ let status=s.io[128]
+ let mode=(status>>8)&3
+ let hstart=(s.io[137]>>16)&1023
+ let vstart=(s.io[138]>>16)&1023
+ let lines=((s.io[138]&1023)-vstart)/2
+ let tall=if s.pal && lines>240 {288u64} else {240}
+ if lines>tall {lines=tall}
+ let side=if s.pal {128u64} else {108}
+ let top=if s.pal {if tall==288 {45u64} else {93}} else {35}
+ v.outW=640;v.outH=tall*2;v.lines=lines
+ v.left=if hstart>side {hstart-side} else {0}
+ if v.left+v.dots>640 {v.left=640-v.dots}
+ let down=if vstart>top {(vstart-top)/2} else {0}
+ if down+lines>tall {down=tall-lines}
+ v.padTop=down*2;v.padEnd=(down+lines)*2
+ v.xscale=s.io[140]&4095;v.xoff=(s.io[140]>>16)&4095
+ // Modes 2 and 3 repair nothing, and mode 3 repeats pixels as they are.
+ v.smooth=mode<3
+ v.restore=v.fmt==2 && mode<2 && (status&0x10000)!=0
+ v.stray=mode<2 && (status&16)!=0
+ v.edgeAA=mode<2
+ v.gamma=(status&8)!=0;v.rough=(status&4)!=0;v.frame=s.frame
+ if s.outW!=v.outW || s.outH!=v.outH || s.pixels.len()!=v.outW*v.outH {
+  s.outW=v.outW;s.outH=v.outH
+  s.pixels=Vec.filled<u32>(v.outW*v.outH,0xff000000)
+ }
+ for i in 0..v.padTop*640 {s.pixels[i]=0xff000000}
+ for i in v.padEnd*640..s.pixels.len() {s.pixels[i]=0xff000000}
+ v
 }
 priv fn vClose(mut s:Ultra,show:VShow) {
  let exact=show.exact
