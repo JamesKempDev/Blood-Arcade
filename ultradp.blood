@@ -225,6 +225,7 @@ priv fn vSource(v:VShow,y:u64)->u64 {
  } else {y}
 }
 priv fn ultraVideo(mut s:Ultra) {
+ if largeVideo(mut s) {return}
  let v=vOpen(mut s)
  if !v.on {return}
  if v.screen {vPlace(mut s,v.padTop*v.outW,vStretch(s.ram,s.hidden,v,0,v.lines));return}
@@ -233,6 +234,7 @@ priv fn ultraVideo(mut s:Ultra) {
 }
 // The same with a crew: each worker takes a strip of an exact picture.
 priv fn ultraVideoCrew(mut s:Ultra) needs {std.tasks.Tasks} {
+ if largeVideoCrew(mut s) {return}
  let v=vOpen(mut s)
  if !v.on {return}
  if v.exact {
@@ -309,6 +311,17 @@ priv fn vOpen(mut s:Ultra)->VShow {
 // The screen has 640 dots on 240 lines, or up to 288 in Europe. Every line is
 // kept twice, so that the picture has its usual shape on square dots.
 priv fn vScreen(mut s:Ultra,now:VShow)->VShow {
+ let v=vFrame(s,now)
+ if s.outW!=v.outW || s.outH!=v.outH || s.pixels.len()!=v.outW*v.outH {
+  s.outW=v.outW;s.outH=v.outH
+  s.pixels=Vec.filled<u32>(v.outW*v.outH,0xff000000)
+ }
+ for i in 0..v.padTop*640 {s.pixels[i]=0xff000000}
+ for i in v.padEnd*640..s.pixels.len() {s.pixels[i]=0xff000000}
+ v
+}
+// Where on the screen the picture lies, and how it is stretched.
+priv fn vFrame(s:Ultra,now:VShow)->VShow {
  let v=now
  let status=s.io[128]
  let mode=(status>>8)&3
@@ -332,12 +345,6 @@ priv fn vScreen(mut s:Ultra,now:VShow)->VShow {
  v.stray=mode<2 && (status&16)!=0
  v.edgeAA=mode<2
  v.gamma=(status&8)!=0;v.rough=(status&4)!=0;v.frame=s.frame
- if s.outW!=v.outW || s.outH!=v.outH || s.pixels.len()!=v.outW*v.outH {
-  s.outW=v.outW;s.outH=v.outH
-  s.pixels=Vec.filled<u32>(v.outW*v.outH,0xff000000)
- }
- for i in 0..v.padTop*640 {s.pixels[i]=0xff000000}
- for i in v.padEnd*640..s.pixels.len() {s.pixels[i]=0xff000000}
  v
 }
 priv fn vClose(mut s:Ultra,show:VShow) {

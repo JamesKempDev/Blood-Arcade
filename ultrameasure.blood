@@ -1,0 +1,130 @@
+namespace orbit
+
+// Tests of details of the Nintendo 64 drawing chip that Accu64 measured on
+// consoles. The numbers here are worked out from the rules, by hand.
+priv fn paintOne(mode:u64,prim:u64,have:u32,deep:u64,least:u64)->u64 {
+ let s=xTest()
+ s.dp.size=3;s.dp.other=0xf0;s.dp.mode=mode;s.dp.prim=prim
+ let g=uDrawState()
+ g.primDepth=deep;g.fog=0x00000080;g.blend=least
+ for i in 0..64 {upoke(mut s,0x100000+4*i,have.to_u64())}
+ xTry(mut s,mut g,(32<<12)|4,16<<12,0,0,54)
+ uram(s,0x100000+4*5)
+}
+priv fn redOf(a:u64,b:u64)->u64 {((200*a+80*b)>>5)&255}
+test "N64 weights beside stored coverage have three bits and follow the slopes" {
+ // Primitive times its alpha plus memory times its coverage.
+ let mode:u64=0x0055404c
+ // Alpha 0x7f is 15 of 31 and counts 12, coverage 3 counts 16.
+ assert paintOne(mode,0xc800007f,0x50000060,0x8000,0)>>24==redOf(12,16)
+ // Each step of the slope halves it.
+ assert paintOne(mode,0xc800007f,0x50000060,0x4000,0)>>24==redOf(12,8)
+ assert paintOne(mode,0xc800007f,0x500000e0,0x4000,0)>>24==redOf(12,16)
+ assert paintOne(mode,0xc800007f,0x500000e0,1,0)>>24==redOf(12,4)
+ assert xLess(31,15,15)==28 && xLess(28,15,13)==4 && xLess(28,3,9)==28 && xLess(28,15,0)==0
+}
+test "N64 alpha that stands for coverage is also compared" {
+ // Coverage times alpha: 100 of a full pixel stay 100, and all of 255 too.
+ for limit in [99u64,100,101,255] {
+  let v=paintOne(0x3001,0xc8000064,0,0,limit)
+  assert (v>>24==200)==(limit<=100)
+  // Coverage alone is full here, whatever the alpha.
+  assert paintOne(0x2001,0xc8000064,0,0,limit)>>24==200
+  // And without the switch the alpha itself decides.
+  assert (paintOne(0x1001,0xc8000064,0,0,limit)>>24==200)==(limit<=100)
+ }
+}
+test "N64 places held at the edge of a texture still go through its mask" {
+ // Held at 5, then turned round in a pattern of two.
+ let mode:u64=(1<<4)|256|512
+ assert uWrap(5,6,mode)==1 && uWrap(9,6,mode)==1 && uWrap(4,6,mode)==0 && uWrap(0-3,6,mode)==0
+ assert uWrap(9,6,512|(3<<4))==5 && uWrap(9,6,0)==5
+ // Shifted up, a place keeps sixteen bits.
+ assert tapSpace(0x7001,0,0-5)==0x20 && tapSpace(0x7001,8,0-4)==0x10-8 && tapSpace(0-64,0,2)==0-16
+}
+test "N64 palettes hold each colour four times, one for each texel of the filter" {
+ let s=xTest()
+ s.dp.other=0x8000
+ let g=uDrawState()
+ g.loaded=true
+ let t=UTile{desc:(2<<21)|(1<<19)|(2<<9),width:8,height:8}
+ g.tiles[0]=t
+ for i in 0..64 {g.memory[i]=3}
+ uColourPut(mut g,3,0xf801)
+ let tap=pipeTap(g,0)
+ assert tapPoint(s.dp,mut g,tap,40,40)==0xff0000ff
+ // Four different ones: a point between texels mixes them.
+ for j in 0..4 {uTmem(mut g,2048+8*3+2*j,[0xf801u64,0x07c1,0x003f,0xffff][j])}
+ uStale(mut g)
+ assert tapPoint(s.dp,mut g,tap,32,32)==0xff0000ff
+ assert tapPoint(s.dp,mut g,tap,32+16,32)==0x808000ff
+ assert tapPoint(s.dp,mut g,tap,32+31,32+31)>>24==(255*30+16)>>5
+ // Texels of two bytes name their colour with the upper one.
+ g.tiles[0].desc=(2<<19)|(2<<9)
+ for i in 0..32 {g.memory[2*i]=3;g.memory[2*i+1]=99}
+ assert uTexel(s,g,g.tiles[0],1,0)==0xff0000ff
+}
+priv fn laneOf(g:UDraw,word:u64,j:u64)->u64 {(g.memory[8*word+2*j].to_u64()<<8)|g.memory[8*word+2*j+1].to_u64()}
+test "N64 palette loads follow the sizes of picture and tile" {
+ let s=xTest()
+ for i in 0..256 {uputHalf(mut s,0x200000+2*i,0x1000+i)}
+ s.dp.texture=0x200000;s.dp.pitch=256
+ for kind in 0..4 {
+  for size in 1..4 {
+   let g=uDrawState()
+   g.tiles[7].desc=(kind<<19)|256
+   s.dp.grain=size;s.dp.depth=size
+   uPalette(s,mut g,0xf0000000,0x07000000|(31<<14))
+   // How far apart two colours lie, there and in the picture.
+   let step=if kind==3 {4u64} else {1<<kind}
+   let n:u64=if size==1 {4} else if size==2 {32} else {16}
+   let from:u64=if size==2 {1} else {4}
+   for i in 0..n {
+    let word=256+(if size==1 {2*i*step} else if size==2 {i*step} else {i*step/2})
+    if size==3 && kind==0 && i+1<n && (i&1)==0 {continue}
+    if word>=512 {break}
+    assert laneOf(g,word,0)==0x1000+from*i && laneOf(g,word,1)==0x1000+from*i
+    if kind==3 {assert laneOf(g,word-256,1)==0x1000+from*i} else {assert laneOf(g,word,3)==0x1000+from*i}
+   }
+  }
+ }
+}
+test "N64 copying into a picture of one byte takes the upper half of a colour" {
+ let s=xTest()
+ s.dp.size=1;s.dp.width=320
+ s.dp.other=0x208000;s.dp.mode=1
+ let g=uDrawState()
+ g.loaded=true;g.blend=0x40
+ g.tiles[0]=UTile{desc:(2<<21)|(1<<19)|(2<<9),width:16,height:16}
+ for i in 0..16 {g.memory[i]=i.to_u8();uColourPut(mut g,i,(i<<12)|0xff)}
+ for i in 0..8 {upoke(mut s,0x100000+4*i,0x05050505)}
+ let w=XWork{dp:s.dp.clone(),wide:320,tall:240,c:Vec.filled<u32>(76800,0),heldC:Vec.filled<u8>(240,0),heldZ:Vec.filled<u8>(240,0)}
+ s.hidden=Vec.filled<u8>(4194304,0)
+ xBlock(s.ram,s.hidden,mut w,mut g,(15*4<<12)|0,0,0,0x10000400,36)
+ xStore(mut s,w)
+ // Bytes below the limit leave the picture alone.
+ for i in 0..16 {assert ubyte(s,0x100000+i)==(if i<4 {5} else {i<<4})}
+}
+test "N64 brightness of three bits fills all eight" {
+ let s=xTest()
+ let g=uDrawState()
+ g.loaded=true
+ for i in 0..8 {g.memory[i]=((4*i)<<4|(4*i+2)).to_u8()}
+ let t=UTile{desc:(3<<21)|(2<<9),width:16,height:1}
+ for i in 0..4 {assert uTexel(s,g,t,2*i,0)>>24==[0u64,0x49,0x92,0xdb][i] && uTexel(s,g,t,2*i+1,0)>>24==[0x24u64,0x6d,0xb6,0xff][i]}
+}
+test "N64 memory repeats one write when asked to" {
+ // The first register of the interrupt unit is told 32 bytes, then a word and
+ // a pair of words are written past the caches.
+ for pair in 0..2 {
+  let s=costCpu([0x3c08a430,0x2409011f,0xad090000,0x3c0aa012,if pair==1 {0xfd4b0000} else {0xad4b0000},0xad4b0080,0x1000ffff,0])
+  s.r[11]=0x1122334455667788
+  for i in 0..48 {upoke(mut s,0x120000+4*i,7)}
+  let c=uTake(s)
+  uRun(mut s,mut c,400)
+  uGive(mut s,c)
+  for i in 0..8 {assert uram(s,0x120000+4*i)==(if pair==1 && (i&1)==0 {0x11223344u64} else {0x55667788})}
+  assert uram(s,0x120020)==7 && uram(s,0x120080)==0x55667788 && uram(s,0x120084)==7
+  assert (uread(s,0x4300000)&128)==0
+ }
+}

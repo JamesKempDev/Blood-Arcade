@@ -1,0 +1,495 @@
+namespace orbit
+
+// Nintendo 64 pictures drawn again with two to four times the lines and dots.
+// The game, its memory and its saves only ever know the picture of the usual
+// size. A list is drawn a second time with the same arithmetic into a larger
+// copy, which is kept beside the memory and compared with it: where the
+// memory holds something else than the list left there, the copy takes it
+// over in large dots. Without a copy the usual picture is shown.
+//
+// A colour is held as red, green, blue and three bits of coverage, a depth as
+// its value in memory times four plus its two extra bits.
+//
+// The drawing itself waits as a list of jobs (LJob) until the next picture of
+// the game is under way, so that both share the time. A job brings everything
+// it needs: the commands, the settings before the first, what the program has
+// written into the picture, and the pages of memory that textures come from.
+// The dots of the copies are shared out in strips of sixteen lines (LLot), so
+// that every worker draws right into its own.
+@derive(std.Json)
+pub struct ULarge {
+ at:u64=0,wide:u64=0,size:u64=0,scale:u64=1,tall:u64=0,deep:bool=false,used:u64=0,was:Vec<u32> = []
+}
+@derive(std.Json)
+priv struct LPlane {wide:u64=0,dots:Vec<u32> = []}
+@derive(std.Json)
+pub struct LLot {planes:Vec<LPlane> = []}
+@derive(std.Json)
+pub struct LBack {ram:Vec<u32> = [],lots:Vec<LLot> = []}
+@derive(Copy, std.Json)
+priv struct LFresh {at:u64=0,wide:u64=0,lines:u64=0,keep:bool=false}
+@derive(std.Json)
+pub struct LJob {
+ p:XPart=XPart{},q:Vec<u32> = [],raw:URaw=URaw{},fresh:Vec<LFresh> = [],
+ // Groups of eleven: copy, scale and count, line, first dot, eight values.
+ takes:Vec<u32> = [],pages:Vec<u32> = [],data:Vec<u32> = []
+}
+priv const L_STALE:u32=0xfedcba98
+priv const L_MOST:u64=600
+// Pictures that are fine already are only doubled.
+priv fn largeScale(fine:u64,wide:u64)->u64 {
+ let n=fine
+ while n>1 && wide*n>1360 {n-=1}
+ n
+}
+@inline
+priv fn largeWord(ram:Vec<u32>,v:ULarge,i:u64)->u32 {
+ if v.size==3 {tWord(ram,v.at+4*i).to_u32()} else {tHalf(ram,v.at+2*i).to_u32()}
+}
+// What a pixel of the memory looks like in the copy.
+@inline
+priv fn largeColor(h:u64,extra:u64)->u32 {
+ ((rgbUltra(h)<<8)|((((h&1)<<2)|extra)<<5)).to_u32()
+}
+// Takes over what the memory holds by now, eight pixels at a time. to is the
+// place of the copy in the list.
+priv fn largeTake(mut v:ULarge,mut job:LJob,to:u64,ram:Vec<u32>,hidden:Vec<u8>,rows:u64) {
+ let want=if rows>L_MOST {L_MOST} else {rows}
+ if v.tall<want {
+  let more=want-v.tall
+  job.fresh.push(LFresh{at:to,wide:v.wide*v.scale,lines:want*v.scale,keep:v.tall>0})
+  v.was.append_move(Vec.filled<u32>(v.wide*more,0))
+  // Lines that are new hold nothing yet, whatever they seem to say.
+  for i in v.wide*v.tall..v.wide*want {v.was[i]=largeWord(ram,v,i)^1}
+  v.tall=want
+ }
+ for y in 0..want {
+  let row=y*v.wide
+  let x:u64=0
+  while x<v.wide {
+   let end=if x+8<v.wide {x+8} else {v.wide}
+   let same=for i in row+x..row+end {if v.was[i]!=largeWord(ram,v,i) {break false}} else {true}
+   if !same {
+    job.takes.push((to|(v.scale<<8)|((end-x)<<16)).to_u32());job.takes.push(y.to_u32());job.takes.push(x.to_u32())
+    for i in row+x..row+end {
+     let h=largeWord(ram,v,i)
+     v.was[i]=h
+     job.takes.push(if v.size==3 {h} else {
+      let extra=xBits(hidden,v.at+2*i,h.to_u64())
+      if v.deep {((h.to_u64()<<2)|extra).to_u32()} else {largeColor(h.to_u64(),extra)}
+     })
+    }
+    for _ in end..x+8 {job.takes.push(0)}
+   }
+   x=end
+  }
+ }
+}
+// The place of a copy in the list, made if there is none yet.
+priv fn largeFind(mut s:Ultra,at:u64,wide:u64,size:u64,deep:bool,spare:u64)->u64 {
+ let scale=largeScale(s.fine,wide)
+ let oldest=if spare==0 {1u64} else {0}
+ for i in 0..s.large.len() {
+  let v=s.large[i]
+  if oldest>=s.large.len() {oldest=0}
+  if v.at==at && v.wide==wide && v.size==size && v.deep==deep && v.scale==scale {s.large[i].used=s.frame;return i}
+  if i!=spare && v.used<s.large[oldest].used {oldest=i}
+ }
+ let v=ULarge{at,wide,size,scale,deep,used:s.frame}
+ if s.large.len()<10 {s.large.push(move v);return s.large.len()-1}
+ s.large[oldest]=move v
+ oldest
+}
+// Notes the drawing of a stretch of the list for the copies, or answers that
+// it has none. Small pictures are textures in the making and stay as they are.
+priv fn largePart(mut s:Ultra,p:XPart,g:UDraw)->Option<XPart> {
+ if s.fine<2 || p.pixels==0 || p.width<256 || p.size<2 || p.tall==0 {return .None}
+ let scale=largeScale(s.fine,p.width)
+ if scale<2 || p.image==p.zbuf {return .None}
+ for v in s.large {if v.deep && v.at==p.image {return .None}}
+ let out=p.clone()
+ out.scale=scale
+ if out.tall>L_MOST {out.tall=L_MOST}
+ let job=LJob{q:s.queue.slice(p.from,p.to)}
+ out.atC=largeFind(mut s,p.image,p.width,p.size,false,99)
+ largeTake(mut s.large[out.atC],mut job,out.atC,s.ram,s.hidden,p.tall)
+ out.atZ=largeFind(mut s,p.zbuf,p.width,2,true,out.atC)
+ largeTake(mut s.large[out.atZ],mut job,out.atZ,s.ram,s.hidden,p.tall)
+ // The commands now start at 0, which only the noise can tell.
+ out.from=0;out.to=job.q.len();out.dp.seed+=p.from
+ job.p=out.clone()
+ job.raw=URaw{tiles:g.tiles.clone(),memory:g.memory.clone(),mux0:g.mux0,mux1:g.mux1,fog:g.fog,blend:g.blend,primDepth:g.primDepth,look:g.look,loaded:g.loaded}
+ largeNeeds(s.ram,mut job)
+ s.jobs.push(move job)
+ .Some(move out)
+}
+// Keeps the pages that the textures of a job are loaded from.
+@overflow(wrap)
+priv fn largeNeeds(ram:Vec<u32>,mut job:LJob) {
+ let seen=Vec.filled<bool>(2048,false)
+ let dp=job.p.dp.clone()
+ let loaded=job.raw.loaded
+ let at:u64=0
+ while at<job.q.len() {
+  let a=job.q[at].to_u64()
+  let b=job.q[at+1].to_u64()
+  let op=a>>24&63
+  if op==48 {
+   let left=(a>>14)&1023
+   let right=(b>>14)&1023
+   let size=if dp.grain==1 {0u64} else if dp.grain==3 {2} else {1}
+   if right>=left {largePage(ram,mut job,mut seen,dp.texture+((left+((a>>2)&1023)*dp.pitch)<<size),((right+1-left)<<size)+16)}
+   loaded=true
+  } else if op==51 || op==52 {
+   let size=if dp.grain<4 {dp.grain} else {dp.depth}
+   let bytes=4u64<<size
+   let block=op==51
+   let x=(a>>12)&4095
+   let y=a&4095
+   let right=(b>>12)&4095
+   let bottom=b&4095
+   if right>=x && (block || bottom>=y) {
+    let rows=if block {1u64} else {1+(bottom-y)/4}
+    let cols=if block {1+right-x} else {1+(right-x)/4}
+    let origin=if block {y*dp.pitch+x} else {(y/4)*dp.pitch+x/4}
+    let span=(cols*bytes+7)/8
+    if span*rows<=8192 {for row in 0..rows {largePage(ram,mut job,mut seen,dp.texture+((origin+row*dp.pitch)*bytes)/8,span+16)}}
+   }
+   loaded=true
+  } else if !loaded && xDraws(op) && op!=54 {
+   // Before the first load, shapes read the picture in memory itself.
+   largePage(ram,mut job,mut seen,dp.texture,(4096*(dp.pitch+dp.tw+1)+8)*4)
+  }
+  if !xDraws(op) {dpSet(mut dp,op,a,b)}
+  at+=xLength(op)/4
+ }
+}
+@overflow(wrap)
+priv fn largePage(ram:Vec<u32>,mut job:LJob,mut seen:Vec<bool>,from:u64,bytes:u64) {
+ let first=from>>12
+ let last=(from+bytes)>>12
+ if last>first+2047 {last=first+2047}
+ for k in first..last+1 {
+  let page=k&2047
+  if seen[page] {continue}
+  seen[page]=true
+  job.pages.push(page.to_u32())
+  job.data.append_move(ram.slice(page*1024,page*1024+1024))
+ }
+}
+// Which strips belong to a worker, as for the usual picture.
+@inline
+priv fn largeAt(y:u64,crew:u64)->u64 {if crew==1 {y} else {(y>>4)/crew*16+(y&15)}}
+// One worker's share of a job.
+priv fn largeLot(mut l:LLot,ram:Vec<u32>,job:LJob,lot:u64,crew:u64) {
+ for f in job.fresh {
+  let need=f.at+1
+  let have=l.planes.len()
+  if have<need {for _ in have..need {l.planes.push(LPlane{})}}
+  let size=f.wide*(if crew==1 {f.lines} else {(((f.lines+15)>>4)+crew-1)/crew*16})
+  if !f.keep {l.planes[f.at]=LPlane{wide:f.wide,dots:Vec.filled<u32>(size,0)};continue}
+  let held=l.planes[f.at].dots.len()
+  if size>held {l.planes[f.at].dots.append_move(Vec.filled<u32>(size-held,0))}
+ }
+ for i in 0..job.takes.len()/11 {
+  let k=11*i
+  let head=job.takes[k].to_u64()
+  let at=head&255
+  let scale=(head>>8)&255
+  let n=head>>16
+  let wide=l.planes[at].wide
+  for y in job.takes[k+1].to_u64()*scale..(job.takes[k+1].to_u64()+1)*scale {
+   if crew>1 && (y>>4)%crew!=lot {continue}
+   let to=largeAt(y,crew)*wide+job.takes[k+2].to_u64()*scale
+   for j in 0..n {
+    let v=job.takes[k+3+j]
+    for m in 0..scale {l.planes[at].dots[to+j*scale+m]=v}
+   }
+  }
+ }
+ let p=job.p
+ if p.pixels==0 {return}
+ let g=rawDraw(job.raw)
+ g.texels=Vec.filled<u64>(8192,0)
+ let w=XWork{dp:p.dp.clone(),wide:p.width*p.scale,tall:p.tall*p.scale,lot,crew,scale:p.scale,heldC:Vec.filled<u8>(p.tall*p.scale,0),heldZ:Vec.filled<u8>(p.tall*p.scale,0)}
+ w.c=std.mem.replace(mut l.planes[p.atC].dots,[])
+ w.z=std.mem.replace(mut l.planes[p.atZ].dots,[])
+ // Nothing larger is ever read from the memory but textures.
+ xDrawList(ram,[],job.q,p,mut w,mut g)
+ l.planes[p.atC].dots=std.mem.replace(mut w.c,[])
+ l.planes[p.atZ].dots=std.mem.replace(mut w.z,[])
+}
+priv fn rawDraw(r:URaw)->UDraw {
+ UDraw{nine:true,tiles:r.tiles.clone(),memory:r.memory.clone(),mux0:r.mux0,mux1:r.mux1,fog:r.fog,blend:r.blend,primDepth:r.primDepth,look:r.look,loaded:r.loaded}
+}
+priv fn largeReady(mut b:LBack,job:LJob,crew:u64) {
+ if b.lots.is_empty() {for _ in 0..crew {b.lots.push(LLot{})}}
+ largePages(mut b,job)
+}
+// Brings the copy of the memory up to date that textures are loaded from.
+priv fn largePages(mut b:LBack,job:LJob) {
+ if job.pages.is_empty() {return}
+ if b.ram.is_empty() {b.ram=Vec.filled<u32>(2097152,0)}
+ for i in 0..job.pages.len() {
+  let to=job.pages[i].to_u64()*1024
+  for k in 0..1024 {b.ram[to+k]=job.data[i*1024+k]}
+ }
+}
+// Does jobs one after another. The result does not depend on the workers.
+priv fn largeWork(mut b:LBack,jobs:Vec<LJob>) {
+ for job in jobs {
+  largeReady(mut b,job,1)
+  let n=b.lots.len()
+  for i in 0..n {largeLot(mut b.lots[i],b.ram,job,i,n)}
+ }
+}
+priv fn largeWorkCrew(mut b:LBack,jobs:Vec<LJob>) needs {std.tasks.Tasks} {
+ // A few threads stay free for the game itself if there are enough.
+ let crew=std.tasks.Tasks.width()
+ if crew>=20 {crew=16} else if crew>=12 {crew-=4} else if crew<1 {crew=1}
+ for job in jobs {
+  largeReady(mut b,job,crew)
+  let lots=std.mem.replace(mut b.lots,[])
+  let n=lots.len()
+  std.tasks.par_for_chunks_mut(mut lots,1,|i,mut l| largeLot(mut l[0],b.ram,job,i,n))
+  b.lots=move lots
+ }
+}
+// Everything that waits.
+priv fn largeCatch(mut s:Ultra) {
+ if s.jobs.is_empty() {return}
+ let jobs=std.mem.replace(mut s.jobs,[])
+ largeWork(mut s.back,jobs)
+}
+pub fn largeForget(mut s:Ultra) {
+ s.card.there=false;s.card.stale=false
+ if s.large.is_empty() && s.jobs.is_empty() {return}
+ s.large=[];s.jobs=[];s.back=LBack{};s.card.packs=[]
+}
+// The memory has changed as well, and both belong together. A list that
+// draws colours into the depth clears it, for which no copy was made.
+priv fn largeKeep(mut s:Ultra,big:Option<XPart>,p:XPart,w:XWork) {
+ if s.large.is_empty() {return}
+ let held=w.heldC
+ if big is .Some(b) {
+  largeNote(mut s.large[b.atC],s.ram,held)
+  largeNote(mut s.large[b.atZ],s.ram,w.heldZ)
+  return
+ }
+ for i in 0..s.large.len() {
+  if !s.large[i].deep || s.large[i].at!=p.image {continue}
+  let n=s.large[i].wide
+  for y in 0..held.len() {
+   if held[y]!=3 || y>=s.large[i].tall {continue}
+   for x in y*n..y*n+n {s.large[i].was[x]=L_STALE}
+  }
+ }
+}
+priv fn largeNote(mut v:ULarge,ram:Vec<u32>,held:Vec<u8>) {
+ for y in 0..held.len() {
+  if held[y]!=3 || y>=v.tall {continue}
+  for x in y*v.wide..y*v.wide+v.wide {v.was[x]=largeWord(ram,v,x)}
+ }
+}
+// A shape with its measures multiplied. The slope of an edge stays.
+@overflow(wrap)
+priv fn xGrown(v:XShape,n:i64)->XShape {
+ let o=v
+ o.line=v.line*n
+ o.top=v.top*n;o.mid=v.mid*n;o.bottom=v.bottom*n
+ o.xh=v.xh*n;o.xm=v.xm*n;o.xl=v.xl*n
+ for j in 0..8 {o.right[j]=v.right[j]/n;o.along[j]=v.along[j]/n;o.down[j]=v.down[j]/n}
+ for j in 1..4 {o.z[j]=v.z[j]/n}
+ o
+}
+// The picture on its way to the screen: which copy, from where, and how many
+// dots for each 320 of a line.
+priv struct LShow {
+ at:u64=0,m:u64=2,w:u64=0,h:u64=0,top:u64=0,lines:u64=0,left:u64=0,dots:u64=0,
+ x:u64=0,y:u64=0,dx:u64=0,dy:u64=0,show:VShow=VShow{}
+}
+// Looks for a copy of what the video output reads at the moment.
+priv fn largeOpen(mut s:Ultra,mut job:LJob)->Option<LShow> {
+ let fmt=s.io[128]&3
+ let pitch=s.io[130]&4095
+ let hstart=(s.io[137]>>16)&1023
+ let hend=s.io[137]&1023
+ let vstart=(s.io[138]>>16)&1023
+ let vend=s.io[138]&1023
+ let xscale=s.io[140]&4095
+ let yscale=s.io[141]&4095
+ let yoff=(s.io[141]>>16)&4095
+ // Small programs leave the measures out and mean the whole picture.
+ let plain=pitch>=256 && pitch<=640 && (vend<=vstart || xscale==0 || yscale==0)
+ if plain {xscale=pitch*1024/640;yscale=if pitch>400 {2048} else {1024};yoff=0;vstart=35;vend=515;hstart=108;hend=748}
+ if s.fine<2 || !s.exact || fmt<2 || hend<=hstart || hend-hstart>640 || vend<=vstart+1 || xscale==0 || yscale==0 {return .None}
+ let base=s.io[129]&0xffffff
+ let wide=((hend-hstart)*xscale+512)/1024
+ // In an interlaced picture the memory holds both halves.
+ let laced=(s.io[128]&64)!=0 && wide>320 && wide<=641 && pitch>=2*wide-2 && pitch<=2*wide+2 && pitch<=1280
+ if laced {
+  pitch=pitch/2
+  base=vWeave(mut s,base,pitch*(if fmt==3 {4} else {2}))
+ }
+ let found:u64=99
+ for i in 0..s.large.len() {
+  let v=s.large[i]
+  if v.deep || v.size!=fmt || v.wide!=pitch || v.tall==0 {continue}
+  if base>=v.at && base<v.at+((v.wide*v.tall)<<(v.size-1)) && (found==99 || v.used>s.large[found].used) {found=i}
+ }
+ if found==99 {return .None}
+ let show=if plain {VShow{fmt,base,pitch,outW:640,outH:480,lines:240,dots:640}} else {vFrame(s,VShow{fmt,base,pitch,yscale,yoff,dots:hend-hstart})}
+ let scale=s.large[found].scale
+ let m=(pitch*scale+160)/320
+ if m<2 {m=2} else if m>4 {m=4}
+ let off=(base-s.large[found].at)>>(fmt-1)
+ let twice=if laced {2u64} else {1}
+ // Places are kept in 1024ths of a dot of the copy.
+ let v=LShow{at:found,m,w:320*m,h:show.outH/2*m,top:show.padTop/2*m,lines:show.lines*m,left:show.left*m/2,dots:show.dots*m/2,
+  x:(off%pitch*1024+show.xoff)*scale,y:(off/pitch*1024+(if laced || plain {0} else {show.yoff}))*scale,
+  dx:2*xscale*scale,dy:yscale*twice*scale,show}
+ let rows=(v.y+v.lines*v.dy/m)/1024/scale+2
+ largeTake(mut s.large[found],mut job,found,s.ram,s.hidden,rows)
+ .Some(move v)
+}
+// Whether what waits draws into the picture that is to be shown. If not, it
+// can go on waiting, and only what the memory holds is taken over.
+priv fn largeWaits(s:Ultra,at:u64)->bool {for j in s.jobs {if j.p.atC==at {return true}};false}
+// Lines of the screen from from on, as many as out holds.
+@overflow(wrap)
+priv fn largeLines(own:LBack,c:ULarge,v:LShow,from:u64,mut out:[u32]) {
+ let to=from+out.len()/v.w
+ for i in 0..out.len() {out[i]=0xff000000}
+ let begin=if from>v.top {from-v.top} else {0}
+ let end=if to>v.top {to-v.top} else {0}
+ if end>v.lines {end=v.lines}
+ if begin>=end {return}
+ let wide=c.wide*c.scale
+ let tall=c.tall*c.scale
+ let low=(v.y+begin*v.dy/v.m)>>10
+ let high=((v.y+(end-1)*v.dy/v.m)>>10)+2
+ if low>=tall {return}
+ if high>tall {high=tall}
+ let crew=own.lots.len()
+ // The repairs at edges look one line up and down.
+ let first=if low>0 && v.show.edgeAA {low-1} else {low}
+ let last=if high<tall && v.show.edgeAA {high+1} else {high}
+ let near=Vec.filled<u32>((last-first)*wide,0)
+ let marks:Vec<u8> = if v.show.edgeAA {Vec.filled<u8>((last-first)*wide,0)} else {[]}
+ for y in first..last {
+  let l=own.lots[(y>>4)%crew].planes[v.at]
+  let row=largeAt(y,crew)*wide
+  let to=(y-first)*wide
+  for x in 0..wide {near[to+x]=0xff000000|(l.dots[row+x]>>8)}
+  if v.show.edgeAA {for x in 0..wide {marks[to+x]=((l.dots[row+x]>>5)&7).to_u8()}}
+ }
+ if v.show.edgeAA {near=vExact(near,marks,wide,low-first,high-first,false,v.show.stray)}
+ let bright:Vec<u8> = []
+ if v.show.gamma {for i in 0..256 {bright.push(vRoot(i*64+32))}}
+ let dark=V_DARK*v.m/2
+ for y in begin..end {
+  let py=v.y+y*v.dy/v.m
+  let one=(py>>10)
+  if one>=high {continue}
+  let two=if one+1<high {one+1} else {one}
+  let a=(one-low)*wide
+  let b=(two-low)*wide
+  let fy=if v.show.smooth {(py>>5)&31} else {0}
+  let at=(y+v.top-from)*v.w+v.left
+  if fy==0 && v.dx==1024*v.m && (v.x&1023)==0 && !v.show.gamma {
+   // Dot for dot.
+   let i=(v.x>>10)
+   let stop=if v.left+v.dots<v.w {v.dots} else {v.w-v.left}
+   if i+stop>wide {stop=if wide>i {wide-i} else {0}}
+   for x in dark..stop {out[at+x]=near[a+i+x]}
+   continue
+  }
+  for x in dark..v.dots {
+   let px=v.x+x*v.dx/v.m
+   let i=px>>10
+   if i>=wide || v.left+x>=v.w {break}
+   let j=if i+1<wide {i+1} else {i}
+   let fx=if v.show.smooth {(px>>5)&31} else {0}
+   let color=if (fx|fy)==0 {near[a+i]} else {
+    let p=vWide(near[a+i])
+    let q=vWide(near[a+j])
+    if fy!=0 {p=vMix(p,vWide(near[b+i]),fy);q=vMix(q,vWide(near[b+j]),fy)}
+    if fx!=0 {p=vMix(p,q,fx)}
+    (0xff000000|((p>>16)&0xff0000)|((p>>8)&0xff00)|(p&255)).to_u32()
+   }
+   if v.show.gamma {
+    let k=color.to_u64()
+    color=(0xff000000|(bright[(k>>16)&255].to_u64()<<16)|(bright[(k>>8)&255].to_u64()<<8)|bright[k&255].to_u64()).to_u32()
+   }
+   out[at+x]=color
+  }
+ }
+}
+// Makes the large picture if there is one. The usual one is left out then.
+priv fn largeVideo(mut s:Ultra)->bool {
+ s.wideW=0;s.wideH=0
+ let job=LJob{}
+ let .Some(v)=largeOpen(mut s,mut job) else {s.wide=[];return false}
+ if largeWaits(s,v.at) {largeCatch(mut s)}
+ largeWork(mut s.back,[move job])
+ if s.wide.len()!=v.w*v.h {s.wide=Vec.filled<u32>(v.w*v.h,0)}
+ largeLines(s.back,s.large[v.at],v,0,mut s.wide)
+ s.wideW=v.w;s.wideH=v.h
+ true
+}
+priv fn largeVideoCrew(mut s:Ultra)->bool needs {std.tasks.Tasks} {
+ s.wideW=0;s.wideH=0
+ let job=LJob{}
+ let .Some(v)=largeOpen(mut s,mut job) else {s.wide=[];s.card.there=false;s.card.stale=false;return false}
+ if s.card.on {
+  // The player hands all of this to the card, which fills in the picture.
+  if largeWaits(s,v.at) {
+   let jobs=std.mem.replace(mut s.jobs,[])
+   cardPack(mut s.card,mut s.back,jobs)
+  }
+  cardTakes(mut s.card,job)
+  s.card.packs.push(cardShow(s.large[v.at],v))
+  if s.wide.len()!=v.w*v.h {s.wide=Vec.filled<u32>(v.w*v.h,0xff000000)}
+  s.wideW=v.w;s.wideH=v.h
+  return true
+ }
+ s.card.there=false;s.card.stale=false
+ if largeWaits(s,v.at) {
+  let jobs=std.mem.replace(mut s.jobs,[])
+  largeWorkCrew(mut s.back,jobs)
+ }
+ if !job.takes.is_empty() || !job.fresh.is_empty() {largeWorkCrew(mut s.back,[move job])}
+ let wide=std.mem.replace(mut s.wide,[])
+ if wide.len()!=v.w*v.h {wide=Vec.filled<u32>(v.w*v.h,0)}
+ let n=std.tasks.Tasks.width()
+ if n>16 {n=16}
+ if n<1 {n=1}
+ let rows=(v.h+n-1)/n
+ std.tasks.par_for_chunks_mut(mut wide,rows*v.w,|i,mut part| largeLines(s.back,s.large[v.at],v,i*rows,mut part))
+ s.wide=move wide
+ s.wideW=v.w;s.wideH=v.h
+ true
+}
+// A sum of some of the memory that is shown.
+@overflow(wrap)
+priv fn ultraGlance(s:Ultra)->u64 {
+ let sum:u64=0
+ for i in 0..1024 {sum=(sum*65599+s.ram[((s.io[129]&0xffffff)/4+i*37)&0x1fffff].to_u64())&0xffffffff}
+ sum
+}
+// The large picture at 640 dots a line, as saves and previews hold it.
+priv fn largeShrunk(p:Vec<u32>,w:u64,h:u64)->Vec<u32> {
+ let tall=h*640/w
+ let out=Vec.with_capacity<u32>(640*tall)
+ for y in 0..tall {
+  let a=y*h/tall*w
+  let b=((y+1)*h-1)/tall*w
+  for x in 0..640 {
+   let i=x*w/640
+   let j=((x+1)*w-1)/640
+   let sum=vWide(p[a+i])+vWide(p[a+j])+vWide(p[b+i])+vWide(p[b+j])
+   out.push((0xff000000|((sum>>18)&0xff0000)|((sum>>10)&0xff00)|((sum>>2)&255)).to_u32())
+  }
+ }
+ out
+}

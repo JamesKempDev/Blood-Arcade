@@ -95,7 +95,7 @@ priv fn ucontrol(mut s:Ultra,op:u64) {
  let d=(op>>11)&31
  if a==0 || a==1 {
   if d==1 {s.cp[1]=31-(s.ticks% (32-(s.cp[6]&31)))}
-  let v=if d==9 {(s.cp[9]+s.ahead)&0xffffffff} else {s.cp[d]}
+  let v=if d==9 {(s.cp[9]+uAhead(s))&0xffffffff} else {s.cp[d]}
   s.r[b]=if a==0 {ux(v)} else {v}
   return
  }
@@ -105,7 +105,7 @@ priv fn ucontrol(mut s:Ultra,op:u64) {
   if d==13 {s.cp[13]=(s.cp[13]&0xfffffcff)|(v&0x300)}
   else if uLong(d) {let keep=uFixed(d);s.cp[d]=(s.cp[d]&keep)|((if a==4 {ux(v)} else {s.r[b]})&(keep^0xffffffffffffffff))}
   else {let keep=uFixed(d);s.cp[d]=(s.cp[d]&keep)|(v&(keep^0xffffffff))}
-  if d==9 {s.cp[9]=(v+0x100000000-s.ahead)&0xffffffff}
+  if d==9 {s.cp[9]=(v+0x100000000-uAhead(s))&0xffffffff}
   return
  }
  let f=op&63
@@ -178,13 +178,19 @@ priv fn umemory(mut s:Ultra,mut c:UFetch,kind:u64,addr:u64,t:u64,y:u64,pc:u64,de
  if kind==43 || kind==56 {uStore(mut s,mut c,addr,a,y);if kind==56 {s.r[t]=1;s.link=false};return}
  if kind==63 || kind==61 || kind==60 {
   let v=if kind==61 {fpRead(s,t,true)} else {y}
-  uStore(mut s,mut c,addr,a,v>>32);uStore(mut s,mut c,addr+4,a+4,v)
+  uStore(mut s,mut c,addr,a,v>>32);uStoreNext(mut s,mut c,addr+4,a+4,v)
   if kind==60 {s.r[t]=1;s.link=false}
   return
  }
  if kind==57 {let value=fpRead(s,t,false);uStore(mut s,mut c,addr,a,value);return}
  if kind==48 || kind==52 {s.link=true;s.cp[17]=(a&0xffffffff)>>4}
- let v=uLoad(mut s,mut c,addr,a)
+ // The long ones begin at their double word. A store past the caches does
+ // not read first.
+ let pair=kind==26 || kind==27 || kind==44 || kind==45
+ let k=c.k
+ let v=uLoad(mut s,mut c,if pair {addr&0xfffffffffffffff8} else {addr},if pair {a&0xfffffffffffffff8} else {a})
+ if writing && a<U_HOT {c.k=k}
+ c.held=uHeld(s.opcode)
  // Reading the semaphore of the signal processor takes it.
  if a==0x404001c {s.io[7]=1}
  if kind==35 || kind==48 {s.r[t]=ux(v)}
@@ -201,18 +207,18 @@ priv fn umemory(mut s:Ultra,mut c:UFetch,kind:u64,addr:u64,t:u64,y:u64,pc:u64,de
  else if kind==46 {uStore(mut s,mut c,addr,a,(y<<shift)|(v&((1<<shift)-1)))}
  else if kind==49 {fpWrite(mut s,t,v,false)}
  else if kind==53 || kind==55 || kind==52 {
-  let big=(v<<32)|uLoad(mut s,mut c,addr+4,a+4)
+  let big=(v<<32)|uLoadNext(mut s,mut c,addr+4,a+4)
   if kind==53 {fpWrite(mut s,t,big,true)} else {s.r[t]=big}
  } else if kind==26 || kind==27 || kind==44 || kind==45 {
   let start=a&0xfffffffffffffff8
   let from=addr&0xfffffffffffffff8
-  let old=(uLoad(mut s,mut c,from,start)<<32)|uLoad(mut s,mut c,from+4,start+4)
+  let old=(v<<32)|uLoadNext(mut s,mut c,from+4,start+4)
   let k=(a&7)*8
   if kind==26 {s.r[t]=(old<<k)|(y&((1<<k)-1))}
   else if kind==27 {s.r[t]=(old>>(56-k))|(y&(0xffffffffffffffff^(0xffffffffffffffff>>(56-k))))}
   else {
    let word=if kind==44 {(y>>k)|(old&(0xffffffffffffffff^(0xffffffffffffffff>>k)))} else {(y<<(56-k))|(old&((1<<(56-k))-1))}
-   uStore(mut s,mut c,from,start,word>>32);uStore(mut s,mut c,from+4,start+4,word)
+   uStore(mut s,mut c,from,start,word>>32);uStoreNext(mut s,mut c,from+4,start+4,word)
   }
  } else {uReserved(mut s,pc,delay)}
 }
@@ -223,7 +229,10 @@ priv fn ustep(mut s:Ultra) {
 }
 // One instruction page per frame-local cache, outside the serialized CPU.
 // Never memoize faults. TLB operations and EntryHi changes invalidate it.
-priv struct UFetch {mode:u64=0,wait:u64=1,tag:u64=0,base:u64=0,readTag:[u64;64]=[0;64],readBase:[u64;64]=[0;64],writeTag:[u64;64]=[0;64],writeBase:[u64;64]=[0;64],
+// k counts the cycles of a slice, queue is when the last waiting write is
+// done, quiet until when a line counts as the next in a row, and held the register that comes late.
+priv struct UFetch {timed:bool=false,k:u64=0,queue:u64=0,quiet:u64=0,held:u64=0,
+ mode:u64=0,wait:u64=1,tag:u64=0,base:u64=0,readTag:[u64;64]=[0;64],readBase:[u64;64]=[0;64],writeTag:[u64;64]=[0;64],writeBase:[u64;64]=[0;64],
  itag:[u32;512]=[0;512],code:[u32;4096]=[0;4096],dtag:[u32;512]=[0;512],data:[u32;2048]=[0;2048]}
 // What is remembered about pages holds for one kind of program only.
 priv fn uKeep(s:Ultra,mut cache:UFetch) {
@@ -252,11 +261,12 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
  }
  let addr=cache.base|(pc&4095)
  let op:u64=0
- if (addr&0xffffffff)>=8388608 {op=uread(s,addr&0xffffffff)}
- else if addr<U_HOT {op=uram(s,addr)}
+ if (addr&0xffffffff)>=8388608 {uPayRead(mut cache,addr&0xffffffff);op=uread(s,addr&0xffffffff)}
+ else if addr<U_HOT {uPayRead(mut cache,0);op=uram(s,addr)}
  else {uHoldCode(mut s,mut cache,pc,addr&0xffffffff);op=cache.code[(pc>>2)&4095].to_u64()}
  s.opcode=op
  s.pc=s.next;s.next=s.next+4;s.delay=false
+ uWait(mut cache,op)
  if op==0 {return}
  let kind=op>>26
  if (kind==17 || kind==49 || kind==53 || kind==57 || kind==61) && (s.cp[12]&0x20000000)==0 {
@@ -301,12 +311,12 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
   else if f==20 {s.r[d]=y<<(x&63)} else if f==22 {s.r[d]=y>>(x&63)} else if f==23 {s.r[d]=uasr(y,x&63)}
   else if f==24 || f==25 {
    let prod=if f==24 {ux(x)*ux(y)} else {(x&0xffffffff)*(y&0xffffffff)}
-   s.lo=ux(prod);s.hi=ux(prod>>32)
+   s.lo=ux(prod);s.hi=ux(prod>>32);uPay(mut cache,4)
   } else if f==26 || f==27 {
    udivide(mut s,if f==26 {ux(x)} else {x&0xffffffff},if f==26 {ux(y)} else {y&0xffffffff},f==26)
-   s.lo=ux(s.lo);s.hi=ux(s.hi)
-  } else if f==28 || f==29 {umul(mut s,x,y,f==28)}
-  else if f==30 || f==31 {udivide(mut s,x,y,f==30)}
+   s.lo=ux(s.lo);s.hi=ux(s.hi);uPay(mut cache,36)
+  } else if f==28 || f==29 {umul(mut s,x,y,f==28);uPay(mut cache,7)}
+  else if f==30 || f==31 {udivide(mut s,x,y,f==30);uPay(mut cache,68)}
   else if f==32 || f==33 {s.r[d]=ux(x+y)}
   else if f==34 || f==35 {s.r[d]=ux(x-y)}
   else if f==36 {s.r[d]=x&y} else if f==37 {s.r[d]=x|y}
@@ -330,7 +340,7 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
   let take=if kind==1 {((x>>63)==0)==((b&1)!=0)} else if kind==17 {((s.fcr&0x800000)!=0)==((b&1)!=0)} else if (kind&3)==0 {x==y} else if (kind&3)==1 {x!=y} else if (kind&3)==2 {signedU(x)<=0} else {signedU(x)>0}
   if kind==1 && b>=16 {s.r[31]=pc+8}
   if take {s.next=pc+4+n*4;s.delay=true}
-  else if likely {s.pc=s.next;s.next=s.next+4}
+  else if likely {s.pc=s.next;s.next=s.next+4;uPay(mut cache,1)}
   else {s.delay=true}
  } else if kind==8 || kind==9 {s.r[b]=ux(x+n)}
  else if kind==10 {s.r[b]=if signedU(x)<signedU(n) {1} else {0}}
@@ -340,8 +350,12 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
  else if kind==16 {
   if (a==4 || a==5) && d==10 || a>=16 && (f==1 || f==2 || f==6) {uForget(mut cache)}
   ucontrol(mut s,op)
+  if a<2 {cache.held=b}
  }
- else if kind==17 {if ultraFp(mut s,op) {utrap(mut s,pc,delay,15)}}
+ else if kind==17 {
+  let more=if cache.timed {fpCost(s,op)} else {0}
+  if ultraFp(mut s,op) {utrap(mut s,pc,delay,15)} else {cache.k+=more;cache.held=fpHeld(op)}
+ }
  else if kind==24 || kind==25 {s.r[b]=x+n}
  else if kind==18 {
   // The second coprocessor is not there. Only the last number written to

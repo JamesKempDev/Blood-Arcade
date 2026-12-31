@@ -221,7 +221,7 @@ priv fn xTest()->Ultra {
 priv fn xTry(mut s:Ultra,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
  if s.hidden.is_empty() {s.hidden=Vec.filled<u8>(4194304,0)}
  let w=XWork{dp:s.dp.clone(),wide:320,tall:240,c:Vec.filled<u32>(76800,0),heldC:Vec.filled<u8>(240,0),heldZ:Vec.filled<u8>(240,0)}
- xRect(s.ram,s.hidden,mut w,mut g,a,b,c,d,op)
+ xDraw(s.ram,s.hidden,mut w,mut g,xRect(a,b,c,d,op))
  xStore(mut s,w)
 }
 test "N64 exact colours keep nine bits until the end" {
@@ -377,7 +377,9 @@ test "N64 exact film colours, keys and one over distance" {
  assert xFilm(dp,0x0080008000640064)==0x0064006400640064
  let v=xFilm(dp,0x008000c000640064)
  assert (v>>48)==100+88 && ((v>>32)&511)==56 && ((v>>16)&511)==100
- assert xKey(0,300)==255 && xKey(100,120)==20 && xKey(512-100,120)==20 && xKey(200,120)==0
+ // Width less the size of the product, both with a fraction (Accu64, 2648).
+ assert xKey(0,0,255,0,16)==128 && xKey(1,0,8,0,16)==136 && xKey(0,1,8,0,16)==152 && xKey(1,0,255,0,40)==257
+ assert xKey(0,1,255,0,16)==129 && xKey(0,8,255,0,0)==0-1912 && xKey(3,0,255,0,100)==1600-893
  for w in [1i64,3,100,127,128,2047,2048,16384,20000,32767] {
   let exact=(1000*32768)/w
   let got=xPlace(1000,xPart(w))
@@ -399,6 +401,14 @@ test "N64 exact levels follow sharpen and detail" {
  p.level=99
  assert xLevel(dp,g,mut p,2)==32 && p.near.id==0 && p.far.id==1
  assert xLevel(dp,g,mut p,48)==128 && p.near.id==1 && p.far.id==2
+ // The last level. Only the usual kind stays at the full weight there.
+ assert xLevel(dp,g,mut p,768)==128 && p.near.id==4 && p.far.id==4
+ dp.other=0x20000;p.level=99
+ assert xLevel(dp,g,mut p,768)==128 && p.near.id==3 && p.far.id==3
+ dp.other=0;p.level=99
+ assert xLevel(dp,g,mut p,768)==255 && p.near.id==3 && p.far.id==3
+ let one=UPipe{top:0}
+ assert xLevel(dp,g,mut one,16)==255 && one.far.id==0
 }
 test "N64 drawing takes time before it reports its end" {
  let s=rawTest()
@@ -589,4 +599,40 @@ test "N64 numbers of a palette pass through while it is switched off" {
   s.dp.other=0x8000
   assert uTexel(s,g,t,3,0)==(rgbUltra(0x1234)<<8)
  }
+}
+test "N64 security chip answers a question like the one of the console" {
+ let s=Ultra{pif:Vec.filled<u8>(64,0)}
+ let ask:Vec<u8> = [139,0,98,0,24,0,6,0,1,0,192,0,176,0,0]
+ // With this answer a packed file of a game opens and has its right size.
+ let want:Vec<u8> = [62,198,192,78,189,55,21,85,90,140,42,140,211,113]
+ for i in 0..15 {s.pif[48+i]=ask[i]}
+ uReply(mut s)
+ for i in 0..14 {assert s.pif[48+i]==want[i]}
+ // Cartridges with another chip leave the question as it is.
+ s.rom=Vec.filled<u8>(4096,0);s.pif[63]=2
+ for i in 0..15 {s.pif[48+i]=ask[i]}
+ uAnswer(mut s)
+ assert s.pif[63]==0 && s.pif[48]==139
+}
+test "N64 startup program leaves pieces of itself across the memory" {
+ let s=Ultra{rom:Vec.filled<u8>(4096,0),ram:Vec.filled<u32>(2097152,0)}
+ s.rom[0x73c]=0xad;s.rom[0x73f]=0x10;s.rom[0x750]=0xad;s.rom[0x753]=0x14;s.rom[0x7f7]=9
+ uScatter(mut s)
+ assert s.ram[0x2fb1f4/4]==0xad000010 && s.ram[0x2fe1c0/4]==0xad000014
+ assert s.ram[(0x2fb1f0+23*0xff0+4)/4]==9 && s.ram[(0x2fb1f0+24*0xff0)/4]==0
+}
+test "N64 startup program adds up the first part of the game" {
+ let s=Ultra{rom:Vec.filled<u8>(4096,0),ram:Vec.filled<u32>(8192,0)}
+ s.rsp.v=Vec.filled<i32>(256,0);s.rsp.acc=Vec.filled<i64>(8,0)
+ s.rom[0]=0x80;s.rom[1]=0x37;s.rom[15]=7
+ let total:u64=0
+ for i in 0..1024 {let x=(i*2654435761+977)&0xffffffff;s.ram[256+i]=x.to_u32();total+=(x>>16)+(x&65535)}
+ // Neither of these belongs to it.
+ s.ram[255]=5;s.ram[1280]=5
+ uAddUp(mut s)
+ assert s.rsp.v[96]==0x8037 && s.rsp.v[103]==7
+ assert s.rsp.v[112]==(s.ram[256]>>16).to_i32() && s.rsp.v[119]==(s.ram[259]&65535).to_i32()
+ // A game joins the eight sums into one with three additions.
+ spMathAll(mut s.rsp,0x4a6d6b54);spMathAll(mut s.rsp,0x4acd6b54);spMathAll(mut s.rsp,0x4b8d6b54)
+ assert s.rsp.v[104].to_u64()==total&65535
 }

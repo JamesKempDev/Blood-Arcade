@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.10**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.16**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -10,7 +10,7 @@ AGENTS.md is the short version of this handoff for GPT and Codex. Keep both up t
 
 ## User priorities
 
-- Write all application and emulator logic from scratch in **100% Blood**. No imported emulator cores, wrapper front ends, external renderers or runtime scripts. The project already calls Windows APIs from Blood. PowerShell is used for development and packaging.
+- Write all application and emulator logic from scratch in **100% Blood**. The user allowed one exception on 31 December 2026, programs for the graphics card (GLSL) for Nintendo 64 pictures: "If it can't be done in blood, we'll do it in what we can". No imported emulator cores, wrapper front ends, external renderers or runtime scripts. The project already calls Windows APIs from Blood. PowerShell is used for development and packaging.
 - Keep one coherent player across systems. Afterplay and Steam inspired the library. Each future system should supply its own machine, input mapping, native timing, framebuffer and checkpoint adapter. Reuse player controls, display settings, saves and history.
 - Keep local play offline and direct Google Drive OAuth optional. Preserve saves and existing settings across upgrades. The user likes to try working Windows builds and cares about real gameplay speed.
 
@@ -107,8 +107,12 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | ultratime.blood, ultrasprite.blood | What is still under way (controllers, transfers, sound buffers), telling graphics programs apart and the sprite program |
 | ultrasp.blood, ultraaudio.blood | Nintendo 64 signal processor and recognised sound tasks |
 | ultragfx.blood, ultraclip.blood, ultrapipe.blood, ultratile.blood, ultrapacket.blood, ultradp.blood | Nintendo 64 display lists and shapes, clipping, pixels, texture memory, embedded triangles, display processor and finished picture |
+| ultracost.blood, ultracosttest.blood | What each instruction of the main processor costs, tests of that and of the late inputs of the drawing chip |
 | ultrafast.blood, ultraexact.blood | Quick path of the Nintendo 64 signal processor, drawing with the console's own arithmetic |
 | ultracrew.blood, ultrascreen.blood | Lists of exact graphics drawn by several workers, the console's picture output |
+| ultrameasure.blood | Tests of drawing rules that were measured on consoles |
+| ultralarge.blood, ultralargetest.blood | Drawing Nintendo 64 pictures with more lines and dots, tests of that and of the clock |
+| ultracard.blood, cardtext.blood, painter.blood | Packing that drawing for the graphics card, its programs (GLSL), running them and comparing both ways |
 | ultraraw.blood, ultrabright.blood | Lists made by a game's own graphics program, the graphics program of Conker's Bad Fur Day |
 | ultrasave.blood, ultrastate.blood, ultrademo.blood, ultratest.blood, ultramore.blood | Nintendo 64 save chips, snapshots, the Ion Run demo, tests |
 | diagnostics.blood, regression.blood | Reports, input recordings and their replay, and runs of many games in a row |
@@ -272,7 +276,7 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce, a Psx, a Snes an
 
 ### 0.11.0 graphics card
 
-- glass.blood uses the fixed features of OpenGL 1.1 through opengl32.dll. There are no shader programs. Ask the user before adding any, as they are not Blood.
+- glass.blood uses the fixed features of OpenGL 1.1 through opengl32.dll. There were no shader programs until 0.21.7.14, which has three for larger Nintendo 64 pictures.
 - The picture is a child window over the game area, switched off (WS_DISABLED) so clicks reach the player. The parent has WS_CLIPCHILDREN. It is hidden for the library, dialogs and save slots, and painted is cleared when it hides.
 - Nothing drawn on the parent shows above the child, so the meter and rewind bar go through noteGlass, which draws them with GDI into a bitmap first. Any new overlay needs the same.
 - filterFrame still does palettes, colour correction and ghosting at the original size. The card does scaling, grid and TV look. With the card off or missing, the old GDI path does everything except the TV look.
@@ -757,9 +761,96 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - Run headless with scripted buttons for 5,500 frames in both graphics modes: logos, title, menus, the first level with enemies, losing a Yoshi and choosing the next. Both modes show the same scenes. No skipped commands and no short sound. Sound was only checked for level.
 - 364 of the 365 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures. No other commercial game was run with this version, although the two drawing fixes reach all of them.
 
+### 0.21.7.11 Banjo-Tooie
+
+- The user reported a black screen and lent the game (Europe). The copy was deleted. Ask again for any other game.
+- The game keeps the set-up of its scenes locked. It writes a question to 0x30 of the controller chip's memory with command 2 in its last byte, reads the answer back and opens the file with it. uAnswer gives the answers, only for cartridges with chip 6105. The arithmetic comes from a talk about the chip itself (Ryan, McMaster and marshallh, Recon 2015), not from an emulator. Three files of the game open with it and unpack to exactly the size they name. The last nibbles of the fifteenth byte are not used by the game.
+- After that the opening showed its scenery without actors, for good. The game compares two words of memory at 2fb1f4 and 2fe1c0 (its code at 8001d534). They are left there by the startup program, whose last transfer from the signal processor writes 24 pieces of 8 bytes, 0xff0 apart, from 2fb1f0 on (registers set at 0x848 to 0x86c of the cartridge). uScatter does the same. That the pieces begin at 0x738 of the cartridge follows from the two words, the other 22 pairs are therefore likely but not checked by this game.
+- Such a check does not stop a game, it only spoils it. If something is missing without a fault, look for reads of the uncached memory (0xa0000000 on) during the start.
+- Older saves of the game keep the fault. Use Restart.
+- Command 2 is answered at once. How long the chip takes is not known.
+- Run headless with scripted buttons: 24,000 frames in the usual mode through logos, title, save choice and eight minutes of the opening story, and 5,000 with exact graphics up to the card game. The demos that follow the title ran too. Both modes show the same scenes. No skipped commands and no short sound. The user's own control of Banjo was not reached, and sound was only checked for level.
+- 366 of the 367 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures. No other commercial game was run with this version. The pieces of the startup program now lie in the memory of every game with chip 6105.
+
+### 0.21.7.12 higher resolution and console speed
+
+- The user agreed to both as extras on top of the exact base, off at the start and kept per game (Extra in setup.blood, extra.local.json, as older versions refuse new fields). chooseUltra sets s.fine, s.pace and s.exact in every frame. Resolution switches the exact route on.
+- ultralarge.blood: xFlush draws each stretch of a list twice, once as before and once with XWork.scale into a copy (ULarge) of the picture and of its depth. xGrown multiplies a shape. Both run in the same crew. Textures are always read from the memory, in the usual size.
+- The memory never learns of the copy. ULarge.was holds what the memory had after the last drawing, and largeTake replaces eight pixels in the copy where it differs. A list that draws into the depth marks its lines as stale (largeKeep), so that no part of an old shape stays at an edge.
+- Copies hold eight bits per colour without dithering, also for pictures of 16 bits. The lines a worker keeps are packed now (xAt), for both sizes.
+- Rectangles never look past the texel of their last usual pixel (lastX, lastY), or seams would show between tiles. Unfiltered ones keep the texel of the usual pixel.
+- Pictures below 256 dots a line, with 8 bits, or that the program writes itself have no copy. No copy gets more than 1360 dots a line, so a game that already draws 640 stops at 2x (largeScale).
+- largeOpen finds the copy for what the video output shows and makes s.wide with 320 times 2, 3 or 4 dots. Snapshots, slots and previews hold a 640 dot version (largeShrunk, shotPicture). After loading, the first picture is coarse until it is drawn again.
+- s.pace counts quarters. uRun gets more instructions for the same ticks, spRun more units, and dpBusy shorter times. Count, transfers, sound and the picture keep real time. s.ahead counts instructions, uAhead turns them into ticks. The usual route is sped up only on the processors, as its drawing takes no time.
+- Ran headless with games lent by the user, whose copies were deleted. Ask again for any other game. GoldenEye 007, Super Mario 64, Ocarina of Time, Banjo-Kazooie, Paper Mario, Majora's Mask, Star Fox 64 and Perfect Dark for 1,200 frames at 3x: the memory at the end was the same byte for byte as at 1x. These, Yoshi's Story and Banjo-Tooie looked right in the stills seen. A thin dashed line showed at the frame of a picture in Star Fox 64, where two shapes no longer hide their seam.
+- At 200% nine of them ran 2,100 frames without a fault. GoldenEye 007 made 1,319 new pictures against 901. The others gained 0 to 15% in these scenes, as most wait for the screen.
+- Cost on the build machine with four threads, Majora's Mask over 700 frames: 7.6 ms at 1x, 19.9 at 2x and 34.8 at 3x. It is nearly all pixel work in xDraw and spreads over up to 16 threads. The profile for the Windows build is ultra10, the one of 0.21.7.9 with runs of the generated scene added.
+- 374 of the 375 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures, and both switches were used there in Ion Run. No sound was heard, and nothing ran on a real graphics card.
+
+### 0.21.7.13 Jet Force Gemini
+
+- The user reported a stop in the first scene of the intro, with a save, and lent the game (Europe). The copy was deleted. Ask again for any other game.
+- The save showed the drawing thread stopped by an instruction that cannot be there. The eight bytes at that place were bytes of the sound program. That is the trap described under 0.21.7.9: the starter of tasks spoils memory if its check of the start failed. This game has a newer edition of it.
+- The newer check also adds up register 13 of the vector unit. Part of the startup program of chip 6105 runs on the signal processor and is in the memory from 0x284 on (uLeave). It adds up the first 4 KB of the game, eight sums side by side, and leaves them there. uAddUp does the same. The sum over the game's own code (b61a) lies in the range it accepts, and the starter from the save took the right way with it and the wrong one without.
+- The first word of the starter tells which way it went: 08000440 is good and 08000443 is bad. In the older edition these are 08000436 and 08000439.
+- Older saves of the game keep the damage. Use Restart.
+- Run headless with scripted buttons: 12,750 frames with exact graphics, through menus, a new game and the story into the first level, where Juno walked and the menu opened, and 6,000 in the usual mode up to the story. The usual mode does not know the game's graphics program, so both draw it the exact way. No skipped commands and no short sound. A frame took 13.6 ms on average on the build machine, of the 20 a European console has, and 65 at worst while other work was running. Sound was only checked for level.
+- With exact graphics a thin light line can stand at the very right edge of the picture, in the column that games leave undrawn and televisions hid.
+- 375 of the 376 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures. No other commercial game was run with this version. The registers now hold the sums in every game with chip 6105.
+
+### 0.21.7.14 larger pictures on the graphics card
+
+- The user reported massive slowdown at 4x with 200% console speed and allowed any language for the graphics card.
+- xFlush only notes the larger drawing now (LJob in ultralarge.blood): commands, settings, what the program wrote into the picture, and the 4 KB pages that textures are loaded from. ultraFrameCrew does the jobs of the last picture beside the next one. If the picture to be shown is one that still waits, largeWaits has them done first, so nothing is shown late.
+- The dots of the copies belong to the workers (LBack.lots, strips of sixteen lines) and are drawn where they lie. The number of lots is set with the first job. Results never depend on it. Tests read a dot with largeDot after largeCatch.
+- With s.card.on the jobs become packs of plain numbers (cardPack) and painter.blood runs them. The order of numbers in a state (96 words) and a shape (64) is shared by ultracard.blood and cardtext.blood. Shapes are sorted into squares of 16 by 16 dots, and each dot goes through those of its square in order.
+- Only the player sets card.on (choosePainter). Snapshots, replays and the regression runner never use the card; ultraFrame switches it off and starts the copies anew. paintAll has to follow every advanceCrew, before the picture is looked at.
+- `"Blood Arcade.exe" --card-check` draws 40 scenes both ways, 34 of them with random settings (paintStorm), compares every dot of picture, copy and depth, and writes Card.local.txt with times. All were the same under Wine with Mesa's llvmpipe. Run it after any change to xDraw, xCycle, tapFilter, tTexel, vExact or largeLines. glslangValidator accepts the three programs.
+- A list that reads the memory without loading a texture first cannot go to the card (card.off), and the processor takes over. The same happens after 60 turns if the card takes more than 12 ms on average (PAINT_SLOW). F12 names who draws, the time and the reason.
+- The check found two faults in xDraw, which are fixed: the first cycle could see the last pixel's result, and a mode that keeps coverage without smoothing did not read it. Both reach exact graphics at the usual size, in rare modes.
+- Times of the generated scene at 4x on the build machine with four threads: the larger drawing took 35 to 44 ms before and 15 to 25 now with the processor. Packing for a card takes about 0.5 ms. The card itself was never timed, as there is none here. No commercial game was run with this version.
+- Console speed still depends on one thread, which runs both processors of the console. More would need them translated into the computer's own code.
+- The Windows build uses the profile n64-0.21.7.14, the one before with runs of the generated scenes added.
+- 377 of the 378 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures. Ion Run was played there at 4x and 200%, with saves, rewind, a matching replay and the switch to the processor, but with a software card only.
+
+### 0.21.7.15 timing of the main processor
+
+- The user asked for the finished larger picture to stay on the card, for the timing of the processor and for small drawing details. They want everything to stay inside the emulator and left out translating game code for now.
+- Sources: the documents of Accu64 (github.com/rcombs/Accu64, docs only), which hold measurements on two consoles, and the headers of libdragon. No emulator source was read.
+- uRun now gets cycles, two to a tick of Count. UFetch.k counts them, and what an instruction takes beyond the slice is owed by the next one (s.time.over). Everything is charged in ultracost.blood, by both paths alike, and only with UFetch.timed. uBegin sets that. Tests that count instructions leave it off.
+- s.ahead counts ticks at the usual pace. In a timed slice that is half of k.
+- Charged: multiplying 5 cycles (8 with 64 bits), dividing 37 and 69, floating point by kind and with its short ways (fpCost), one cycle for a result of a load or of floating point that the next instruction reads (UFetch.held), a line of data 40 more and 36 right after another, of instructions 44, 32 for a changed line that has to go back, 32 for a read of memory past the caches, 10 for the interrupt registers, 21 for other chips, 213 for the cartridge, 2959 for the controller chip, and four waiting writes of 15 each.
+- Our reading: the 36 for a line within eight cycles of another, 15 for a write in every case, and that MTC1 comes late too. Not charged as nobody measured it: exceptions, ERET and the table of pages. Not modelled: other chips that use the memory at the same time, which can double a read.
+- LCard.there says that the window's texture is the picture, LCard.stale that s.wide is not. paintKeep copies the drawing into the texture on the card. paintFetch brings it to the memory for saves, previews, recordings, rewind points and ghosting. Whoever looks at s.wide in the player has to call it first. The card's time now comes from its own clock (paintClock), as nothing waits for it any more.
+- Drawing: with two cycles the first one's alpha is compared. Coverage from alpha counts 255 as 256 and nothing else. Without smoothing the first sample decides alone, and a count of nothing is stored as seven. A step back between texels counts one less (xApart). A block of 2 KB takes 820 steps to load and each load 65 more. Triangles have no time of their own beyond their lines.
+- Three faults of the chip are only drawn at the usual size: the second texture input of the last cycle is the first texture of the next pixel, the shade's alpha in the second cycle of the blender belongs to the next pixel, and memory in the first one to the pixel before (lateTexel, lateShade, lateUnder in xDraw). Next is counted from the long edge of a shape. What the last pixel of a line sees is our guess.
+- Still guesses, as no document settles them: the console's noise, the digits of its one-over-distance table, key colours between whole steps, the time of tile loads by line.
+- The generated scene of Ion Run takes 2.4 ms a frame at 1x and 5.2 at 4x on the build machine, 5.0 and 8.0 before, as the processor waits like the console's instead of asking the picture output all the time. Games do that less.
+- No commercial game was run with this version: the user had not answered yet whether the uploaded ones may be used, nor whether the drawings of Accu64's test program may be compared with ours. Ask first. If a game stops, set UFetch.timed to false in uBegin and halve the cycles in ultraSome to see whether the timing is the cause.
+- 382 of the 383 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The card check found no dot that differs. The Windows build ran all 16 demos under Wine with the same pictures as 0.21.7.14, and Ion Run was played there at 4x with saves, rewind, fullscreen, a recording and its replay, on a software card only. The Windows build uses the profile n64-0.21.7.15.
+
+### 0.21.7.16 measured against a console
+
+- The user allowed two things: testing the timing of 0.21.7.15 with the eleven games they had uploaded, and running the drawing tests of Accu64 (github.com/rcombs/Accu64) through the player. Its expected values were qualified on consoles. Only its documents, expected values and decoders were read, not its generators and no emulator source. The cartridge was built here from its source and is not in the repo.
+- The eleven games (Banjo-Kazooie, Star Fox 64, Majora's Mask, Paper Mario, Perfect Dark, GoldenEye 007, Super Mario 64, Ocarina of Time, Yoshi's Story, Banjo-Tooie, Jet Force Gemini) ran 2,100 frames each from a cold start with scripted buttons, in both graphics modes, beside 0.21.7.14. No stops, reserved instructions or skipped commands, and the same scenes in the stills. Sound was only checked for level. The copies were deleted. Ask again for any other use of a game.
+- Exact graphics matched 35 of the 73 drawing tests before and all 73 now. They cover drawing results only. Its roughly 1,700 tests of processors, memory and timing were not run, as the user was only asked about the drawings.
+- What was wrong, all in the shared model:
+  - Levels of a texture are also looked for with perspective off and with a single level. The part is 255 from the last level on, but only without sharpen and detail. The least level counts for sharpen too (xLevel).
+  - A factor of 256 in the combiner stands for -256.
+  - The colour key uses the whole product with its fraction, and widths with four bits of it (xKey).
+  - With the switch that puts coverage in place of alpha, that value is compared as well, and alpha times coverage keeps its fraction bits. Without the switch the alpha stays as it was.
+  - Beside the coverage in memory the other weight loses its two lowest bits, and coverage counts as four times itself plus three. The difference of the slopes shifts them (xLess). The tests show the shift for the memory's side only. That the pixel's side does the same is our reading. This is what makes edges look a little different in every game.
+  - A place held at the edge of a texture still goes through the mask, and places shifted up keep 16 bits.
+  - A palette holds each colour four times, and each of the four texels of the filter reads its own (tPicked). Texels of two and four bytes name a colour with their upper byte while the palette is on. Loading a palette from a picture or into a tile of an unusual size leaves the console's gaps (tPalette).
+  - Copying into a picture of one byte writes the upper half of the palette's colour (tHigh) and compares that byte.
+  - Three bits of brightness become eight by repeating them, not by dividing.
+- uAgain in ultracache.blood: the first register of the interrupt unit can ask that the next write fills up to 128 bytes. Programs made with libdragon refuse to start without it.
+- The usual route shares tTexel, uWrap and tPalette, so palettes, masks and brightness changed there too.
+- 390 of the 391 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The card check found no dot that differs. The Windows build ran all 16 demos under Wine with the same pictures as 0.21.7.15, and resumed a save of that version in Ion Run at 4x. It uses the profile n64-0.21.7.15.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.10-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.16-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

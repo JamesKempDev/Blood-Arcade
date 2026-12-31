@@ -1,8 +1,8 @@
 namespace orbit
 
 // Draws the game picture with the graphics card, through the OpenGL that comes
-// with Windows. Only fixed features of the card are used, so there are no
-// separate shader programs. The picture sits in a child window above the
+// with Windows. Only fixed features of the card are used here. The programs
+// that draw larger Nintendo 64 pictures are in cardtext.blood. The picture sits in a child window above the
 // player. If anything here fails, the player keeps drawing the old way.
 priv extern service Gl {
  fn load(name:std.ffi.CStr)->u64 = "LoadLibraryA"
@@ -36,6 +36,7 @@ priv extern service Gl {
  fn point(x:f64,y:f64) = "glVertex2d"
  fn find(name:std.ffi.CStr)->u64 = "wglGetProcAddress"
  fn room(kind:u32,level:i32,inside:i32,w:i32,h:i32,edge:i32,layout:u32,part:u32,none:u64) = "glTexImage2D"
+ fn renewKept(kind:u32,level:i32,x:i32,y:i32,w:i32,h:i32,layout:u32,part:u32,at:u64) = "glTexSubImage2D"
  fn sieve(how:u32,level:f32) = "glAlphaFunc"
  fn mixing(kind:u32,name:u32,v:i32) = "glTexEnvi"
  fn cut(x:i32,y:i32,w:i32,h:i32) = "glScissor"
@@ -53,7 +54,7 @@ priv extern service Gl {
 priv struct Glass {
  window:u64=0,dc:u64=0,context:u64=0,ready:bool=false,failed:bool=false,shown:bool=false,card:str="",
  area:Viewport=Viewport{x:0,y:0,w:0,h:0},names:Vec<u32> = [],largest:i32=0,
- sharp:Sharp=Sharp{},tilt:Tilt=Tilt{},sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
+ sharp:Sharp=Sharp{},tilt:Tilt=Tilt{},painter:Painter=Painter{},sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
 }
 const TEX:u32=0xde1
 // Programs that only imitate a card are slower than the old way.
@@ -72,7 +73,7 @@ priv fn openGlass(mut g:Glass,parent:u64,instance:u64,procedure:u64) needs {Win,
  let known=Win.register(wc)
  if known==0 || buffer[0]!=66 {return}
  // A child that is switched off lets every click through to the player.
- g.window=Win.window(0,c"BloodArcadeGlass",c"",0x48000000,0,0,16,16,parent,0,instance,0)
+ g.window=Win.window(0,c"BloodArcadeGlass",c"",if parent==0 {0x80000000} else {0x48000000},0,0,16,16,parent,0,instance,0)
  if g.window==0 {return}
  g.dc=Win.dc(g.window)
  let want:Vec<u32> = [40+(1<<16),0x25,32<<8,0,0,0,0,0,0,0]
@@ -205,8 +206,9 @@ priv fn body(g:Glass,r:Viewport,sharp:SheetView) needs {Gl} {
  Gl.bind(TEX,g.sharp.sheet)
  slab(g,r,sharp.x.to_f64()/1024.0,sharp.y.to_f64()/512.0,(sharp.x+sharp.w).to_f64()/1024.0,(sharp.y+sharp.h).to_f64()/512.0)
 }
-// Draws one frame inside the area. r is the picture's place within it.
-priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,fx:Effects,sharp:SheetView,floor:Floor) needs {Win,Gl,Card} {
+// Draws one frame inside the area. r is the picture's place within it. With
+// kept, the card has the picture already.
+priv fn drawGlass(mut g:Glass,kept:bool,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,fx:Effects,sharp:SheetView,floor:Floor) needs {Win,Gl,Card} {
  if area.x!=g.area.x || area.y!=g.area.y || area.w!=g.area.w || area.h!=g.area.h {
   g.area=area
   let _=Win.resize(g.window,0,area.x,area.y,area.w,area.h,0x10)
@@ -215,12 +217,18 @@ priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,
  Gl.off(0xbe2)
  Gl.tint(1.0,1.0,1.0,1.0)
  Gl.clear(0x4000)
- upload(mut g,0,w,h,pixels)
+ if kept {Gl.bind(TEX,g.names[0])} else {upload(mut g,0,w,h,pixels)}
+ // A picture with more dots than its place on the screen is made smaller.
+ let least:i32=if w>r.w || h>r.h {0x2601} else {0x2600}
+ Gl.setting(TEX,0x2801,least)
  let k=wholeTimes(r,w,h)
  let whole=Viewport{x:0,y:area.h-h*k,w:w*k,h:h*k}
  let gridded=k>2 && fx.grid>0
- let tube=fx.tube>0 && r.h>=h*2
- if gridded || tube {patterns(mut g,k,r,h,fx)}
+ // Larger pictures have the lines of the usual one.
+ let lines=if h>900 {h/2} else if h>600 {h*2/3} else {h}
+ let tube=fx.tube>0 && r.h>=lines*2
+ if gridded || tube {patterns(mut g,k,r,lines,fx)}
+ if w>r.w || h>r.h {whole=r}
  if whole.w==r.w && whole.h==r.h || (sharp.there || floor.there) && !gridded {whole=r}
  if floor.there {loadTilt(mut g,floor);drawTilt(g,whole,floor)} else {body(g,whole,sharp)}
  if gridded {

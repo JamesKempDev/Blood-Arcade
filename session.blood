@@ -283,7 +283,11 @@ pub fn describe(data:Vec<u8>,system:str)->str {
  let kind=if t==0 {"ROM only"} else if t<=3 {"MBC1"} else if t<=6 {"MBC2"} else if t>=15 && t<=19 {"MBC3"} else if t>=25 && t<=30 {"MBC5"} else {"Other"}
  "${data.len()/1024} KB    /    $kind    /    Local"
 }
-pub fn Session.picture(s:Session)->[u32] {match s.kind {.Handheld => s.core.pixels, .Nes => s.nes.fixed.pixels, .Sega => s.sega.fixed.pixels, .Mega => s.mega.fixed.pixels, .Pce => s.pce.fixed.pixels, .Psx => s.psx.fixed.pixels, .N64 => s.ultra.pixels, .Neo => s.mega.neo.pixels, .Sat => s.sat.fixed.pixels, .Gba => s.gba.pixels, .Snes => s.snes.fixed.pixels}}
+pub fn Session.picture(s:Session)->[u32] {match s.kind {.Handheld => s.core.pixels, .Nes => s.nes.fixed.pixels, .Sega => s.sega.fixed.pixels, .Mega => s.mega.fixed.pixels, .Pce => s.pce.fixed.pixels, .Psx => s.psx.fixed.pixels, .N64 => if s.ultra.wideW>0 {s.ultra.wide} else {s.ultra.pixels}, .Neo => s.mega.neo.pixels, .Sat => s.sat.fixed.pixels, .Gba => s.gba.pixels, .Snes => s.snes.fixed.pixels}}
+// The picture as the library keeps it, never larger than the console's.
+pub fn shotPicture(s:Session)->Vec<u32> {
+ if s.kind==.N64 && s.ultra.wideW>0 {largeShrunk(s.ultra.wide,s.ultra.wideW,s.ultra.wideH)} else {s.picture().to_vec()}
+}
 pub fn Session.sound(s:Session)->view Vec<i16> {match s.kind {.Handheld => s.core.audio.pcm, .Nes => s.nes.fixed.pcm, .Sega => s.sega.fixed.pcm, .Mega => s.mega.side.fixed.pcm, .Pce => s.pce.fixed.pcm, .Psx => s.psx.fixed.pcm, .N64 => s.ultra.pcm, .Neo => s.mega.side.fixed.pcm, .Sat => s.sat.fixed.pcm, .Gba => s.gba.fixed.pcm, .Snes => s.snes.fixed.pcm}}
 pub fn hasBattery(s:Session)->bool {match s.kind {.Handheld => s.core.cart.battery, .Nes => s.nes.pak.battery, .Sega => s.sega.battery, .Mega => s.mega.battery, .Pce => s.pce.battery, .Psx => true, .N64 => true, .Neo => true, .Sat => true, .Gba => gbaBattery(s.gba), .Snes => hasSave(s.snes)}}
 pub fn openBattery(mut s:Session,key:str,now:u64)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
@@ -386,7 +390,10 @@ priv fn ready(mut session:Session,kind:Core,system:str) {
 }
 // Both televised Sega machines can change their picture during a game.
 priv fn fitPicture(mut s:Session) {
- if s.kind==.N64 {s.width=s.ultra.outW.to_i32();s.height=s.ultra.outH.to_i32()}
+ if s.kind==.N64 {
+  let wide=s.ultra.wideW>0
+  s.width=(if wide {s.ultra.wideW} else {s.ultra.outW}).to_i32();s.height=(if wide {s.ultra.wideH} else {s.ultra.outH}).to_i32()
+ }
  if s.kind==.Mega {s.width=s.mega.vdp.wide.to_i32();s.height=s.mega.vdp.tall.to_i32()}
  if s.kind==.Sega {s.height=segaTall(s.sega).to_i32()}
  if s.kind==.Snes {s.width=snWide(s.snes.ppu).to_i32();s.height=snTall(s.snes.ppu).to_i32()}

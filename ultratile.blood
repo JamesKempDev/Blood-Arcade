@@ -18,12 +18,33 @@ priv fn tPalette(ram:Vec<u32>,dp:UltraDp,mut g:UDraw,a:u64,b:u64) {
  let right=(b>>14)&1023
  if right<left {return}
  let address=dp.texture+2*(left+((a>>2)&1023)*dp.pitch)
- let base=g.tiles[(b>>24)&7].desc&511
- for i in 0..right-left+1 {
-  if i>=256 {break}
-  let c=tHalf(ram,address+2*i)
-  for j in 0..4 {uTmem(mut g,(base+i)*8+2*j,c)}
+ let tile=g.tiles[(b>>24)&7].desc
+ let base=tile&511
+ let size=if dp.grain<4 {dp.grain} else {dp.depth}
+ let kind=(tile>>19)&3
+ let step=if kind==3 {2u64} else {kind}
+ if size!=1 && size!=3 {
+  // A tile of larger texels leaves holes between the colours, one of four
+  // bytes gives half of each to both halves of the memory.
+  for i in 0..right-left+1 {
+   if i>=1024 {break}
+   uSpread(mut g,base+(i<<step),tHalf(ram,address+2*i),kind)
+  }
+  return
  }
+ // From a picture of another size only one colour of eight bytes arrives
+ // (Accu64, 2800 to 2802).
+ let start=left<<(size-1)
+ let steps=(((right+1)<<(size-1))+7)/8-start/8
+ for i in 0..steps {
+  let c=tHalf(ram,dp.texture+(((a>>2)&1023)*dp.pitch<<(size-1))+start+8*i)
+  uSpread(mut g,base+(if size==1 {i*2<<step} else {(i<<step)/2}),c,kind)
+ }
+}
+priv fn uSpread(mut g:UDraw,word:u64,c:u64,kind:u64) {
+ if kind==3 {
+  for j in 0..2 {uTmem(mut g,(word&255)*8+2*j,c);uTmem(mut g,2048+(word&255)*8+2*j,c)}
+ } else {for j in 0..4 {uTmem(mut g,(word&511)*8+2*j,c)}}
 }
 @inline
 priv fn uTmem(mut g:UDraw,at:u64,v:u64) {
@@ -99,11 +120,13 @@ priv fn uTileSpace(value:i64,origin:i64,mode:u64)->i64 {
 priv fn uCoord(value:i64,origin:i64,size:u64,mode:u64)->u64 {
  uWrap(uTileSpace(value,origin,mode)>>5,size,mode)
 }
-priv fn uWrap(p:i64,size:u64,mode:u64)->u64 {
+priv fn uWrap(place:i64,size:u64,mode:u64)->u64 {
+ let p=place
  let mask=(mode>>4)&15
  if mask==0 || (mode&512)!=0 {
   if p<0 {return 0}
-  if p>=size.to_i64() {return size-1}
+  // What is held at the edge still goes through the mask.
+  if p>=size.to_i64() {p=size.to_i64()-1}
  }
  if mask==0 {return p.to_u64()}
  let period=1i64<<mask.to_i64()
@@ -137,8 +160,29 @@ priv fn tYuvPair(ram:Vec<u32>,start:u64,index:u64)->u64 {
 }
 // With palettes switched on, all small texels are numbers of colours, whatever
 // kind of texture they were declared as.
-priv fn uTexel(s:Ultra,g:UDraw,t:UTile,x:u64,y:u64)->u64 {tTexel(s.dp,g,t,x,y)}
-priv fn tTexel(dp:UltraDp,g:UDraw,t:UTile,x:u64,y:u64)->u64 {
+priv fn uTexel(s:Ultra,g:UDraw,t:UTile,x:u64,y:u64)->u64 {tTexel(s.dp,g,t,x,y,0)&0xffffffff}
+// The palette holds each colour four times, one for each texel the filter
+// looks at. lane picks one. Bit 32 of the answer says that they differ.
+priv fn tPicked(dp:UltraDp,g:UDraw,index:u64,lane:u64)->u64 {
+ let at=2048+8*(index&255)
+ let c=(g.memory[at+2*lane].to_u64()<<8)|g.memory[at+2*lane+1].to_u64()
+ let d=(g.memory[at+2*(lane^1)].to_u64()<<8)|g.memory[at+2*(lane^1)+1].to_u64()
+ let e=(g.memory[at+2*(lane^2)].to_u64()<<8)|g.memory[at+2*(lane^2)+1].to_u64()
+ let differ=if c==d && c==e {0u64} else {0x100000000}
+ if (dp.other&0xc000)==0xc000 {return differ|((c>>8)*0x01010100+(c&255))}
+ differ|(rgbUltra(c)<<8)|((c&1)*255)
+}
+// The byte that copying into a picture of one byte a pixel writes.
+priv fn tHigh(dp:UltraDp,g:UDraw,t:UTap,u:i64,v:i64)->u64 {
+ let x=uWrap(tapSpace(u,t.tile.left,t.shiftX)>>5,t.tile.width,t.tile.flags)
+ let y=uWrap(tapSpace(v,t.tile.top,t.shiftY)>>5,t.tile.height,t.tile.flags>>10)
+ let depth=(t.tile.desc>>19)&3
+ let at=((((t.tile.desc&511)+y*((t.tile.desc>>9)&511))*8+((x<<depth)>>1))^((y&1)*4))&4095
+ let n=g.memory[at].to_u64()
+ if depth==0 {n=((t.tile.flags>>20)&15)*16+((n>>((1-(x&1))*4))&15)}
+ if (dp.other&0x8000)!=0 {g.memory[2048+8*n].to_u64()} else {n}
+}
+priv fn tTexel(dp:UltraDp,g:UDraw,t:UTile,x:u64,y:u64,lane:u64)->u64 {
  let depth=(t.desc>>19)&3
  let fmt=(t.desc>>21)&7
  let split=depth==3 || depth==2 && fmt==1
@@ -146,6 +190,7 @@ priv fn tTexel(dp:UltraDp,g:UDraw,t:UTile,x:u64,y:u64)->u64 {
  let at=((((t.desc&511)+y*((t.desc>>9)&511))*8+(if depth==3 {2*x} else if split {x} else {(x<<depth)>>1}))^turn)&(if split {2047} else {4095})
  let hi=g.memory[at].to_u64()
  if depth>=2 {
+  if (dp.other&0x8000)!=0 && fmt!=1 {return tPicked(dp,g,hi,lane)}
   if depth==3 {return (hi<<24)|(g.memory[at|1].to_u64()<<16)|(g.memory[at|2048].to_u64()<<8)|g.memory[at|2049].to_u64()}
   if fmt==1 {
    let u=g.memory[at&2046].to_u64()
@@ -161,16 +206,14 @@ priv fn tTexel(dp:UltraDp,g:UDraw,t:UTile,x:u64,y:u64)->u64 {
  let n=if depth==1 {hi} else {(hi>>((1-(x&1))*4))&15}
  let index=if depth==1 {n} else {((t.flags>>20)&15)*16+n}
  if (dp.other&0x8000)!=0 {
-  let c=uColour(g,index)
-  if (dp.other&0xc000)==0xc000 {return (c>>8)*0x01010100+(c&255)}
-  return (rgbUltra(c)<<8)|((c&1)*255)
+  return tPicked(dp,g,index,lane)
  }
  // With the palette switched off the number itself passes through. Games
  // copy pictures that way, into a picture of one byte a pixel.
  if fmt==2 {return index*0x01010101}
  if fmt==3 {
   if depth==1 {return (n>>4)*0x11111100+(n&15)*17}
-  return ((n>>1)*255/7)*0x01010100+(n&1)*255
+  return ((n>>1)*73>>1)*0x01010100+(n&1)*255
  }
  (if depth==1 {n} else {n*17})*0x01010101
 }

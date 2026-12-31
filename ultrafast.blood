@@ -146,18 +146,20 @@ priv fn spPlan(mut s:Ultra) {
 }
 // Runs for n ticks of Count, or fewer if a port was reached, as that may
 // start a transfer or stop the program. Returns the ticks that went by.
-// What does not divide evenly is kept in s.time.skew.
+// A tick is s.pace quarters, and what does not divide evenly is kept in
+// s.time.skew.
 priv fn spRun(mut s:Ultra,n:u64)->u64 {
  let skew=s.time.skew
- let all=(4*n).to_i64()+skew
+ let pace=s.pace.to_i64()
+ let all=n.to_i64()*pace+skew
  if all<=0 {s.time.skew=all;return n}
  let r=spGo(mut s,all.to_u64(),0xffffffff)
  let used=r.used
  if !r.port {s.time.skew=all-used;return n}
- let ran:i64=(used-skew+3)/4
+ let ran:i64=(used-skew+pace-1)/pace
  if ran<1 {ran=1}
  if ran>n.to_i64() {ran=n.to_i64()}
- s.time.skew=skew+4*ran-used
+ s.time.skew=skew+pace*ran-used
  ran.to_u64()
 }
 @derive(Copy)

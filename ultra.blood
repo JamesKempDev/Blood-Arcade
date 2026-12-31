@@ -12,7 +12,12 @@ pub struct Ultra {
  io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
  pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
  metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{},
- time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},texels:Vec<u64> = [],low:u64=0,hidden:Vec<u8> = [],exact:bool=false,queue:Vec<u32> = [],queueDp:UltraDp=UltraDp{},queueDue:bool=false
+ time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},texels:Vec<u64> = [],low:u64=0,hidden:Vec<u8> = [],exact:bool=false,queue:Vec<u32> = [],queueDp:UltraDp=UltraDp{},queueDue:bool=false,
+ // Choices of the player: how much larger the picture is drawn, and the clock
+ // of the console in quarters of its usual speed. The larger picture itself
+ // and its copies of the memory stay out of snapshots.
+ fine:u64=1,pace:u64=4,spare:u64=0,
+ large:Vec<ULarge> = [],jobs:Vec<LJob> = [],back:LBack=LBack{},card:LCard=LCard{},wide:Vec<u32> = [],wideW:u64=0,wideH:u64=0
 }
 priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
 priv fn ultraOrder(data:Vec<u8>)->u64 {
@@ -58,6 +63,26 @@ priv fn uLeave(mut s:Ultra,chip:u64) {
   return
  }
 }
+// The last transfer of the startup program with chip 6105 throws 24 pieces of
+// eight bytes of itself over the memory, 0xff0 bytes apart. A game that misses
+// them keeps its actors away without a word. Which piece of the program comes
+// first follows from the two words that Banjo-Tooie compares.
+priv fn uScatter(mut s:Ultra) {
+ for i in 0..24 {for j in 0..2 {s.ram[(0x2fb1f0+i*0xff0)/4+j]=ngLong(s.rom,0x738+i*8+j*4).to_u32()}}
+}
+priv fn uLow(m:Vec<u32>,a:u64)->u64 {(m[a>>2].to_u64()>>(16-(a&2)*8))&65535}
+// The same startup program lets the signal processor add up the first four
+// kilobytes of the game and leaves the eight sums in its registers. Some
+// games compare them with their own number before their first task.
+priv fn uAddUp(mut s:Ultra) {
+ for lane in 0..8 {
+  let sum:u64=0
+  for i in 0..256 {sum+=uLow(s.ram,0x400+16*i+2*lane)}
+  s.rsp.v[12*8+lane]=((s.rom[2*lane].to_u64()<<8)|s.rom[2*lane+1].to_u64()).to_i32()
+  s.rsp.v[13*8+lane]=(sum&65535).to_i32()
+  s.rsp.v[14*8+lane]=uLow(s.ram,0x400+2*lane).to_i32()
+ }
+}
 priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  let order=ultraOrder(data)
  if order>3 {return false}
@@ -96,6 +121,7 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
   // starting tasks spoils the memory whenever the clock of the drawing chip
   // ends in seven zeros. Of register 5 only the upper digits are known.
   s.rsp.r[4]=ngLong(s.rom,64);s.rsp.r[5]=0x4c000;s.rsp.r[6]=0x25290004;s.rsp.r[11]=0x3d8
+  uScatter(mut s)
  }
  if chip==0x85 {
   // This startup program is enciphered, so uLeave only moves noise. These are
@@ -106,6 +132,7 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  for i in 0..if words>262144 {262144} else {words} {
   s.ram[((dest>>2)+i)&0x1fffff]=ngLong(s.rom,4096+i*4).to_u32()
  }
+ if chip==0x91 {uAddUp(mut s)}
  // The startup program sets the clock to zero, prepares the memory, copies
  // a megabyte and adds it up, which takes about a third of a second. Some
  // games wait until half a second has passed, and do so badly.
@@ -126,6 +153,32 @@ priv fn ubuttons(p:u64,stick:u64)->u64 {
  let x=if (p&16384)!=0 {176u64} else if (p&32768)!=0 {80} else {(stick>>8)&255}
  let y=if (p&65536)!=0 {80u64} else if (p&131072)!=0 {176} else {stick&255}
  (bits<<16)|(x<<8)|y
+}
+// The security chip 6105 answers questions while a game runs. Fifteen bytes
+// at 0x30 are taken as numbers of four bits and replaced by the answer. The
+// sums were read from the chip itself (Ryan, McMaster and marshallh, 2015).
+priv fn uAnswer(mut s:Ultra) {
+ if (s.pif[63]&2)==0 {return}
+ s.pif[63]&=253
+ if s.rom.len()>=4096 && uChip(uSum(s.rom,64,4096))==0x91 {uReply(mut s)}
+}
+priv fn uReply(mut s:Ultra) {
+ let a:u64=5
+ let carry:u64=1
+ for i in 0..30 {
+  let high=i%2==0
+  let at=48+i/2
+  let old=s.pif[at].to_u64()
+  let n=if high {old>>4} else {old&15}
+  if (n&1)==0 {a+=8}
+  if (a&2)==0 {a+=4}
+  let part=(a+n)&15
+  a=if carry==0 {part+7} else {part}
+  a=((a+part)&15)+part+carry
+  carry=a>>4
+  a=15-(a&15)
+  s.pif[at]=(if high {(a<<4)|(old&15)} else {(old&240)|a}).to_u8()
+ }
 }
 priv fn joyUltra(mut s:Ultra) {
  let pos:u64=0
@@ -177,6 +230,7 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
   if a==0x410000c {return dpStatus(s)}
   if a==0x4100008 {return dpCurrent(s)}
   if a>=0x4100010 && a<0x4100020 {return dpCounter(s,(a&15)>>2)}
+  if a==0x4300000 {return s.time.mode|(if s.time.again>0 {128u64} else {0})}
   if a==0x4300004 {return 0x02020102}
   if a==0x4300008 {return s.irq}
   if a==0x430000c {return s.mask}
@@ -203,7 +257,7 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  if a==0x4080000 {s.rsp.pc=v&4092;s.rsp.next=(s.rsp.pc+4)&4095;return}
  if a>=0x1fc007c0 && a<0x1fc00800 {
   for i in 0..4 {s.pif[(a&63)+i]=((v>>(24-8*i))&255).to_u8()}
-  if (a&63)==60 {joyUltra(mut s);siStart(mut s,600)}
+  if (a&63)==60 {uAnswer(mut s);joyUltra(mut s);siStart(mut s,600)}
   return
  }
  if a==0x8010000 {flashCommand(mut s,v);return}
@@ -216,7 +270,12 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  if i>=256 {return}
  let old=s.io[i]
  s.io[i]=v
- if a==0x4300000 {if (v&2048)!=0 {s.irq&=31}}
+ if a==0x4300000 {
+  if (v&2048)!=0 {s.irq&=31}
+  if (v&128)!=0 {s.time.again=0}
+  if (v&256)!=0 {s.time.again=(v&127)+1;s.time.pair=0}
+  s.time.mode=(v&127)|(if (v&0x400)!=0 {0x100u64} else if (v&0x200)!=0 {0} else {s.time.mode&0x100})|(if (v&0x2000)!=0 {0x200u64} else if (v&0x1000)!=0 {0} else {s.time.mode&0x200})
+ }
  else if a==0x430000c {
   for j in 0..6 {
    if (v&(1<<(2*j)))!=0 {s.mask&=63^(1<<j)}
@@ -256,7 +315,7 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
   if s.time.si>0 {s.irq|=2}
   let p=s.io[224]&0x7ffff8
   let time:u64=1900
-  if a==0x4800010 {for j in 0..64 {s.pif[j]=ubyte(s,p+j).to_u8()}}
+  if a==0x4800010 {for j in 0..64 {s.pif[j]=ubyte(s,p+j).to_u8()};uAnswer(mut s)}
   else {joyUltra(mut s);time=joyTime(s);for j in 0..64 {uput(mut s,p+j,s.pif[j].to_u64())}}
   siStart(mut s,time)
  } else if a==0x4040008 || a==0x404000c {spAsk(mut s,v,a==0x4040008)}
@@ -282,26 +341,48 @@ priv fn piElapsed(mut s:Ultra,n:u64) {
 // Count increments every two CPU clocks. Interleave SP work with short
 // main processor slices and sample VI interrupts at the half-line counter.
 priv fn ultraFrame(mut s:Ultra) {
+ // The card belongs to the player on the screen.
+ if s.card.on {largeForget(mut s);s.card=LCard{}}
+ largeCatch(mut s)
  let f=uBegin(mut s)
  while ultraSome(mut s,mut f) {xFlush(mut s)}
  xFlush(mut s)
- uGive(mut s,f.fetch)
+ uGive(mut s,f.fetch);s.time.over=f.fetch.k;s.time.queue=f.fetch.queue
  ultraVideo(mut s)
  uFinish(mut s)
 }
-// The same with several workers for exact graphics.
+// The same with several workers for exact graphics. What the last picture left
+// to draw for a higher resolution is done beside this one.
 priv fn ultraFrameCrew(mut s:Ultra) needs {std.tasks.Tasks} {
+ if s.jobs.is_empty() {uRunCrew(mut s)} else {
+  let cardOn=s.card.on
+  let jobs=std.mem.replace(mut s.jobs,[])
+  let back=std.sync.Mutex.new(std.mem.replace(mut s.back,LBack{}))
+  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{}))
+  let carded=cardOn
+  scope {
+   let t=fork {back.with {mut b => if carded {card.with {mut c => cardPack(mut c,mut b,jobs)}} else {largeWorkCrew(mut b,jobs)}}}
+   uRunCrew(mut s)
+   std.tasks.Task.join_ok(move t)
+  }
+  s.back=std.sync.Mutex.into_inner(move back)
+  s.card=std.sync.Mutex.into_inner(move card)
+ }
+ ultraVideoCrew(mut s)
+ uFinish(mut s)
+}
+priv fn uRunCrew(mut s:Ultra) needs {std.tasks.Tasks} {
  let f=uBegin(mut s)
  while ultraSome(mut s,mut f) {xFlushCrew(mut s)}
  xFlushCrew(mut s)
- uGive(mut s,f.fetch)
- ultraVideoCrew(mut s)
- uFinish(mut s)
+ uGive(mut s,f.fetch);s.time.over=f.fetch.k;s.time.queue=f.fetch.queue
 }
 priv struct UPlace {fetch:UFetch,line:u64=0,done:u64=0}
 priv fn uBegin(mut s:Ultra)->UPlace {
  s.transfers=0;s.drawWork=0;s.taskCount=0
- UPlace{fetch:uTake(s)}
+ let f=uTake(s)
+ f.timed=true;f.k=s.time.over;f.queue=s.time.queue
+ UPlace{fetch:f}
 }
 // Runs until the picture is complete, or until a list has to be drawn.
 priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
@@ -350,7 +431,10 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
     }
    }
    ultraCause(mut s)
-   uRun(mut s,mut f.fetch,n)
+   // Two cycles of the processor to a tick.
+   let steps=2*n
+   if s.pace!=4 {let all=2*n*s.pace+s.spare;s.spare=all&3;steps=all>>2}
+   uRun(mut s,mut f.fetch,steps)
    if pi>=0x100000000 {piElapsed(mut s,n)}
    if si {siElapsed(mut s,n)}
    if ai {aiElapsed(mut s,n)}
