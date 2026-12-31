@@ -170,7 +170,8 @@ priv fn uSprite(mut s:Ultra,mut g:UDraw,a:u64,b:u64,older:bool)->bool {
   10 => {uBgDraw(mut s,mut g,ptr,false)}
   11 => {}
   0xdc => {
-   if (a&65535)>7 {
+   // The place to write to: 0 is the whole matrix, 2 only its last part.
+   if (a&65535)==0 {
     g.sheet.a=uFixedPart(s,ptr);g.sheet.b=uFixedPart(s,ptr+4)
     g.sheet.c=uFixedPart(s,ptr+8);g.sheet.d=uFixedPart(s,ptr+12)
     uPlace(s,mut g.sheet,ptr+16)

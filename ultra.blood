@@ -85,12 +85,23 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  // No system ROM or third party startup program is needed.
  // Some games look for what it leaves in the memory of the signal processor
  // and at the bottom of the main memory, and misbehave if it is missing.
- let left:u32=if chip==0x78 {0xffffffff} else if chip==0x91 {0xa4002000} else {0}
+ let left:u32=if chip==0x78 || chip==0x85 {0xffffffff} else if chip==0x91 {0xa4002000} else {0}
  for i in 0..2048 {s.sp[i]=left}
- uLeave(mut s,chip)
+ uLeave(mut s,chip);s.time.fresh=true
  if chip==0x78 {s.sp[1024]=6103;s.ram[0xc4]=6103}
- if chip==0x91 {s.ram[0xc4]=6105}
- if chip==0x85 {s.ram[0xc4]=6106}
+ if chip==0x91 {
+  s.ram[0xc4]=6105
+  // The signal processor has read parts of the startup program. Games look
+  // for that in its registers once. If it is missing, their own program for
+  // starting tasks spoils the memory whenever the clock of the drawing chip
+  // ends in seven zeros. Of register 5 only the upper digits are known.
+  s.rsp.r[4]=ngLong(s.rom,64);s.rsp.r[5]=0x4c000;s.rsp.r[6]=0x25290004;s.rsp.r[11]=0x3d8
+ }
+ if chip==0x85 {
+  // This startup program is enciphered, so uLeave only moves noise. These are
+  // the places games look at. The number really is 6104 and not 6106.
+  s.sp[1024]=6104;s.ram[0xc4]=6104;s.ram[0x59]=0x1ec6021
+ }
  let words=(s.rom.len()-4096)/4
  for i in 0..if words>262144 {262144} else {words} {
   s.ram[((dest>>2)+i)&0x1fffff]=ngLong(s.rom,4096+i*4).to_u32()
@@ -163,7 +174,9 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
  if a==0x4080000 {return s.rsp.pc}
  if a>=0x4040000 && a<0x4900000 {
   let i=ureg(a)
-  if a==0x410000c {return s.io[35]|128|(if s.time.dp>0 {96u64} else {0})}
+  if a==0x410000c {return dpStatus(s)}
+  if a==0x4100008 {return dpCurrent(s)}
+  if a>=0x4100010 && a<0x4100020 {return dpCounter(s,(a&15)>>2)}
   if a==0x4300004 {return 0x02020102}
   if a==0x4300008 {return s.irq}
   if a==0x430000c {return s.mask}
@@ -249,9 +262,9 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  } else if a==0x4040008 || a==0x404000c {spAsk(mut s,v,a==0x4040008)}
  else if a==0x4040010 {spStatus(mut s,old,v)}
  else if a==0x404001c {s.io[i]=0}
- else if a==0x4100000 {s.io[34]=v&0xfffff8}
+ else if a==0x4100000 {s.io[34]=v&0xfffff8;if s.time.dp>0 {s.time.opens=true;s.time.turn=s.time.asked}}
  else if a==0x4100004 {dpList(mut s,v&0xfffff8)}
- else if a==0x410000c {s.io[i]=if (v&2)!=0 {1} else if (v&1)!=0 {0} else {old}}
+ else if a==0x410000c {s.io[i]=if (v&2)!=0 {1} else if (v&1)!=0 {0} else {old};dpReset(mut s,v)}
 }
 priv fn ultraCause(mut s:Ultra) {
  if (s.mask&s.irq)!=0 {s.cp[13]|=1024} else {s.cp[13]&=0xfffffbff}
@@ -301,26 +314,39 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
   let todo=(y+1)*cycles/lines-y*cycles/lines
   while f.done<todo && !s.bad {
    if s.queueDue {return true}
-   let n=if todo-f.done>96 {96u64} else {todo-f.done}
+   // A processor that waits for an interrupt gets it in time however long
+   // the turn is, as the turn then ends with the interrupt.
+   let idle=uWaits(s,f.fetch)
+   let n=if todo-f.done>96 && !idle {96u64} else {todo-f.done}
+   if idle {n=uSooner(n,(s.cp[11]+4294967296-s.cp[9])&0xffffffff)}
    if s.dpDelay>0 && s.dpDelay<n {n=s.dpDelay}
    let pi=s.io[196]
    if pi>0x100000000 && (pi&0xffffffff)<n {n=pi&0xffffffff}
    n=uSooner(uSooner(n,s.time.si),s.time.ai)
-   if s.time.sync {n=uSooner(n,s.time.dp)}
+   if s.time.sync {n=uSooner(n,dpNext(s))}
    // The signal processor counts its own transfers while it runs.
    if (s.io[4]&1)!=0 || s.dpDelay>0 {n=uSooner(n,s.time.sp)}
    let si=s.time.si>0
    let ai=s.time.ai>0
    let sp=if s.time.sp>0 {n} else {0}
+   let drawn:u64=0
    if (s.io[4]&1)==0 && s.dpDelay==0 {
     let left=n
     while left>0 && (s.io[4]&1)==0 {
      // A transfer that starts on the way begins to count with that step.
      let under=s.time.sp>0
-     let ran=spRun(mut s,uSooner(left,s.time.sp))
+     let draws=s.time.dp>0
+     let most=uSooner(left,s.time.sp)
+     let ran=spRun(mut s,if s.time.sync {uSooner(most,dpNext(s))} else {most})
      if s.time.sp>0 {spElapsed(mut s,if under {ran} else {1})}
      sp=if sp>ran {sp-ran} else {0}
      left-=ran
+     // Drawing goes on meanwhile, and the program may be waiting for it.
+     if draws {dpElapsed(mut s,ran)}
+     drawn=n-left
+     if idle && left>0 && ((s.irq&s.mask)!=0 || (s.io[4]&1)!=0) {
+      n-=left;sp=if sp>left {sp-left} else {0};left=0
+     }
     }
    }
    ultraCause(mut s)
@@ -328,7 +354,7 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
    if pi>=0x100000000 {piElapsed(mut s,n)}
    if si {siElapsed(mut s,n)}
    if ai {aiElapsed(mut s,n)}
-   if s.time.dp>0 {dpElapsed(mut s,n)}
+   if s.time.dp>0 && n>drawn {dpElapsed(mut s,n-drawn)}
    if sp>0 {spElapsed(mut s,sp)}
    let distance=(s.cp[11]+4294967296-s.cp[9])&0xffffffff
    if distance>0 && distance<=n {s.cp[13]|=0x8000}

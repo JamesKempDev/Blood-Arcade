@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.8 for Windows x64
+# Blood Arcade 0.21.7.10 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -167,6 +167,10 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 2. Start with the defaults. Arrows control the D-pad, WASD the stick, X and Z the A and B buttons, Shift the Z trigger, Enter Start and Q / E the shoulders. The number keys 1–4 are C Up, Down, Left and Right. **F6** remaps them. On a controller use the left stick or D-pad, A, B, Start and the left trigger for Z.
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. The EEPROM size is chosen for you, but can be changed. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
+
+**0.21.7.10 Yoshi's Story**. The game stayed black, because it checks what the console's start-up leaves behind for its kind of cartridge (security chip 6106), and we left other values. It now starts and plays into its first level. It is also the first game here that uses Nintendo's sprite program, which showed two more faults for every game: the matrix of moving sprites was read as a short one, so they landed in a corner, and pictures copied without their palette lost it on the way, which gave scenery in wrong colours. If you have an old save of this game, use **Restart** in Details.
+
+**0.21.7.9 closer to the console's drawing chip and picture output**. With **Exact graphics** (F4) on, drawing now takes the time that was measured on a real console, and the graphics processor waits for it as it does there. A scene that slowed down on the console can slow down here too. The finished picture is stretched over the screen the way the console's video output does it, at 640 by 480 dots (576 for some European games), with the borders a game asks for and a little softer than before. Shapes that cross each other join as the console's manual describes. In both modes, Ocarina of Time and other games with the same start-up chip now pass their own check of the console, and older saves of them are mended as they load.
 
 **0.21.7.8 the graphics processor at its own speed**. With **Exact graphics** (F4) on, the Nintendo 64's signal processor now takes the time the real chip takes: it starts a plain and a vector instruction together where the console does, and waits where the console waits. Before, it was too slow in every game, which showed in busy rooms such as the main menu of Conker's Bad Fur Day. The mode also costs the PC less.
 

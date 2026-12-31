@@ -2,9 +2,11 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7.8, 30 December 2026)
+## Where things stand (0.21.7.10, 31 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
+- 0.21.7.10 starts Yoshi's Story: what security chip 6106 leaves behind (loadUltra), the full sprite matrix (uSprite) and palette numbers without a palette (tTexel). It ran into its first level in both graphics modes.
+- 0.21.7.9 gives exact drawing the times measured on a console (tables in ultratime.blood), the status, position and counters of the drawing chip, and the console's stretching of the picture (vStretch in ultrascreen.blood). A start without a list must end with the next end (dpHand), or programs wait for good.
 - 0.21.7.8 gives the N64 signal processor the timing of its pipeline (spPlan in ultrafast.blood) and rewrites its quick path with eight lanes at once. Changes to an instruction belong in spGo and in spStep, and a test compares them.
 - 0.21.7.7 fills in most of what exact graphics lacked and draws on several cores (ultracrew.blood, ultrascreen.blood). Results must not depend on the number of workers, and a test checks that.
 - 0.21.7.6 adds **F4 → Exact graphics** for the Nintendo 64: the game's own graphics program runs on the signal processor (ultrafast.blood) and ultraexact.blood draws with the console's arithmetic. Full accuracy is the user's goal, so read the list of what is missing in CLAUDE.md.

@@ -214,13 +214,19 @@ priv fn xRough(r:u64,g:u64,b:u64,d:u64)->u64 {
 @inline
 @overflow(wrap)
 priv fn xNoise(v:u64)->u64 {v*6364136223846793005+1442695040888963407}
+// The same for places in a picture, without leaving a pattern in it.
+@inline
+@overflow(wrap)
+priv fn xGrain(v:u64)->u64 {let a=xNoise(v);let b=xNoise(a^(a>>31));b^(b>>29)}
 // One worker's share of a list: the settings, the lines it has drawn so far
 // and which of them it holds. A pixel is kept as its value in memory times
 // four plus the two extra bits. held is 1 for a line that was fetched and 3
 // for one that changed.
 priv struct XWork {
  dp:UltraDp=UltraDp{},wide:u64=0,tall:u64=0,lot:u64=0,crew:u64=1,
- c:Vec<u32> = [],z:Vec<u32> = [],heldC:Vec<u8> = [],heldZ:Vec<u8> = [],salt:u64=0
+ c:Vec<u32> = [],z:Vec<u32> = [],heldC:Vec<u8> = [],heldZ:Vec<u8> = [],salt:u64=0,
+ // Time in tenths of a step of the chip.
+ cost:u64=0
 }
 priv fn xOwns(w:XWork,y:u64)->bool {w.crew==1 || (y>>4)%w.crew==w.lot}
 priv fn xNear(ram:Vec<u32>,hidden:Vec<u8>,at:u64)->u32 {
@@ -251,6 +257,10 @@ priv fn xCopied(w:XWork,t:u64)->u32 {
  if w.dp.size==3 {return t.to_u32()}
  if w.dp.size==2 {return (((rgbaUltra(t)&0xfffe)<<2)|(if (t&255)!=0 {7u64} else {0})).to_u32()}
  (t>>24).to_u32()
+}
+@inline
+priv fn xKept(w:XWork,m:XMode,at:u64)->u64 {
+ if !m.reads {7} else if m.size==2 {w.c[at].to_u64()&7} else if m.size==3 {(w.c[at].to_u64()>>5)&7} else {7}
 }
 priv struct XShape {
  top:i64=0,mid:i64=0,bottom:i64=0,xh:i64=0,dh:i64=0,xm:i64=0,dm:i64=0,xl:i64=0,dl:i64=0,left:bool=true,
@@ -317,6 +327,7 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,v:XShape) {
  }
  let kind=(w.dp.other>>20)&3
  let m=xMode(w.dp,g)
+ let rate=dpRow(w.dp)
  let deepens=m.zTest || m.zWrite
  g.nine=true
  let dice:u64=0
@@ -388,6 +399,9 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,v:XShape) {
   let ahead:i64=0-1
   let nextU:i64=0
   let nextV:i64=0
+  // Groups of eight pixels that something is written to.
+  let groups:u64=0
+  let group:u64=1024
   for xx in from..to {
    let x=xx.to_u64()
    let n=xx-from
@@ -422,14 +436,16 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,v:XShape) {
     if m.kind==3 {if empty || !nearer || !farther {continue}}
     else if m.kind==2 {if !front {continue}}
     else if !nearer {continue}
-    // Where two solid shapes cross, a pixel shows a share of each.
-    else if m.kind==1 && farther && !empty && gap>0 {
+    // Where two solid shapes cross, a pixel shows a share of each. That
+    // is only looked at if the pixel was covered already (Programming
+    // Manual, 15.7), so these shapes have to be drawn last.
+    else if m.kind==1 && farther && !empty && gap>0 && count+xKept(w,m,zAt)>=8 {
      let share=(count.to_i64()*(old-deep+gap)+gap)/(2*gap)
      if share<=0 {continue}
      if share<8 {count=share.to_u64();parted=true}
     }
    }
-   if random {dice=xNoise(xNoise(salt+x));src[20]=xAll((dice>>40)&255)}
+   if random {dice=xGrain(salt+x);src[20]=xAll((dice>>40)&255)}
    if v.textured {
     let tu=cur[4]+n*wide[4]
     let tv=cur[5]+n*wide[5]
@@ -561,7 +577,10 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,v:XShape) {
    } else if m.size==3 {w.c[at]=((((final>>48)&255)<<24)|(((final>>32)&255)<<16)|(((final>>16)&255)<<8)|(left<<5)).to_u32()}
    else {w.c[at]=((final>>48)&255).to_u32()}
    w.heldC[y]=3
+   if (x>>3)!=group {group=x>>3;groups+=1}
    if m.zWrite {w.z[zAt]=((depthPack(deep.to_u64())<<4)|slope).to_u32();w.heldZ[y]=3}
   }
+  let across=(to-from).to_u64()
+  w.cost+=if kind>1 {across*5} else {dpSpan(rate,across,((to-1)>>3).to_u64()-(from>>3).to_u64()+1,groups)}
  }
 }
