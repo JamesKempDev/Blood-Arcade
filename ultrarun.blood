@@ -79,8 +79,18 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
   // The long way counts everything itself.
   let k=c.k
   let held=c.held
+  let overlap=c.overlap
+  let oldLast=c.last
+  let oldBank:u64=0
+  let oldRow:u64=0
+  let fetched=false
   if !slow {
-   if !hot {uPayRead(mut c,0,0)}
+   if !hot {
+    let p=(base|(pc&4095))&0xffffffff
+    oldBank=(p>>20)&7;oldRow=c.rows[oldBank];fetched=true
+    uPayFetch(mut c,p,0)
+   }
+   else if (pc>>5)==line {c.overlap=0}
    let mark:u64=0
    if hot {
     let i=(pc>>2)&4095
@@ -118,10 +128,10 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
     84 => {r[d]=y<<(x&63)}
     86 => {r[d]=y>>(x&63)}
     87 => {r[d]=(y.to_i64()>>(x&63).to_i64()).to_u64()}
-    88 => {let m=uProduct(x,y);s.lo=wide32(m);s.hi=wide32(m>>32);uPay(mut c,4)}
-    89 => {let m=(x&0xffffffff)*(y&0xffffffff);s.lo=wide32(m);s.hi=wide32(m>>32);uPay(mut c,4)}
-    90 => {uShare(mut s,x,y);uPay(mut c,36)}
-    91 => {udivide(mut s,x&0xffffffff,y&0xffffffff,false);s.lo=wide32(s.lo);s.hi=wide32(s.hi);uPay(mut c,36)}
+    88 => {let m=uProduct(x,y);s.lo=wide32(m);s.hi=wide32(m>>32);uPayExec(mut c,4)}
+    89 => {let m=(x&0xffffffff)*(y&0xffffffff);s.lo=wide32(m);s.hi=wide32(m>>32);uPayExec(mut c,4)}
+    90 => {uShare(mut s,x,y);uPayExec(mut c,36)}
+    91 => {udivide(mut s,x&0xffffffff,y&0xffffffff,false);s.lo=wide32(s.lo);s.hi=wide32(s.hi);uPayExec(mut c,36)}
     96 => {let v=wide32(x+y);if v==wide32(x)+wide32(y) {r[d]=v} else {slow=true}}
     98 => {let v=wide32(x-y);if v==wide32(x)-wide32(y) {r[d]=v} else {slow=true}}
     97 => {r[d]=wide32(x+y)}
@@ -176,7 +186,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
       s.opcode=op
       let more=if c.timed {fpCost(s,op)} else {0}
       slow=ultraFp(mut s,op)
-      if !slow {c.k+=more;c.held=fpHeld(op)}
+      if !slow {uPayExec(mut c,more);c.held=fpHeld(op)}
      }
      else if a==0 {r[t]=wide32(fpRead(s,(op>>11)&31,false));c.held=t}
      else if a==4 {fpWrite(mut s,(op>>11)&31,y,false);c.held=32+((op>>11)&31)}
@@ -269,7 +279,8 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
    }
   }
   if slow {
-   c.k=k;c.held=held
+   c.k=k;c.held=held;c.overlap=overlap
+   if fetched {c.last=oldLast;c.rows[oldBank]=oldRow}
    uGiveRegs(mut s,r)
    s.pc=pc;s.next=next;s.delay=delay
    s.ahead=if c.timed {(c.k-1)/2} else {c.k-1}

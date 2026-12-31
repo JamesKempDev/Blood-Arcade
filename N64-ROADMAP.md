@@ -1,8 +1,28 @@
 # N64 performance and accuracy roadmap
 
-Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). This is the cross-agent plan for work after 0.21.7.20 (a456012). The 0.21.7.21 branch is `perf/accu64-investigation`. The 0.21.7.22 branch is `perf/n64-memory-0.21.7.22`, based on 578f6a0. The next proposed experiment is **0.21.7.23**. Check the current branch and upstream before changing anything. Preserve the old installation and any uncommitted work. Use a separate worktree and keep changes off main until the user requests a merge.
+Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). This is the cross-agent plan for work after 0.21.7.20 (a456012). The 0.21.7.21 branch is `perf/accu64-investigation`. The 0.21.7.22 branch is `perf/n64-memory-0.21.7.22`, based on 578f6a0. The 0.21.7.23 branch is `feat/n64-bus-icache-0.21.7.23`, based on b6d4ff7. The next proposed experiment is **0.21.7.24**. Check the current branch and upstream before changing anything. Preserve the old installation and any uncommitted work. Use a separate worktree and keep changes off main until the user requests a merge.
 
 The target is 100% on every applicable default Accu64 test, with the best sustainable frame times we can get on real workloads. Keep all new work in Blood. Ask before adding any shader or other language. The existing graphics card path includes shader code. No test detection in emulation, timing values fitted to IDs, skips to boost scores, game patches, imported cores or changes to guest clock speed. The optional result reader lives outside the emulator.
+
+## 0.21.7.23 shared memory bus and instruction-cache timing
+
+Implemented in Blood across `ultracost.blood`, `ultracache.blood`, `ultracpu.blood`, `ultrarun.blood`, `ultra.blood` and `ultracosttest.blood`:
+
+- **I-cache refills and fetch/execution overlap (`uPayCode`, `uPayExec`)**: I-cache fills wait for posted writes, in-flight dirty D-cache writebacks (`c.quiet`) and RDRAM refresh (`uRenew`), track open 2 KiB RDRAM rows (`43–44` cycles open vs `50–51` cycles closed, aligned to the 1.5-cycle RCP beat), and overlap multi-cycle integer/FP execution (`MULT`/`DIV`/`COP1`) on word-7 line crossings while preserving slice-size invariance between `uRun` and `uCachedStep`.
+- **D-cache dirty eviction row ordering (`uPayLine`, `uFillData`, `uPayBack`)**: Dirty evictions check open-row locality for the incoming line first and update the open row with the victim written back in the background; `uPayBack` waits for RDRAM refresh.
+- **Uncached RDRAM open-row locality and shared bus contention (`uPayRead`, `uPayFetch`, `uContend`)**: Uncached instruction fetches pass their real physical address, uncached RDRAM reads distinguish open (`31`/`32` cycles) vs closed (`40`/`41` cycles) rows and wait for `c.quiet`, and active SP DMA (`U_SP_BUS=29`) and RDP (`U_DP_BUS=20`) RDRAM traffic stalls CPU uncached RDRAM reads up to the remaining transfer/drawing duration (`spBusy`/`dpBusy`).
+- **Posted write destination and width (`uPayWrite`, `uSetNext`, `uStoreNext`)**: SP DMEM/IMEM posted writes drain at `10` cycles vs `16` for RDRAM/MMIO, RDRAM writes update open-row state, and uncached 64-bit RDRAM stores add `+2` cycles.
+
+Validation passed 420/420 Windows release tests (including 3 new generated bus/icache tests), `blood check --all-errors`, `blood lint`, and all 16 system demos (120 frames, 0 issues). Unprofiled Ion Run exact 600-frame benchmark ran at 1,990 µs/frame (502 FPS, 0 late, 0 short audio). Commercial games, PGO and `--card-check` were not run.
+
+| Revision | Frame | Passed | Failed | Default skips | Exact match / different | Timing in / out | Observed / missing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8a194410 | 717 | 260 | 0 | 0 | 173 / 0 | 12 / 0 | 74 / 0 |
+| 62972f5 | 10281 | 1148 | 396 | 279 | 928 / 215 | 218 / 181 | 256 / 1 |
+
+Expanded score rose from **73.64% → 74.35%** (+11 net):
+- **Fixed (13)**: `804`, `805` (`mix.vi-rdp`), `946`, `947` (`mem.ram-stride`), `952`, `953` (`mem.sp-read-load`), `958`, `959` (`mem.sp-write-load`), `979`, `980` (`mem.rdp-load`), `1017`, `1158`, `2508` (`cpu.hit-cache-maintenance-cadence`).
+- **Regressed (2)**: `997` (`mem.si-load.delta.min`, -45 vs [-40..220]), `4073` (`pi.dma-across-count-change`).
 
 ## 0.21.7.22 memory and rendering
 
