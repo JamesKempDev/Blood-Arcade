@@ -216,11 +216,17 @@ priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,
  Gl.tint(1.0,1.0,1.0,1.0)
  Gl.clear(0x4000)
  upload(mut g,0,w,h,pixels)
+ // A picture with more dots than its place on the screen is made smaller.
+ let least:i32=if w>r.w || h>r.h {0x2601} else {0x2600}
+ Gl.setting(TEX,0x2801,least)
  let k=wholeTimes(r,w,h)
  let whole=Viewport{x:0,y:area.h-h*k,w:w*k,h:h*k}
  let gridded=k>2 && fx.grid>0
- let tube=fx.tube>0 && r.h>=h*2
- if gridded || tube {patterns(mut g,k,r,h,fx)}
+ // Larger pictures have the lines of the usual one.
+ let lines=if h>900 {h/2} else if h>600 {h*2/3} else {h}
+ let tube=fx.tube>0 && r.h>=lines*2
+ if gridded || tube {patterns(mut g,k,r,lines,fx)}
+ if w>r.w || h>r.h {whole=r}
  if whole.w==r.w && whole.h==r.h || (sharp.there || floor.there) && !gridded {whole=r}
  if floor.there {loadTilt(mut g,floor);drawTilt(g,whole,floor)} else {body(g,whole,sharp)}
  if gridded {

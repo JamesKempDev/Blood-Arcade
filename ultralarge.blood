@@ -1,0 +1,296 @@
+namespace orbit
+
+// Nintendo 64 pictures drawn again with two to four times the lines and dots.
+// The game, its memory and its saves only ever know the picture of the usual
+// size. A list is drawn a second time with the same arithmetic into a larger
+// copy, which is kept beside the memory and compared with it: where the
+// memory holds something else than the list left there, the copy takes it
+// over in large dots. Without a copy the usual picture is shown.
+//
+// A colour is held as red, green, blue and three bits of coverage, a depth as
+// its value in memory times four plus its two extra bits.
+@derive(std.Json)
+pub struct ULarge {
+ at:u64=0,wide:u64=0,size:u64=0,scale:u64=1,tall:u64=0,deep:bool=false,used:u64=0,
+ c:Vec<u32> = [],was:Vec<u32> = []
+}
+priv const L_STALE:u32=0xfedcba98
+priv const L_MOST:u64=600
+// Pictures that are fine already are only doubled.
+priv fn largeScale(fine:u64,wide:u64)->u64 {
+ let n=fine
+ while n>1 && wide*n>1360 {n-=1}
+ n
+}
+@inline
+priv fn largeWord(ram:Vec<u32>,v:ULarge,i:u64)->u32 {
+ if v.size==3 {tWord(ram,v.at+4*i).to_u32()} else {tHalf(ram,v.at+2*i).to_u32()}
+}
+// What a pixel of the memory looks like in the copy.
+@inline
+priv fn largeColor(h:u64,extra:u64)->u32 {
+ ((rgbUltra(h)<<8)|((((h&1)<<2)|extra)<<5)).to_u32()
+}
+// Takes over what the memory holds by now, eight pixels at a time.
+priv fn largeTake(mut v:ULarge,ram:Vec<u32>,hidden:Vec<u8>,rows:u64) {
+ let want=if rows>L_MOST {L_MOST} else {rows}
+ if v.tall<want {
+  let more=want-v.tall
+  let c=Vec.with_capacity<u32>(v.wide*v.scale*want*v.scale)
+  c.append_cloned(v.c)
+  c.append_move(Vec.filled<u32>(v.wide*v.scale*more*v.scale,0))
+  v.c=move c
+  v.was.append_move(Vec.filled<u32>(v.wide*more,0))
+  // Lines that are new hold nothing yet, whatever they seem to say.
+  for i in v.wide*v.tall..v.wide*want {v.was[i]=largeWord(ram,v,i)^1}
+  v.tall=want
+ }
+ let line=v.wide*v.scale
+ for y in 0..want {
+  let row=y*v.wide
+  let x:u64=0
+  while x<v.wide {
+   let end=if x+8<v.wide {x+8} else {v.wide}
+   let same=for i in row+x..row+end {if v.was[i]!=largeWord(ram,v,i) {break false}} else {true}
+   if !same {
+    for i in row+x..row+end {
+     let h=largeWord(ram,v,i)
+     v.was[i]=h
+     let color=if v.size==3 {h} else {
+      let extra=xBits(hidden,v.at+2*i,h.to_u64())
+      if v.deep {((h.to_u64()<<2)|extra).to_u32()} else {largeColor(h.to_u64(),extra)}
+     }
+     let to=y*v.scale*line+(i-row)*v.scale
+     for j in 0..v.scale {for k in 0..v.scale {v.c[to+j*line+k]=color}}
+    }
+   }
+   x=end
+  }
+ }
+}
+// The place of a copy in the list, made if there is none yet.
+priv fn largeFind(mut s:Ultra,at:u64,wide:u64,size:u64,deep:bool,spare:u64)->u64 {
+ let scale=largeScale(s.fine,wide)
+ let oldest=if spare==0 {1u64} else {0}
+ for i in 0..s.large.len() {
+  let v=s.large[i]
+  if oldest>=s.large.len() {oldest=0}
+  if v.at==at && v.wide==wide && v.size==size && v.deep==deep && v.scale==scale {s.large[i].used=s.frame;return i}
+  if i!=spare && v.used<s.large[oldest].used {oldest=i}
+ }
+ let v=ULarge{at,wide,size,scale,deep,used:s.frame}
+ if s.large.len()<10 {s.large.push(move v);return s.large.len()-1}
+ s.large[oldest]=move v
+ oldest
+}
+// Gets the copies of a stretch of a list ready, or answers that it has none.
+// Small pictures are textures in the making and stay as they are.
+priv fn largePart(mut s:Ultra,p:XPart)->Option<XPart> {
+ if s.fine<2 || p.pixels==0 || p.width<256 || p.size<2 || p.tall==0 {return .None}
+ let scale=largeScale(s.fine,p.width)
+ if scale<2 || p.image==p.zbuf {return .None}
+ for v in s.large {if v.deep && v.at==p.image {return .None}}
+ let out=p.clone()
+ out.scale=scale
+ out.atC=largeFind(mut s,p.image,p.width,p.size,false,99)
+ largeTake(mut s.large[out.atC],s.ram,s.hidden,p.tall)
+ out.atZ=largeFind(mut s,p.zbuf,p.width,2,true,out.atC)
+ largeTake(mut s.large[out.atZ],s.ram,s.hidden,p.tall)
+ .Some(move out)
+}
+// Puts the lines a worker has drawn into the copies.
+priv fn largeStore(mut s:Ultra,p:XPart,w:XWork) {
+ let lines=p.tall*p.scale
+ let limit=L_MOST*p.scale
+ if lines>limit {lines=limit}
+ for y in 0..lines {
+  let from=xAt(w,y)*w.wide
+  let to=y*w.wide
+  if w.heldC.len()>y && w.heldC[y]==3 {for x in 0..w.wide {s.large[p.atC].c[to+x]=w.c[from+x]}}
+  if w.heldZ.len()>y && w.heldZ[y]==3 {for x in 0..w.wide {s.large[p.atZ].c[to+x]=w.z[from+x]}}
+ }
+}
+// The memory has changed as well, and both belong together. A list that
+// draws colours into the depth clears it, for which no copy was made.
+priv fn largeKeep(mut s:Ultra,big:Option<XPart>,p:XPart,w:XWork) {
+ if s.large.is_empty() {return}
+ let held=w.heldC
+ if big is .Some(b) {
+  largeNote(mut s.large[b.atC],s.ram,held)
+  largeNote(mut s.large[b.atZ],s.ram,w.heldZ)
+  return
+ }
+ for i in 0..s.large.len() {
+  if !s.large[i].deep || s.large[i].at!=p.image {continue}
+  let n=s.large[i].wide
+  for y in 0..held.len() {
+   if held[y]!=3 || y>=s.large[i].tall {continue}
+   for x in y*n..y*n+n {s.large[i].was[x]=L_STALE}
+  }
+ }
+}
+priv fn largeNote(mut v:ULarge,ram:Vec<u32>,held:Vec<u8>) {
+ for y in 0..held.len() {
+  if held[y]!=3 || y>=v.tall {continue}
+  for x in y*v.wide..y*v.wide+v.wide {v.was[x]=largeWord(ram,v,x)}
+ }
+}
+// A shape with its measures multiplied. The slope of an edge stays.
+@overflow(wrap)
+priv fn xGrown(v:XShape,n:i64)->XShape {
+ let o=v
+ o.line=v.line*n
+ o.top=v.top*n;o.mid=v.mid*n;o.bottom=v.bottom*n
+ o.xh=v.xh*n;o.xm=v.xm*n;o.xl=v.xl*n
+ for j in 0..8 {o.right[j]=v.right[j]/n;o.along[j]=v.along[j]/n;o.down[j]=v.down[j]/n}
+ for j in 1..4 {o.z[j]=v.z[j]/n}
+ o
+}
+// The picture on its way to the screen: which copy, from where, and how many
+// dots for each 320 of a line.
+priv struct LShow {
+ at:u64=0,m:u64=2,w:u64=0,h:u64=0,top:u64=0,lines:u64=0,left:u64=0,dots:u64=0,
+ x:u64=0,y:u64=0,dx:u64=0,dy:u64=0,show:VShow=VShow{}
+}
+// Looks for a copy of what the video output reads at the moment.
+priv fn largeOpen(mut s:Ultra)->Option<LShow> {
+ let fmt=s.io[128]&3
+ let pitch=s.io[130]&4095
+ let hstart=(s.io[137]>>16)&1023
+ let hend=s.io[137]&1023
+ let vstart=(s.io[138]>>16)&1023
+ let vend=s.io[138]&1023
+ let xscale=s.io[140]&4095
+ let yscale=s.io[141]&4095
+ let yoff=(s.io[141]>>16)&4095
+ // Small programs leave the measures out and mean the whole picture.
+ let plain=pitch>=256 && pitch<=640 && (vend<=vstart || xscale==0 || yscale==0)
+ if plain {xscale=pitch*1024/640;yscale=if pitch>400 {2048} else {1024};yoff=0;vstart=35;vend=515;hstart=108;hend=748}
+ if s.fine<2 || !s.exact || fmt<2 || hend<=hstart || hend-hstart>640 || vend<=vstart+1 || xscale==0 || yscale==0 {return .None}
+ let base=s.io[129]&0xffffff
+ let wide=((hend-hstart)*xscale+512)/1024
+ // In an interlaced picture the memory holds both halves.
+ let laced=(s.io[128]&64)!=0 && wide>320 && wide<=641 && pitch>=2*wide-2 && pitch<=2*wide+2 && pitch<=1280
+ if laced {
+  pitch=pitch/2
+  base=vWeave(mut s,base,pitch*(if fmt==3 {4} else {2}))
+ }
+ let found:u64=99
+ for i in 0..s.large.len() {
+  let v=s.large[i]
+  if v.deep || v.size!=fmt || v.wide!=pitch || v.tall==0 {continue}
+  if base>=v.at && base<v.at+((v.wide*v.tall)<<(v.size-1)) && (found==99 || v.used>s.large[found].used) {found=i}
+ }
+ if found==99 {return .None}
+ let show=if plain {VShow{fmt,base,pitch,outW:640,outH:480,lines:240,dots:640}} else {vFrame(s,VShow{fmt,base,pitch,yscale,yoff,dots:hend-hstart})}
+ let scale=s.large[found].scale
+ let m=(pitch*scale+160)/320
+ if m<2 {m=2} else if m>4 {m=4}
+ let off=(base-s.large[found].at)>>(fmt-1)
+ let twice=if laced {2u64} else {1}
+ // Places are kept in 1024ths of a dot of the copy.
+ let v=LShow{at:found,m,w:320*m,h:show.outH/2*m,top:show.padTop/2*m,lines:show.lines*m,left:show.left*m/2,dots:show.dots*m/2,
+  x:(off%pitch*1024+show.xoff)*scale,y:(off/pitch*1024+(if laced || plain {0} else {show.yoff}))*scale,
+  dx:2*xscale*scale,dy:yscale*twice*scale,show}
+ let rows=(v.y+v.lines*v.dy/m)/1024/scale+2
+ largeTake(mut s.large[found],s.ram,s.hidden,rows)
+ .Some(move v)
+}
+// Lines from to to of the screen.
+@overflow(wrap)
+priv fn largeLines(c:ULarge,v:LShow,from:u64,to:u64)->Vec<u32> {
+ let out=Vec.filled<u32>((to-from)*v.w,0xff000000)
+ let begin=if from>v.top {from-v.top} else {0}
+ let end=if to>v.top {to-v.top} else {0}
+ if end>v.lines {end=v.lines}
+ if begin>=end {return out}
+ let wide=c.wide*c.scale
+ let tall=c.tall*c.scale
+ let low=(v.y+begin*v.dy/v.m)>>10
+ let high=((v.y+(end-1)*v.dy/v.m)>>10)+2
+ if low>=tall {return out}
+ if high>tall {high=tall}
+ // The repairs at edges look one line up and down.
+ let first=if low>0 {low-1} else {0}
+ let last=if high<tall {high+1} else {high}
+ let was=Vec.with_capacity<u32>((last-first)*wide)
+ let marks:Vec<u8> = []
+ for i in first*wide..last*wide {was.push(0xff000000|(c.c[i]>>8))}
+ let near=if v.show.edgeAA {
+  marks=Vec.with_capacity<u8>((last-first)*wide)
+  for i in first*wide..last*wide {marks.push(((c.c[i]>>5)&7).to_u8())}
+  vExact(was,marks,wide,low-first,high-first,false,v.show.stray)
+ } else {was.slice((low-first)*wide,(high-first)*wide)}
+ let bright:Vec<u8> = []
+ if v.show.gamma {for i in 0..256 {bright.push(vRoot(i*64+32))}}
+ let dark=V_DARK*v.m/2
+ for y in begin..end {
+  let py=v.y+y*v.dy/v.m
+  let one=(py>>10)
+  if one>=high {continue}
+  let two=if one+1<high {one+1} else {one}
+  let a=(one-low)*wide
+  let b=(two-low)*wide
+  let fy=if v.show.smooth {(py>>5)&31} else {0}
+  let at=(y+v.top-from)*v.w+v.left
+  for x in dark..v.dots {
+   let px=v.x+x*v.dx/v.m
+   let i=px>>10
+   if i>=wide || v.left+x>=v.w {break}
+   let j=if i+1<wide {i+1} else {i}
+   let fx=if v.show.smooth {(px>>5)&31} else {0}
+   let color=if (fx|fy)==0 {near[a+i]} else {
+    let p=vWide(near[a+i])
+    let q=vWide(near[a+j])
+    if fy!=0 {p=vMix(p,vWide(near[b+i]),fy);q=vMix(q,vWide(near[b+j]),fy)}
+    if fx!=0 {p=vMix(p,q,fx)}
+    (0xff000000|((p>>16)&0xff0000)|((p>>8)&0xff00)|(p&255)).to_u32()
+   }
+   if v.show.gamma {
+    let k=color.to_u64()
+    color=(0xff000000|(bright[(k>>16)&255].to_u64()<<16)|(bright[(k>>8)&255].to_u64()<<8)|bright[k&255].to_u64()).to_u32()
+   }
+   out[at+x]=color
+  }
+ }
+ out
+}
+// Makes the large picture if there is one. The usual one is left out then.
+priv fn largeVideo(mut s:Ultra)->bool {
+ s.wideW=0;s.wideH=0
+ let .Some(v)=largeOpen(mut s) else {s.wide=[];return false}
+ s.wide=largeLines(s.large[v.at],v,0,v.h)
+ s.wideW=v.w;s.wideH=v.h
+ true
+}
+priv fn largeVideoCrew(mut s:Ultra)->bool needs {std.tasks.Tasks} {
+ s.wideW=0;s.wideH=0
+ let .Some(v)=largeOpen(mut s) else {s.wide=[];return false}
+ let n=std.tasks.Tasks.width()
+ if n>12 {n=12}
+ if n<1 {n=1}
+ let lots:Vec<u64> = []
+ for i in 0..n {lots.push(i)}
+ let all=std.tasks.par_map(lots,|k| largeLines(s.large[v.at],v,v.h*k/n,v.h*(k+1)/n))
+ let out=Vec.with_capacity<u32>(v.w*v.h)
+ for part in all {out.append_cloned(part)}
+ s.wide=move out
+ s.wideW=v.w;s.wideH=v.h
+ true
+}
+// The large picture at 640 dots a line, as saves and previews hold it.
+priv fn largeShrunk(p:Vec<u32>,w:u64,h:u64)->Vec<u32> {
+ let tall=h*640/w
+ let out=Vec.with_capacity<u32>(640*tall)
+ for y in 0..tall {
+  let a=y*h/tall*w
+  let b=((y+1)*h-1)/tall*w
+  for x in 0..640 {
+   let i=x*w/640
+   let j=((x+1)*w-1)/640
+   let sum=vWide(p[a+i])+vWide(p[a+j])+vWide(p[b+i])+vWide(p[b+j])
+   out.push((0xff000000|((sum>>18)&0xff0000)|((sum>>10)&0xff00)|((sum>>2)&255)).to_u32())
+  }
+ }
+ out
+}

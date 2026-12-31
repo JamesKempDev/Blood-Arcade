@@ -2,9 +2,10 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7.11, 31 December 2026)
+## Where things stand (0.21.7.12, 31 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
+- 0.21.7.12 adds two extras for N64 games, off at the start: F4 → Resolution (ultralarge.blood draws every list a second time, 2x to 4x) and F7 → Console speed (s.pace). They must never change the memory, saves or the usual picture. The usual result is the reference, and tests check that.
 - 0.21.7.11 starts Banjo-Tooie: the answers of security chip 6105 (uAnswer in ultra.blood) and the pieces of the startup program that stay in memory (uScatter). Seen up to the opening story in both graphics modes, not in play.
 - 0.21.7.10 starts Yoshi's Story: what security chip 6106 leaves behind (loadUltra), the full sprite matrix (uSprite) and palette numbers without a palette (tTexel). It ran into its first level in both graphics modes.
 - 0.21.7.9 gives exact drawing the times measured on a console (tables in ultratime.blood), the status, position and counters of the drawing chip, and the console's stretching of the picture (vStretch in ultrascreen.blood). A start without a list must end with the next end (dpHand), or programs wait for good.

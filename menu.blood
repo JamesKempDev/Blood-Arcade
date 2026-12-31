@@ -9,9 +9,9 @@ pub struct Menu {at:u64=0,kind:u64=0}
 // player with a console game. Kind 5 is the NES and PC Engine setup panel and kind 6 the
 // Game Gear and Super Nintendo one, which has no light gun.
 // Kind 7 is the Mega-CD panel and kind 8 its list of discs. Kind 9 is
-// the Mega Drive and Master System panel. Kind 10 is Graphics for the PlayStation and
+// the Mega Drive and Master System panel. Kind 10 is Graphics for the PlayStation and the Nintendo 64, and
 // kind 11 its setup panel, with one more button than the Mega-CD. Kind 12 is Graphics
-// for the Super Nintendo and the Nintendo 64.
+// for the Super Nintendo. Kind 13 is the Nintendo 64 setup panel.
 pub fn menuItems(kind:u64)->Vec<Viewport> {
  if kind==7 || kind==8 || kind==11 {
   let items=Vec.new<Viewport>()
@@ -40,6 +40,7 @@ pub fn menuItems(kind:u64)->Vec<Viewport> {
   items.push(Viewport{x:754,y:554,w:292,h:38})
   return items
  }
+ if kind==13 {return menuItems(2)}
  if kind==12 {
   let items=menuItems(2)
   items[4]=Viewport{x:754,y:487,w:292,h:38}
@@ -101,7 +102,7 @@ pub fn menuMove(items:Vec<Viewport>,at:u64,edge:u32)->u64 {
  best
 }
 test "every player control can be reached with the D-pad" {
- for kind in 0..12 {
+ for kind in 0..14 {
   let items=menuItems(kind)
   let seen=Vec.filled<bool>(items.len(),false)
   seen[0]=true

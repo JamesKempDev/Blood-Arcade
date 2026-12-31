@@ -226,35 +226,49 @@ priv struct XWork {
  dp:UltraDp=UltraDp{},wide:u64=0,tall:u64=0,lot:u64=0,crew:u64=1,
  c:Vec<u32> = [],z:Vec<u32> = [],heldC:Vec<u8> = [],heldZ:Vec<u8> = [],salt:u64=0,
  // Time in tenths of a step of the chip.
- cost:u64=0
+ cost:u64=0,
+ // For the larger copy: how much larger, and where its lines come from.
+ scale:u64=1,atC:u64=0,atZ:u64=0
 }
+// A worker only keeps its own strips. These are how many lines that makes,
+// and where one of the picture lies among them.
+priv fn xRows(w:XWork)->u64 {if w.crew==1 {w.tall} else {(((w.tall+15)>>4)+w.crew-1)/w.crew*16}}
+@inline
+priv fn xAt(w:XWork,y:u64)->u64 {if w.crew==1 {y} else {(y>>4)/w.crew*16+(y&15)}}
 priv fn xOwns(w:XWork,y:u64)->bool {w.crew==1 || (y>>4)%w.crew==w.lot}
 priv fn xNear(ram:Vec<u32>,hidden:Vec<u8>,at:u64)->u32 {
  let v=tHalf(ram,at)
  ((v<<2)|xBits(hidden,at,v)).to_u32()
 }
-priv fn xFetch(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,y:u64,deep:bool) {
- let row=y*w.wide
+priv fn xFetch(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut w:XWork,y:u64,deep:bool) {
+ let row=xAt(w,y)*w.wide
+ let from=y*w.wide
  if w.heldC[y]==0 {
   w.heldC[y]=1
-  for x in row..row+w.wide {
-   w.c[x]=if w.dp.size==2 {xNear(ram,hidden,w.dp.image+2*x)} else if w.dp.size==3 {tWord(ram,w.dp.image+4*x).to_u32()} else {tByte(ram,w.dp.image+x).to_u32()}
-  }
+  if w.scale>1 {
+   if from+w.wide<=large[w.atC].c.len() {for x in 0..w.wide {w.c[row+x]=large[w.atC].c[from+x]}}
+  } else {for x in 0..w.wide {
+   let i=from+x
+   w.c[row+x]=if w.dp.size==2 {xNear(ram,hidden,w.dp.image+2*i)} else if w.dp.size==3 {tWord(ram,w.dp.image+4*i).to_u32()} else {tByte(ram,w.dp.image+i).to_u32()}
+  }}
  }
  if deep && w.heldZ[y]==0 {
   w.heldZ[y]=1
-  if w.z.is_empty() {w.z=Vec.filled<u32>(w.wide*w.tall,0)}
-  for x in row..row+w.wide {w.z[x]=xNear(ram,hidden,w.dp.zbuf+2*x)}
+  if w.z.is_empty() {w.z=Vec.filled<u32>(w.wide*xRows(w),0)}
+  if w.scale>1 {
+   if from+w.wide<=large[w.atZ].c.len() {for x in 0..w.wide {w.z[row+x]=large[w.atZ].c[from+x]}}
+  } else {for x in 0..w.wide {w.z[row+x]=xNear(ram,hidden,w.dp.zbuf+2*(from+x))}}
  }
 }
 // What a pixel of the fill colour or of a copied texel looks like.
 priv fn xPlain(w:XWork,p:u64)->u32 {
  if w.dp.size==3 {return w.dp.fill.to_u32()}
- if w.dp.size==2 {let v=(w.dp.fill>>((1-(p&1))*16))&65535;return ((v<<2)|(if (v&1)!=0 {3u64} else {0})).to_u32()}
+ if w.dp.size==2 {let v=(w.dp.fill>>((1-(p&1))*16))&65535;if w.scale>1 {return largeColor(v,3*(v&1))};return ((v<<2)|(if (v&1)!=0 {3u64} else {0})).to_u32()}
  ((w.dp.fill>>((3-(p&3))*8))&255).to_u32()
 }
 priv fn xCopied(w:XWork,t:u64)->u32 {
  if w.dp.size==3 {return t.to_u32()}
+ if w.dp.size==2 && w.scale>1 {return ((t&0xffffff00)|(if (t&255)!=0 {0xe0u64} else {0})).to_u32()}
  if w.dp.size==2 {return (((rgbaUltra(t)&0xfffe)<<2)|(if (t&255)!=0 {7u64} else {0})).to_u32()}
  (t>>24).to_u32()
 }
@@ -265,10 +279,12 @@ priv fn xKept(w:XWork,m:XMode,at:u64)->u64 {
 priv struct XShape {
  top:i64=0,mid:i64=0,bottom:i64=0,xh:i64=0,dh:i64=0,xm:i64=0,dm:i64=0,xl:i64=0,dl:i64=0,left:bool=true,
  base:[i64;8]=[0;8],right:[i64;8]=[0;8],along:[i64;8]=[0;8],down:[i64;8]=[0;8],z:[i64;4]=[0;4],
- shaded:bool=false,textured:bool=false,straight:bool=false,tile:u64=0,levels:u64=0
+ shaded:bool=false,textured:bool=false,straight:bool=false,tile:u64=0,levels:u64=0,
+ // The line that the values are given for, and the last pixel of a rectangle.
+ line:i64=0,block:bool=false,lastX:i64=0,lastY:i64=0
 }
 @overflow(wrap)
-priv fn xTriangle(ram:Vec<u32>,hidden:Vec<u8>,mut k:XWork,mut g:UDraw,w:Vec<u64>) {
+priv fn xTriangle(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut k:XWork,mut g:UDraw,w:Vec<u64>) {
  let v=XShape{
   shaded:(w[0]&0x04000000)!=0,textured:(w[0]&0x02000000)!=0,left:(w[0]&0x00800000)!=0,
   tile:(w[0]>>16)&7,levels:(w[0]>>19)&7,straight:(k.dp.other&0x80000)==0,
@@ -290,16 +306,16 @@ priv fn xTriangle(ram:Vec<u32>,hidden:Vec<u8>,mut k:XWork,mut g:UDraw,w:Vec<u64>
   let from=8+(if v.shaded {16u64} else {0})+(if v.textured {16u64} else {0})
   for j in 0..4 {v.z[j]=dpEdge(w[from+j])}
  }
- xDraw(ram,hidden,mut k,mut g,v)
+ xDraw(ram,hidden,large,mut k,mut g,v)
 }
 // A rectangle is a shape with upright edges.
 @overflow(wrap)
-priv fn xRect(ram:Vec<u32>,hidden:Vec<u8>,mut k:XWork,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
+priv fn xRect(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut k:XWork,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
  let x0=((b>>12)&4095).to_i64()
  let x1=((a>>12)&4095).to_i64()
  let v=XShape{
   top:(b&4095).to_i64(),bottom:(a&4095).to_i64(),mid:(a&4095).to_i64(),
-  xh:x0<<14,xm:x1<<14,xl:x1<<14,textured:op!=54,straight:true,tile:(b>>24)&7
+  xh:x0<<14,xm:x1<<14,xl:x1<<14,textured:op!=54,block:true,lastX:((x1+3)>>2)-1,lastY:(((a&4095).to_i64()+3)>>2)-1,straight:true,tile:(b>>24)&7
  }
  if op!=54 {
   v.base[4]=wide16(c>>16)<<16;v.base[5]=wide16(c&65535)<<16
@@ -308,14 +324,18 @@ priv fn xRect(ram:Vec<u32>,hidden:Vec<u8>,mut k:XWork,mut g:UDraw,a:u64,b:u64,c:
   if op==36 {v.right[4]=du;v.along[5]=dv;v.down[5]=dv}
   else {v.right[5]=dv;v.along[4]=du;v.down[4]=du}
  }
- xDraw(ram,hidden,mut k,mut g,v)
+ xDraw(ram,hidden,large,mut k,mut g,v)
 }
 @overflow(wrap)
-priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,v:XShape) {
+priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut w:XWork,mut g:UDraw,shape:XShape) {
+ let v=shape
+ v.line=v.top>>2
+ let scale=w.scale.to_i64()
+ if w.scale>1 {v=xGrown(v,scale)}
  let first=v.top>>2
  let last=(v.bottom+3)>>2
- if first<w.dp.y0.to_i64() {first=w.dp.y0.to_i64()}
- if last>w.dp.y1.to_i64() {last=w.dp.y1.to_i64()}
+ if first<w.dp.y0.to_i64()*scale {first=w.dp.y0.to_i64()*scale}
+ if last>w.dp.y1.to_i64()*scale {last=w.dp.y1.to_i64()*scale}
  if last<=first || w.dp.width==0 {return}
  if last>w.tall.to_i64() {last=w.tall.to_i64()}
  if w.crew>1 {
@@ -327,6 +347,8 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,v:XShape) {
  }
  let kind=(w.dp.other>>20)&3
  let m=xMode(w.dp,g)
+ // The larger copy keeps all of a colour and needs no pattern for the rest.
+ if w.scale>1 {m.size=3;m.dither=3}
  let rate=dpRow(w.dp)
  let deepens=m.zTest || m.zWrite
  g.nine=true
@@ -345,17 +367,20 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,v:XShape) {
  let film=if v.textured && ((g.tiles[v.tile].desc>>21)&7)==1 {m.film} else {0}
  // The slope of the depth, in the steps of the picture's own depth.
  let dz=if m.zFixed {g.primDepth&0xffff} else {
-  (((if v.z[1]<0 {0-v.z[1]} else {v.z[1]})>>16)+((if v.z[3]<0 {0-v.z[3]} else {v.z[3]})>>16)).to_u64()
+  (((if shape.z[1]<0 {0-shape.z[1]} else {shape.z[1]})>>16)+((if shape.z[3]<0 {0-shape.z[3]} else {shape.z[3]})>>16)).to_u64()
  }
  let slope=xSlope(dz)
  let deepAt=uPrimitiveZ(g)
  let wide=v.right
- let line=v.top>>2
+ let line=v.line
  let l=[0i64;4]
  let r=[0i64;4]
- let x0=w.dp.x0.to_i64()
- let x1=w.dp.x1.to_i64()
- if x1>w.dp.width.to_i64() {x1=w.dp.width.to_i64()}
+ let x0=w.dp.x0.to_i64()*scale
+ let x1=w.dp.x1.to_i64()*scale
+ if x1>w.wide.to_i64() {x1=w.wide.to_i64()}
+ // Between the pixels of a flat picture a larger copy may look at more of its
+ // texture, but never beyond the last one, where its neighbour begins.
+ let block=v.block && w.scale>1
  for yy in first..last {
   if !xOwns(w,yy.to_u64()) {continue}
   let least:i64=0x7fffffff
@@ -387,15 +412,17 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,v:XShape) {
   let whole=(inner+7)>>3
   let half=outer>>3
   let dy=yy-line
+  if block {dy=(if !pipe.filter {yy/scale*scale} else if yy>v.lastY*scale {v.lastY*scale} else {yy})-line}
   // Values belong to the exact place of the edge, not to its pixel.
   let dx=(from<<16)-(v.xh+v.dh*dy)
   let cur=[0i64;8]
   for j in 0..8 {cur[j]=v.base[j]+v.along[j]*dy+((wide[j]*(dx>>8))>>8)}
   let zz=v.z[0]+v.z[2]*dy+((v.z[1]*(dx>>8))>>8)
   let y=yy.to_u64()
-  let row=y*w.wide
-  xFetch(ram,hidden,mut w,y,deepens)
-  let salt=w.salt+row
+  let row=xAt(w,y)*w.wide
+  let place=y*w.wide
+  xFetch(ram,hidden,large,mut w,y,deepens)
+  let salt=w.salt+place
   let ahead:i64=0-1
   let nextU:i64=0
   let nextV:i64=0
@@ -407,7 +434,7 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,v:XShape) {
    let n=xx-from
    let count=if xx>=whole && xx<half {8u64} else {xSamples(l,r,xx)}
    if count==0 {continue}
-   if kind==3 {w.c[row+x]=xPlain(w,row+x);w.heldC[y]=3;continue}
+   if kind==3 {w.c[row+x]=xPlain(w,if w.scale==1 {place+x} else {y/w.scale*w.dp.width+x/w.scale});w.heldC[y]=3;continue}
    // Without edges smoothed, the first sample decides.
    if !m.aa && count<8 {if !(xx*8>=l[0] && xx*8<r[0]) {continue}}
    // At an edge, depth and shade are those of the first covered sample.
@@ -447,8 +474,9 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,v:XShape) {
    }
    if random {dice=xGrain(salt+x);src[20]=xAll((dice>>40)&255)}
    if v.textured {
-    let tu=cur[4]+n*wide[4]
-    let tv=cur[5]+n*wide[5]
+    let k=if block {(if !pipe.filter {xx/scale*scale} else if xx>v.lastX*scale {v.lastX*scale} else {xx})-from} else {n}
+    let tu=cur[4]+k*wide[4]
+    let tv=cur[5]+k*wide[5]
     let su=tu>>16
     let sv=tv>>16
     if !v.straight {

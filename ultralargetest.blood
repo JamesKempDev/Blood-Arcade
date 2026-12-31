@@ -1,0 +1,253 @@
+namespace orbit
+
+// Tests of the larger Nintendo 64 picture and of the console's clock.
+priv fn largeTest(list:Vec<u64>,fine:u64)->Ultra {
+ let s=rawTest()
+ s.exact=true;s.fine=fine
+ s.dp.prim=0xffffffff
+ for i in 0..list.len() {upoke(mut s,0x300000+4*i,list[i])}
+ s.io[34]=0x300000
+ dpList(mut s,0x300000+4*list.len())
+ s
+}
+// The registers of a plain picture of 320 by 240.
+priv fn largeScreen(mut s:Ultra) {
+ s.io[128]=2;s.io[129]=0x100000;s.io[130]=320
+ s.io[137]=(108<<16)|748;s.io[138]=(35<<16)|515
+ s.io[140]=512;s.io[141]=1024
+}
+test "N64 larger pictures leave the usual one and the memory alone" {
+ let seed:u64=5
+ let list=crewList(mut seed)
+ let a=largeTest(list,1)
+ xFlush(mut a)
+ assert a.large.is_empty()
+ for fine in 2..5 {
+  let b=largeTest(list,fine)
+  let c=b.clone()
+  xFlush(mut b)
+  provide {std.tasks.PoolTasks} {xFlushCrew(mut c)}
+  assert a.ram==b.ram && a.hidden==b.hidden && a.time.asked==b.time.asked
+  assert b.large.len()>=2 && b.large.len()==c.large.len()
+  for i in 0..b.large.len() {assert b.large[i].c==c.large[i].c && b.large[i].was==c.large[i].was}
+  largeScreen(mut b);largeScreen(mut c)
+  ultraVideo(mut b)
+  provide {std.tasks.PoolTasks} {ultraVideoCrew(mut c)}
+  assert b.wideW==320*fine && b.wideH==240*fine && b.wide.len()==b.wideW*b.wideH && b.wide==c.wide
+ }
+}
+test "N64 larger shapes have finer edges in the same place" {
+ // A rectangle from 10.5 to 20.5 covers whole dots at twice the size.
+ let list:Vec<u64> = [0xed000000,(1280<<12)|960,0xff10013f,0x100000,0xfe000000,0x180000,
+  0xef300000,0,0xf7000000,0x00010001,0xf64fc3bc,0,0xe7000000,0,
+  0xef000000,0,0xfa000000,0xff0000ff,0xf6000000|(82<<12)|82,(42<<12)|42,0xe9000000,0]
+ let s=largeTest(list,2)
+ xFlush(mut s)
+ let v=s.large[0]
+ assert !v.deep && v.wide==320 && v.scale==2 && v.tall==240
+ let row=30*640
+ let none:u32=0
+ let red:u32=0xff0000
+ for x in [20u64,41] {assert (v.c[row+x]>>8)==none}
+ for x in [21u64,40] {assert (v.c[row+x]>>8)==red}
+ for y in [20u64,41] {assert (v.c[y*640+30]>>8)==none}
+ for y in [21u64,40] {assert (v.c[y*640+30]>>8)==red}
+}
+test "N64 larger pictures take over what the program writes itself" {
+ let list:Vec<u64> = [0xed000000,(1280<<12)|960,0xff10013f,0x100000,0xfe000000,0x180000,0xef300000,0,0xf7000000,0x07c107c1,0xf64fc3bc,0,0xe9000000,0]
+ let s=largeTest(list,3)
+ xFlush(mut s)
+ let at=0x100000+2*(50*320+64)
+ for i in 0..8 {uputHalf(mut s,at+2*i,0xf801)}
+ largeScreen(mut s)
+ ultraVideo(mut s)
+ assert s.wideW==960 && s.wideH==720
+ for j in 0..3 {
+  let row=(150+j)*960
+  assert s.wide[row+191]==0xff00ff00 && s.wide[row+192]==0xffff0000 && s.wide[row+215]==0xffff0000 && s.wide[row+216]==0xff00ff00
+ }
+ // Another picture has no copy, so the usual one is shown.
+ s.io[129]=0x140000
+ ultraVideo(mut s)
+ assert s.wideW==0 && s.wide.is_empty() && s.outW==640 && s.pixels.len()==307200
+}
+test "N64 larger depth is emptied with the usual one" {
+ let begin:Vec<u64> = [0xed000000,(1280<<12)|960,0xff10013f,0x180000,0xfe000000,0x180000,0xef300000,0,0xf7000000,0xfffcfffc,0xf64fc3bc,0,0xe7000000,0,0xff10013f,0x100000]
+ // Near and only partly over its last dots, then something behind it.
+ let shape:Vec<u64> = [0xef000000,0x34,0xfa000000,0xff0000ff,0xee000000,0x10000000,0xf6000000|(82<<12)|80,(40<<12)|40]
+ let far:Vec<u64> = [0xef000000,0x34,0xfa000000,0x00ff00ff,0xee000000,0x20000000,0xf6000000|(120<<12)|120,0]
+ let list=begin.clone()
+ list.append_cloned(shape);list.append_cloned(begin);list.append_cloned(far)
+ list.push(0xe9000000);list.push(0)
+ let s=largeTest(list,4)
+ xFlush(mut s)
+ for v in s.large {
+  if v.deep {continue}
+  // Nothing of the first shape may hide the second.
+  for y in 40..80 {for x in 40..84 {assert (v.c[y*1280+x]>>8)==0x00ff00}}
+ }
+}
+// A triangle of the display processor from its corners: place, red, green,
+// blue, alpha, s, t and depth of each, sorted from top to bottom.
+priv fn word32(v:f64)->u64 {let n=(v*65536.0).floor().to_i64();if n<0 {(n+4294967296).to_u64()} else {n.to_u64()&0xffffffff}}
+priv fn quarters(v:f64)->u64 {(v*4.0).floor().to_u64()&16383}
+priv fn floorCorner(i:u64,k:u64)->[f64;9] {
+ [i.to_f64()*37.3+8.4,k.to_f64()*35.7+9.3+i.to_f64()*1.7,(80+i*20).to_f64(),(60+k*25).to_f64(),200.0,255.0,i.to_f64()*640.0,k.to_f64()*640.0,(20000-k*2000).to_f64()]
+}
+priv fn largeTriangle(mut out:Vec<u64>,a:[f64;9],b:[f64;9],c:[f64;9]) {
+ let dh=(c[0]-a[0])/(c[1]-a[1])
+ let left=a[0]+dh*(b[1]-a[1])<b[0]
+ let top=a[1].floor()
+ let dm=if b[1]>a[1] {(b[0]-a[0])/(b[1]-a[1])} else {0.0}
+ let dl=if c[1]>b[1] {(c[0]-b[0])/(c[1]-b[1])} else {0.0}
+ out.push(0x0f000000|(if left {0x800000u64} else {0})|quarters(c[1]))
+ out.push((quarters(b[1])<<16)|quarters(a[1]))
+ out.push(word32(b[0]));out.push(word32(dl))
+ out.push(word32(a[0]-dh*(a[1]-top)));out.push(word32(dh))
+ out.push(word32(a[0]-dm*(a[1]-top)));out.push(word32(dm))
+ let area=(b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1])
+ let all=[0u64;36]
+ for j in 0..9 {
+  if j<2 {continue}
+  // Red, green, blue, alpha, s, t, a one for the distance, depth.
+  let p=(b[j]-a[j])*(c[1]-a[1])-(c[j]-a[j])*(b[1]-a[1])
+  let q=(c[j]-a[j])*(b[0]-a[0])-(b[j]-a[j])*(c[0]-a[0])
+  let dx=p/area
+  let dy=q/area
+  let along=dy+dx*dh
+  let base=a[j]-along*(a[1]-top)
+  let v=[word32(base),word32(dx),word32(along),word32(dy)]
+  if j==8 {for i in 0..4 {all[32+i]=v[i]};continue}
+  let k=j-2
+  let from=(if k>3 {16u64} else {0})+((k&3)>>1)
+  let turn=(1-(k&1))*16
+  for i in 0..4 {
+   let at=from+[0u64,2,8,10][i]
+   all[at]|=(v[i]>>16)<<turn
+   all[at+4]|=(v[i]&65535)<<turn
+  }
+ }
+ for i in 0..36 {out.push(all[i])}
+}
+// A scene of shaded, textured shapes with depth: a floor of many triangles
+// and a few loose ones in front of it and behind.
+priv fn largeScene(mut seed:u64)->Vec<u64> {
+ let w:Vec<u64> = [0xed000000,(1280<<12)|960,0xff10013f,0x180000,0xfe000000,0x180000,0xef300000,0,0xf7000000,0xfffcfffc,0xf64fc3bc,0,0xe7000000,0,
+  0xff10013f,0x100000,0xf7000000,0x294a294a,0xf64fc3bc,0,0xe7000000,0,
+  0xfd10001f,0x280000,0xf5101000,0x07000000,0xf3000000,0x073ff000|(31<<14)|0,0xf5101000,(5<<14)|(5<<4),0xf2000000,(124<<12)|124,
+  // Texture times shade, no perspective, smoothed edges and textures.
+  0xfc121824,0xff33ffff,0xef002c30,0x00552078]
+ for y in 0..6 {for x in 0..8 {
+  let a=floorCorner(x,y);let b=floorCorner(x+1,y);let d=floorCorner(x,y+1);let e=floorCorner(x+1,y+1)
+  largeTriangle(mut w,a,b,d)
+  largeTriangle(mut w,b,d,e)
+ }}
+ for _ in 0..12 {
+  let z=(8000+(ultraDice(mut seed)%12000)).to_f64()
+  let x=(20+(ultraDice(mut seed)%240)).to_f64()
+  let y=(10+(ultraDice(mut seed)%150)).to_f64()
+  let red=((ultraDice(mut seed)%256)).to_f64()
+  largeTriangle(mut w,[x,y,red,40.0,80.0,255.0,0.0,0.0,z],[x+31.3,y+17.2,red,200.0,80.0,255.0,900.0,0.0,z],[x-9.7,y+44.6,red,90.0,250.0,255.0,0.0,900.0,z])
+ }
+ w.push(0xe9000000);w.push(0)
+ w
+}
+priv fn largeStage(fine:u64)->Ultra {
+ let seed:u64=11
+ let s=largeTest(largeScene(mut seed),fine)
+ for y in 0..32 {for x in 0..32 {uputHalf(mut s,0x280000+2*(y*32+x),if ((x>>2)+(y>>2))%2==0 {0xffff} else {0x8c63})}}
+ largeScreen(mut s)
+ s
+}
+test "N64 larger scene looks like the usual one from further away" {
+ for fine in 2..5 {
+  let s=largeStage(fine)
+  xFlush(mut s)
+  let v=s.large[0]
+  assert !v.deep
+  let far:u64=0
+  let drawn:u64=0
+  for y in 1..239 {for x in 1..319 {
+   let own=rgbUltra(uhalf(s,0x100000+2*(y*320+x)))
+   if own!=0x292929 && own!=0x525252 {drawn+=1}
+   let sum=[0u64;3]
+   for j in 0..fine {for i in 0..fine {
+    let c=v.c[(y*fine+j)*320*fine+x*fine+i].to_u64()
+    for k in 0..3 {sum[k]+=(c>>(8+8*k))&255}
+   }}
+   for k in 0..3 {
+    let a=sum[k]/(fine*fine)
+    let b=(own>>(8*k))&255
+    if a>b+40 || b>a+40 {far+=1;break}
+   }
+  }}
+  // Only dots at edges, of shapes and of the squares of the texture.
+  assert drawn>45000 && far*12<drawn
+ }
+}
+test "N64 saves hold the usual picture without the larger copies" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ s.exact=true;s.fine=4;s.pace=8
+ for _ in 0..12 {ultraFrame(mut s)}
+ assert s.wideW==1280 && s.wideH==960 && !s.large.is_empty()
+ let p=ultraPoint(mut s)
+ assert p.large.is_empty() && p.wide.is_empty() && p.wideW==0 && p.outW==640 && p.outH==480 && p.pixels.len()==307200
+ assert !s.large.is_empty() && s.wide.len()==1228800 && validUltra(s,p)
+ let t=s.clone()
+ installUltra(mut t,p.clone())
+ assert t.fine==4 && t.pace==8
+ // Two runs from the same save stay the same.
+ let u=s.clone()
+ installUltra(mut u,move p)
+ for _ in 0..3 {ultraFrame(mut t)}
+ provide {std.tasks.PoolTasks} {for _ in 0..3 {ultraFrameCrew(mut u)}}
+ assert t.wide==u.wide && t.ram==u.ram && t.r==u.r
+}
+test "N64 clock does more in the same time" {
+ // Counts in a register without end and reads the clock now and then.
+ for pace in [4u64,6,8,12] {
+  let s=rawTest()
+  uPlain(mut s)
+  s.pace=pace
+  let code:Vec<u64> = [0x24420001,0x40034800,0x0068382b,0x01274825,0x00604025,0,0x08001000,0]
+  for i in 0..8 {upoke(mut s,0x4000+4*i,code[i])}
+  s.pc=ux(0x80004000);s.next=s.pc+4;s.delay=false;s.cp[12]=0;s.mask=0
+  for i in 1..32 {s.r[i]=0}
+  let ticks=s.ticks
+  ultraFrame(mut s)
+  let done=s.ticks-ticks
+  assert done==781250 && !s.bad
+  let want=done*pace/4/8
+  // The clock never went back.
+  assert s.r[9]==0 && s.r[8]>0
+  assert s.r[2]+2>=want && s.r[2]<=want+2
+ }
+ // The signal processor and the drawing time follow.
+ let a=rawTest()
+ let b=rawTest()
+ b.pace=8
+ for i in 0..64 {uwrite(mut a,0x4001000+4*i,0x24210001);uwrite(mut b,0x4001000+4*i,0x24210001)}
+ uwrite(mut a,0x4001000+256,0x08000000);uwrite(mut b,0x4001000+256,0x08000000)
+ a.rsp.pc=0;a.rsp.next=4;b.rsp.pc=0;b.rsp.next=4
+ a.rsp.r[1]=0;b.rsp.r[1]=0
+ assert spRun(mut a,2000)==2000 && spRun(mut b,1000)==1000
+ assert a.rsp.r[1]==b.rsp.r[1] && a.rsp.r[1]>2000
+ dpBusy(mut a,1000);dpBusy(mut b,1000)
+ assert a.time.dp==1000 && b.time.dp==500
+}
+test "extras of a Nintendo 64 game start switched off" {
+ let all:Vec<Extra> = []
+ let e=extraFor(all,"game")
+ let u=Ultra{}
+ chooseUltra(mut u,PadChoice{},e)
+ assert u.fine==1 && u.pace==4 && !u.exact
+ e.fine=3;e.pace=6
+ keepExtra(mut all,e)
+ chooseUltra(mut u,PadChoice{},extraFor(all,"game"))
+ assert u.fine==3 && u.pace==6 && u.exact
+ assert extraFor(all,"other").fine==0 && extraFor([Extra{key:"game",fine:9}],"game").fine==0
+ e.fine=0;e.pace=0
+ keepExtra(mut all,e)
+ assert all.is_empty()
+}

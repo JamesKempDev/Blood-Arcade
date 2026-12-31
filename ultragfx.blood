@@ -504,7 +504,7 @@ priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
  }
  let work=if s.drawWork>=startWork {s.drawWork-startWork} else {0}
  if work>=65536 {
-  s.dpDelay=if work>1200000 {1200000} else {work}
+  s.dpDelay=uQuick(s,if work>1200000 {1200000} else {work})
  } else {
   s.dpDelay=0;s.irq|=32
  }

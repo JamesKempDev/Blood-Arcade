@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.11 for Windows x64
+# Blood Arcade 0.21.7.12 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -97,7 +97,7 @@ Press **F7** or click **Setup** while an NES, Master System, Mega Drive, 32X, Me
 - **Multitap:** lets a second player join on the PC Engine. Turn it off if one player's buttons go wrong.
 - **TV standard:** European games ran at 50 Hz and slower music speed. Auto goes by the NES cartridge header, then by names such as (Europe) or (E). Master System cartridges do not say, so only the name counts there. Mega Drive cartridges list their countries, and the name chooses when there are several. Super Nintendo cartridges say it themselves, and games of every region start. Choose 50 Hz or 60 Hz if it guesses wrong.
 
-These choices are kept for each game in nes.local.json and more.local.json beside the executable. Loading a save does not change them.
+These choices are kept for each game in nes.local.json, more.local.json and extra.local.json beside the executable. Loading a save does not change them.
 
 ## Mega-CD discs
 
@@ -167,6 +167,8 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 2. Start with the defaults. Arrows control the D-pad, WASD the stick, X and Z the A and B buttons, Shift the Z trigger, Enter Start and Q / E the shoulders. The number keys 1–4 are C Up, Down, Left and Right. **F6** remaps them. On a controller use the left stick or D-pad, A, B, Start and the left trigger for Z.
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. The EEPROM size is chosen for you, but can be changed. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
+
+**0.21.7.12 higher resolution and console speed**. Two extras for Nintendo 64 games, both switched off at the start and kept for each game. **Graphics (F4) → Resolution** draws the picture with two, three or four times the lines and dots, up to 1280 by 960. Shapes get finer edges and textures are smoother, without the console's colour pattern. The game itself, its saves and exact graphics at the original size stay as they are. It uses exact graphics and takes far more computing time, so start with 2x. Text and flat pictures only hold what the game drew, and pictures that a game computes itself stay as coarse as they were. **Setup (F7) → Console speed** lets the console work 1.5, 2 or 3 times as fast in the same time, so that games which slowed down on the real console can run smoother. Music and clocks keep their pace. A game may not like it, so go back to 100% if something goes wrong.
 
 **0.21.7.11 Banjo-Tooie**. The game stayed black, because it locks a part of its files and opens them with an answer from the security chip in the cartridge. The player now gives that answer, for every game with this kind of chip (6105). A second check looks for remains of the start-up program in memory. Without them the opening ran without its characters, so those are there now too. If you have an old save of this game, use **Restart** in Details.
 
@@ -257,6 +259,7 @@ Click **Graphics** or press **F4** during play. Changes preview immediately, eve
 - **TV look** on the consoles adds the lines, colour stripes and soft glow of a television, soft or strong. It needs the graphics card and a picture at least twice the original size.
 - **Sharper floors** on the Super Nintendo draws the turned and tilted floors of games such as racers again on the graphics card, as fine as the window allows. Near the player their dots stay crisp, and in the distance they no longer flicker. Everything else in the picture stays as the console drew it. It is on at the start. Hold **C** to compare. Ghosting, rewinding and floors with extra effects show the original.
 - **Exact graphics** on the Nintendo 64 draws the way the console did instead of taking shortcuts. It is off at the start, is kept for each game and uses several processor cores.
+- **Resolution** on the Nintendo 64 draws the picture 2x, 3x or 4x as fine and switches exact graphics on for it. It is off at the start and kept for each game.
 - **Sharper 3D** on the PlayStation draws the picture again on the graphics card at 2, 4 or 8 times the original size. The start is 4x. Films, and pictures shown while rewinding, stay at their own size, and Ghosting has no effect on the sharper picture. Turn it off if a game shows faults, or hold **C** to compare.
 - **Steady shapes** goes with it. The console rounded every point to a whole pixel, which makes shapes tremble and textures bend. This keeps the exact places. Turn it off if shapes show gaps.
 - **Reset graphics** clears the shared grid and ghosting settings and resets the active system's palette or colour correction.

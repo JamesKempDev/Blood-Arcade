@@ -95,7 +95,7 @@ priv fn ucontrol(mut s:Ultra,op:u64) {
  let d=(op>>11)&31
  if a==0 || a==1 {
   if d==1 {s.cp[1]=31-(s.ticks% (32-(s.cp[6]&31)))}
-  let v=if d==9 {(s.cp[9]+s.ahead)&0xffffffff} else {s.cp[d]}
+  let v=if d==9 {(s.cp[9]+uAhead(s))&0xffffffff} else {s.cp[d]}
   s.r[b]=if a==0 {ux(v)} else {v}
   return
  }
@@ -105,7 +105,7 @@ priv fn ucontrol(mut s:Ultra,op:u64) {
   if d==13 {s.cp[13]=(s.cp[13]&0xfffffcff)|(v&0x300)}
   else if uLong(d) {let keep=uFixed(d);s.cp[d]=(s.cp[d]&keep)|((if a==4 {ux(v)} else {s.r[b]})&(keep^0xffffffffffffffff))}
   else {let keep=uFixed(d);s.cp[d]=(s.cp[d]&keep)|(v&(keep^0xffffffff))}
-  if d==9 {s.cp[9]=(v+0x100000000-s.ahead)&0xffffffff}
+  if d==9 {s.cp[9]=(v+0x100000000-uAhead(s))&0xffffffff}
   return
  }
  let f=op&63

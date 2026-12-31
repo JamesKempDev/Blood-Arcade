@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.11**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.12**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -109,6 +109,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | ultragfx.blood, ultraclip.blood, ultrapipe.blood, ultratile.blood, ultrapacket.blood, ultradp.blood | Nintendo 64 display lists and shapes, clipping, pixels, texture memory, embedded triangles, display processor and finished picture |
 | ultrafast.blood, ultraexact.blood | Quick path of the Nintendo 64 signal processor, drawing with the console's own arithmetic |
 | ultracrew.blood, ultrascreen.blood | Lists of exact graphics drawn by several workers, the console's picture output |
+| ultralarge.blood, ultralargetest.blood | Drawing Nintendo 64 pictures with more lines and dots, tests of that and of the clock |
 | ultraraw.blood, ultrabright.blood | Lists made by a game's own graphics program, the graphics program of Conker's Bad Fur Day |
 | ultrasave.blood, ultrastate.blood, ultrademo.blood, ultratest.blood, ultramore.blood | Nintendo 64 save chips, snapshots, the Ion Run demo, tests |
 | diagnostics.blood, regression.blood | Reports, input recordings and their replay, and runs of many games in a row |
@@ -768,9 +769,20 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - Run headless with scripted buttons: 24,000 frames in the usual mode through logos, title, save choice and eight minutes of the opening story, and 5,000 with exact graphics up to the card game. The demos that follow the title ran too. Both modes show the same scenes. No skipped commands and no short sound. The user's own control of Banjo was not reached, and sound was only checked for level.
 - 366 of the 367 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures. No other commercial game was run with this version. The pieces of the startup program now lie in the memory of every game with chip 6105.
 
+### 0.21.7.12 higher resolution and console speed
+
+- The user agreed to both as extras on top of the exact base, off at the start and kept per game (Extra in setup.blood, extra.local.json, as older versions refuse new fields). chooseUltra sets s.fine, s.pace and s.exact in every frame. Resolution switches the exact route on.
+- ultralarge.blood: xFlush draws each stretch of a list twice, once as before and once with XWork.scale into a copy (ULarge) of the picture and of its depth. xGrown multiplies a shape. Both run in the same crew. Textures are always read from the memory, in the usual size.
+- The memory never learns of the copy. ULarge.was holds what the memory had after the last drawing, and largeTake replaces eight pixels in the copy where it differs. A list that draws into the depth marks its lines as stale (largeKeep), so that no part of an old shape stays at an edge.
+- Copies hold eight bits per colour without dithering, also for pictures of 16 bits. The lines a worker keeps are packed now (xAt), for both sizes.
+- Rectangles never look past the texel of their last usual pixel (lastX, lastY), or seams would show between tiles. Unfiltered ones keep the texel of the usual pixel.
+- Pictures below 256 dots a line, with 8 bits, or that the program writes itself have no copy. No copy gets more than 1360 dots a line, so a game that already draws 640 stops at 2x (largeScale).
+- largeOpen finds the copy for what the video output shows and makes s.wide with 320 times 2, 3 or 4 dots. Snapshots, slots and previews hold a 640 dot version (largeShrunk, shotPicture). After loading, the first picture is coarse until it is drawn again.
+- s.pace counts quarters. uRun gets more instructions for the same ticks, spRun more units, and dpBusy shorter times. Count, transfers, sound and the picture keep real time. s.ahead counts instructions, uAhead turns them into ticks. The usual route is sped up only on the processors, as its drawing takes no time.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.11-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.12-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

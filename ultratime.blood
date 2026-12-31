@@ -89,10 +89,15 @@ priv fn spFinish(mut s:Ultra) {
 }
 // The display processor draws behind the signal processor. Lists are carried
 // out at once, and this is how long the console would still be busy with them.
-priv fn dpBusy(mut s:Ultra,ticks:u64) {
+priv fn dpBusy(mut s:Ultra,steps:u64) {
+ let ticks=uQuick(s,steps)
  let n=if s.time.dp+ticks>3000000 {3000000-s.time.dp} else {ticks}
  s.time.dp+=n;s.time.asked+=n
 }
+// How far the clock is inside a slice. s.ahead counts instructions.
+priv fn uAhead(s:Ultra)->u64 {if s.pace==4 {s.ahead} else {s.ahead*4/s.pace}}
+// A shorter time if the player has raised the clock.
+priv fn uQuick(s:Ultra,ticks:u64)->u64 {if s.pace==4 {ticks} else {(ticks*4+s.pace-1)/s.pace}}
 priv fn dpSync(mut s:Ultra) {
  if s.time.dp==0 {s.irq|=32;return}
  s.time.sync=true
@@ -145,12 +150,12 @@ priv fn dpStatus(s:Ultra)->u64 {
 }
 // The counters run with the chip, 62.5 million a second.
 priv fn dpCounter(s:Ultra,which:u64)->u64 {
- let now=if which==0 {s.ticks+s.ahead} else if which==3 {s.time.loads} else {s.time.asked-s.time.dp}
+ let now=if which==0 {s.ticks+uAhead(s)} else if which==3 {s.time.loads} else {s.time.asked-s.time.dp}
  let from=if which==0 {s.time.clock} else if which==1 {s.time.busy} else if which==2 {s.time.pipe} else {s.time.load}
  if now<from {0} else {((now-from)*4/3)&0xffffff}
 }
 priv fn dpReset(mut s:Ultra,v:u64) {
- if (v&512)!=0 {s.time.clock=s.ticks+s.ahead}
+ if (v&512)!=0 {s.time.clock=s.ticks+uAhead(s)}
  let done=s.time.asked-s.time.dp
  if (v&256)!=0 {s.time.busy=done}
  if (v&128)!=0 {s.time.pipe=done}
@@ -202,7 +207,7 @@ priv fn dpSettle(mut s:Ultra,tenths:u64) {
  let was=s.time.asked
  if real>=guess {dpBusy(mut s,real-guess);dpMove(mut s,was);return}
  // At least a moment stays, in which the end is reported.
- let less=guess-real
+ let less=uQuick(s,guess-real)
  if s.time.dp<=1 {return}
  if less>=s.time.dp {less=s.time.dp-1}
  s.time.dp-=less;s.time.asked-=less

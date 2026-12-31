@@ -88,7 +88,9 @@ priv fn xSize(dp:UltraDp,q:Vec<u32>,at:u64)->u64 {
  if half {(n+1)/2} else {n}
 }
 // A stretch of the list that draws into one picture.
-priv struct XPart {from:u64=0,to:u64=0,tall:u64=0,pixels:u64=0,dp:UltraDp=UltraDp{}}
+// image, width, size and zbuf are what it draws into. scale is more than one
+// for the larger copy, whose places atC and atZ hold.
+priv struct XPart {from:u64=0,to:u64=0,tall:u64=0,pixels:u64=0,dp:UltraDp=UltraDp{},image:u64=0,width:u64=0,size:u64=0,zbuf:u64=0,scale:u64=1,atC:u64=0,atZ:u64=0}
 priv fn xParts(s:Ultra)->Vec<XPart> {
  let out:Vec<XPart> = []
  let dp=s.queueDp.clone()
@@ -119,6 +121,7 @@ priv fn xParts(s:Ultra)->Vec<XPart> {
    now=XPart{from:at,dp:dp.clone()}
   }
   if xDraws(op) {
+   if now.pixels==0 {now.image=dp.image;now.width=dp.width;now.size=dp.size;now.zbuf=dp.zbuf}
    now.pixels+=xSize(dp,s.queue,at)+16
    if dp.y1>now.tall {now.tall=dp.y1}
   } else {dpSet(mut dp,op,a,b)}
@@ -129,10 +132,10 @@ priv fn xParts(s:Ultra)->Vec<XPart> {
  out
 }
 priv struct XDone {w:XWork,g:UDraw}
-priv fn xPlay(ram:Vec<u32>,hidden:Vec<u8>,q:Vec<u32>,p:XPart,g0:UDraw,lot:u64,crew:u64)->XDone {
+priv fn xPlay(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,q:Vec<u32>,p:XPart,g0:UDraw,lot:u64,crew:u64)->XDone {
  let g=g0.clone()
  if g.texels.len()!=8192 {g.texels=Vec.filled<u64>(8192,0);g.mark=1}
- let w=XWork{dp:p.dp.clone(),wide:p.dp.width,tall:p.tall,lot:lot,crew:crew}
+ let w=XWork{dp:p.dp.clone(),wide:p.dp.width*p.scale,tall:p.tall*p.scale,lot:lot,crew:crew,scale:p.scale,atC:p.atC,atZ:p.atZ}
  // The picture is named before the first shape, so its size is known then.
  let at=p.from
  while at<p.to {
@@ -142,18 +145,18 @@ priv fn xPlay(ram:Vec<u32>,hidden:Vec<u8>,q:Vec<u32>,p:XPart,g0:UDraw,lot:u64,cr
   let n=xLength(op)/4
   if xDraws(op) {
    if w.c.is_empty() {
-    w.wide=w.dp.width
-    w.c=Vec.filled<u32>(w.wide*w.tall+1,0);w.heldC=Vec.filled<u8>(w.tall,0);w.heldZ=Vec.filled<u8>(w.tall,0)
+    w.wide=w.dp.width*w.scale
+    w.c=Vec.filled<u32>(w.wide*xRows(w)+1,0);w.heldC=Vec.filled<u8>(w.tall,0);w.heldZ=Vec.filled<u8>(w.tall,0)
    }
    w.salt=(w.dp.seed+at)*1048576
    if n==4 || op==54 {
     let c=if n==4 {q[at+2].to_u64()} else {0}
     let d=if n==4 {q[at+3].to_u64()} else {0}
-    if ((w.dp.other>>21)&1)!=0 {xBlock(ram,hidden,mut w,mut g,a,b,c,d,op)} else {xRect(ram,hidden,mut w,mut g,a,b,c,d,op)}
+    if ((w.dp.other>>21)&1)!=0 {xBlock(ram,hidden,large,mut w,mut g,a,b,c,d,op)} else {xRect(ram,hidden,large,mut w,mut g,a,b,c,d,op)}
    } else {
     let words:Vec<u64> = Vec.with_capacity<u64>(n)
     for i in 0..n {words.push(q[at+i].to_u64())}
-    xTriangle(ram,hidden,mut w,mut g,words)
+    xTriangle(ram,hidden,large,mut w,mut g,words)
    }
   } else {
    if op==46 {g.primDepth=b}
@@ -172,7 +175,7 @@ priv fn xPlay(ram:Vec<u32>,hidden:Vec<u8>,q:Vec<u32>,p:XPart,g0:UDraw,lot:u64,cr
 }
 // Rectangles in the two quick modes, for clearing and for plain pictures.
 @overflow(wrap)
-priv fn xBlock(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
+priv fn xBlock(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut w:XWork,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
  let left=(b>>14)&1023
  let top=(b>>2)&1023
  let right=((a>>14)&1023)+1
@@ -181,19 +184,26 @@ priv fn xBlock(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,a:u64,b:u64,c
  let y0=if top<w.dp.y0 {w.dp.y0} else {top}
  let x1=if right>w.dp.x1 {w.dp.x1} else {right}
  let y1=if bottom>w.dp.y1 {w.dp.y1} else {bottom}
- if x1>w.wide {x1=w.wide}
- if y1>w.tall {y1=w.tall}
+ let n=w.scale
+ if x1*n>w.wide {x1=w.wide/n}
+ if y1*n>w.tall {y1=w.tall/n}
  let fills=op==54 || ((w.dp.other>>20)&3)==3
  let du=wide16(d>>16)/4
  let dv=wide16(d&65535)
  g.nine=true
  let pipe=uPipe(w.dp,mut g,(b>>24)&7,true,true)
- for y in y0..y1 {
-  if x1<=x0 || !xOwns(w,y) {continue}
+ for line in y0*n..y1*n {
+  if x1<=x0 || !xOwns(w,line) {continue}
+  let y=line/n
   w.cost+=(x1-x0)*(if !fills {5u64} else if w.dp.size==3 {5} else {3})
-  let row=y*w.wide
-  if x0==0 && x1==w.wide && fills {w.heldC[y]=3} else {xFetch(ram,hidden,mut w,y,false);w.heldC[y]=3}
-  if fills {for x in x0..x1 {w.c[row+x]=xPlain(w,row+x)};continue}
+  let row=xAt(w,line)*w.wide
+  if x0==0 && x1*n==w.wide && fills {w.heldC[line]=3} else {xFetch(ram,hidden,large,mut w,line,false);w.heldC[line]=3}
+  if fills {
+   let at=y*w.dp.width
+   if n==1 {for x in x0..x1 {w.c[row+x]=xPlain(w,at+x)}}
+   else {for x in x0*n..x1*n {w.c[row+x]=xPlain(w,at+x/n)}}
+   continue
+  }
   let dy=(y-top).to_i64()
   for x in x0..x1 {
    let dx=(x-left).to_i64()
@@ -201,20 +211,21 @@ priv fn xBlock(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,a:u64,b:u64,c
    let v=(wide16(c&65535)*32+dv*(if op==36 {dy} else {dx}))>>5
    let t=if pipe.raw {tRaw(ram,w.dp,((u>>5)&4095).to_u64(),((v>>5)&4095).to_u64())} else {tapPoint(w.dp,mut g,pipe.near,u,v)}
    // Holes only count while the comparison of alpha is switched on.
-   if (t&255)!=0 || (w.dp.mode&1)==0 {w.c[row+x]=xCopied(w,t)}
+   if (t&255)!=0 || (w.dp.mode&1)==0 {let color=xCopied(w,t);for j in 0..n {w.c[row+x*n+j]=color}}
   }
  }
 }
 // Puts the lines a worker has drawn back into memory.
 priv fn xStore(mut s:Ultra,w:XWork) {
  for y in 0..w.heldC.len() {
-  let row=y*w.wide
+  let row=xAt(w,y)*w.wide
+  let at=y*w.wide
   if w.heldC[y]==3 {
-   if w.dp.size==2 {xStoreLine(mut s,w.c,row,w.wide,w.dp.image+2*row)}
-   else if w.dp.size==3 {for x in row..row+w.wide {upoke(mut s,w.dp.image+4*x,w.c[x].to_u64())}}
-   else if w.dp.size==1 {for x in row..row+w.wide {uput(mut s,w.dp.image+x,w.c[x].to_u64())}}
+   if w.dp.size==2 {xStoreLine(mut s,w.c,row,w.wide,w.dp.image+2*at)}
+   else if w.dp.size==3 {for x in 0..w.wide {upoke(mut s,w.dp.image+4*(at+x),w.c[row+x].to_u64())}}
+   else if w.dp.size==1 {for x in 0..w.wide {uput(mut s,w.dp.image+at+x,w.c[row+x].to_u64())}}
   }
-  if w.heldZ[y]==3 {xStoreLine(mut s,w.z,row,w.wide,w.dp.zbuf+2*row)}
+  if w.heldZ[y]==3 {xStoreLine(mut s,w.z,row,w.wide,w.dp.zbuf+2*at)}
  }
 }
 priv fn xStoreLine(mut s:Ultra,v:Vec<u32>,from:u64,n:u64,at:u64) {
@@ -250,32 +261,49 @@ priv fn xFlush(mut s:Ultra) {
  let g=xBegin(mut s)
  let cost:u64=0
  for p in xParts(s) {
-  let r=xPlay(s.ram,s.hidden,s.queue,p,g,0,1)
+  let big=largePart(mut s,p)
+  let r=xPlay(s.ram,s.hidden,s.large,s.queue,p,g,0,1)
+  if big is .Some(b) {let more=xPlay(s.ram,s.hidden,s.large,s.queue,b,g,0,1);largeStore(mut s,b,more.w)}
   xStore(mut s,r.w);cost+=r.w.cost
+  largeKeep(mut s,big,p,r.w)
   g=move r.g
  }
  xEnd(mut s,mut g,cost)
 }
+@derive(Copy)
+priv struct XLot {big:bool=false,lot:u64=0,crew:u64=1}
 // The same with a crew. Small stretches are not worth waking it.
 priv fn xFlushCrew(mut s:Ultra) needs {std.tasks.Tasks} {
  s.queueDue=false
  if s.queue.is_empty() {return}
  let crew=std.tasks.Tasks.width()
+ // The larger copy is much more work and takes every core there is.
+ let many=if crew>16 {16} else if crew<1 {1} else {crew}
  if crew>6 {crew=6}
  let g=xBegin(mut s)
  let cost:u64=0
  for p in xParts(s) {
+  let big=largePart(mut s,p)
   let n=if p.pixels<12000 {1u64} else {crew}
-  if n<2 {
-   let r=xPlay(s.ram,s.hidden,s.queue,p,g,0,1)
+  let lots:Vec<XLot> = []
+  for i in 0..n {lots.push(XLot{lot:i,crew:n})}
+  if big is .Some(b) {
+   let m=if p.pixels*b.scale*b.scale<12000 {1u64} else {many}
+   for i in 0..m {lots.push(XLot{big:true,lot:i,crew:m})}
+  }
+  if lots.len()<2 {
+   let r=xPlay(s.ram,s.hidden,s.large,s.queue,p,g,0,1)
    xStore(mut s,r.w);cost+=r.w.cost
+   largeKeep(mut s,big,p,r.w)
    g=move r.g
    continue
   }
-  let lots:Vec<u64> = []
-  for i in 0..n {lots.push(i)}
-  let all=std.tasks.par_map(lots,|k| xPlay(s.ram,s.hidden,s.queue,p,g,k,n))
-  for r in all {xStore(mut s,r.w);cost+=r.w.cost}
+  let own=big ?? p.clone()
+  let all=std.tasks.par_map(lots,|k| xPlay(s.ram,s.hidden,s.large,s.queue,if k.big {own} else {p},g,k.lot,k.crew))
+  for i in 0..all.len() {
+   if lots[i].big {largeStore(mut s,own,all[i].w)} else {xStore(mut s,all[i].w);cost+=all[i].w.cost}
+  }
+  for i in 0..n {largeKeep(mut s,big,p,all[i].w)}
   g=all[0].g.clone()
  }
  xEnd(mut s,mut g,cost)

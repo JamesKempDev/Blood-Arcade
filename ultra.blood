@@ -12,7 +12,12 @@ pub struct Ultra {
  io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
  pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
  metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{},
- time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},texels:Vec<u64> = [],low:u64=0,hidden:Vec<u8> = [],exact:bool=false,queue:Vec<u32> = [],queueDp:UltraDp=UltraDp{},queueDue:bool=false
+ time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},texels:Vec<u64> = [],low:u64=0,hidden:Vec<u8> = [],exact:bool=false,queue:Vec<u32> = [],queueDp:UltraDp=UltraDp{},queueDue:bool=false,
+ // Choices of the player: how much larger the picture is drawn, and the clock
+ // of the console in quarters of its usual speed. The larger picture itself
+ // and its copies of the memory stay out of snapshots.
+ fine:u64=1,pace:u64=4,spare:u64=0,
+ large:Vec<ULarge> = [],wide:Vec<u32> = [],wideW:u64=0,wideH:u64=0
 }
 priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
 priv fn ultraOrder(data:Vec<u8>)->u64 {
@@ -384,7 +389,9 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
     }
    }
    ultraCause(mut s)
-   uRun(mut s,mut f.fetch,n)
+   let steps=n
+   if s.pace!=4 {let all=n*s.pace+s.spare;s.spare=all&3;steps=all>>2}
+   uRun(mut s,mut f.fetch,steps)
    if pi>=0x100000000 {piElapsed(mut s,n)}
    if si {siElapsed(mut s,n)}
    if ai {aiElapsed(mut s,n)}
