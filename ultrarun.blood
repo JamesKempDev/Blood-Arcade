@@ -70,7 +70,9 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
    }
    if page!=0 {
     line=pc>>5
-    if hot {uHoldCode(mut s,mut c,pc,(base&0xffffffff)|(pc&4095))}
+    if hot {
+     uHoldCode(mut s,mut c,pc,(base&0xffffffff)|(pc&4095))
+    }
    }
   }
   let slow=line==U_NOWHERE || (pc&3)!=0
@@ -79,8 +81,16 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
   let held=c.held
   if !slow {
    if !hot {uPayRead(mut c,0,0)}
-   op=if hot {c.code[(pc>>2)&4095].to_u64()} else {s.ram[((base|(pc&4095))>>2)&0x1fffff].to_u64()}
-   uWait(mut c,op)
+   let mark:u64=0
+   if hot {
+    let i=(pc>>2)&4095
+    op=c.code[i].to_u64();mark=c.mark[i].to_u64()
+    if mark==0 {mark=uMark(op);c.mark[i]=mark.to_u32()}
+   } else {op=s.ram[((base|(pc&4095))>>2)&0x1fffff].to_u64();mark=uMark(op)}
+   if c.held!=0 {
+    if c.timed && uMarked(mark,c.held) {c.k+=1}
+    c.held=0
+   }
    let at=pc
    let later=next
    let hung=delay
@@ -88,55 +98,48 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
    let t=(op>>16)&31
    let y=r[t]
    let imm=((op<<48).to_i64()>>48).to_u64()
+   let d=(op>>11)&31
+   let h=(op>>6)&31
    pc=next;next=next+4;delay=false
-   match op>>26 {
-    0 => {
-     let d=(op>>11)&31
-     let h=(op>>6)&31
-     let v:u64=0
-     let done=true
-     match op&63 {
-      0 => {v=wide32(y<<h)}
-      2 => {v=wide32((y&0xffffffff)>>h)}
-      3 => {v=wide32((y.to_i64()>>h.to_i64()).to_u64())}
-      4 => {v=wide32(y<<(x&31))}
-      6 => {v=wide32((y&0xffffffff)>>(x&31))}
-      7 => {v=wide32((y.to_i64()>>(x&31).to_i64()).to_u64())}
-      8 => {next=x;delay=true;s.branch=at;d=0}
-      9 => {v=pc+4;next=x;delay=true;s.branch=at}
-      16 => {v=s.hi}
-      17 => {s.hi=x;d=0}
-      18 => {v=s.lo}
-      19 => {s.lo=x;d=0}
-      20 => {v=y<<(x&63)}
-      22 => {v=y>>(x&63)}
-      23 => {v=(y.to_i64()>>(x&63).to_i64()).to_u64()}
-      24 => {let m=uProduct(x,y);s.lo=wide32(m);s.hi=wide32(m>>32);d=0;uPay(mut c,4)}
-      25 => {let m=(x&0xffffffff)*(y&0xffffffff);s.lo=wide32(m);s.hi=wide32(m>>32);d=0;uPay(mut c,4)}
-      26 => {uShare(mut s,x,y);d=0;uPay(mut c,36)}
-      27 => {udivide(mut s,x&0xffffffff,y&0xffffffff,false);s.lo=wide32(s.lo);s.hi=wide32(s.hi);d=0;uPay(mut c,36)}
-      32 => {v=wide32(x+y);if v!=wide32(x)+wide32(y) {done=false}}
-      34 => {v=wide32(x-y);if v!=wide32(x)-wide32(y) {done=false}}
-      33 => {v=wide32(x+y)}
-      35 => {v=wide32(x-y)}
-      36 => {v=x&y}
-      37 => {v=x|y}
-      38 => {v=x^y}
-      39 => {v=(x|y)^0xffffffffffffffff}
-      42 => {v=if x.to_i64()<y.to_i64() {1} else {0}}
-      43 => {v=if x<y {1} else {0}}
-      45 => {v=x+y}
-      47 => {v=x-y}
-      56 => {v=y<<h}
-      58 => {v=y>>h}
-      59 => {v=(y.to_i64()>>h.to_i64()).to_u64()}
-      60 => {v=y<<(h+32)}
-      62 => {v=y>>(h+32)}
-      63 => {v=(y.to_i64()>>(h+32).to_i64()).to_u64()}
-      _ => {done=false}
-     }
-     if done {r[d]=v;r[0]=0} else {slow=true}
-    }
+   match mark&127 {
+    65 => {}
+    64 => {r[d]=wide32(y<<h)}
+    66 => {r[d]=wide32((y&0xffffffff)>>h)}
+    67 => {r[d]=wide32((y.to_i64()>>h.to_i64()).to_u64())}
+    68 => {r[d]=wide32(y<<(x&31))}
+    70 => {r[d]=wide32((y&0xffffffff)>>(x&31))}
+    71 => {r[d]=wide32((y.to_i64()>>(x&31).to_i64()).to_u64())}
+    72 => {next=x;delay=true;s.branch=at}
+    73 => {next=x;delay=true;s.branch=at;r[d]=pc+4}
+    80 => {r[d]=s.hi}
+    81 => {s.hi=x}
+    82 => {r[d]=s.lo}
+    83 => {s.lo=x}
+    84 => {r[d]=y<<(x&63)}
+    86 => {r[d]=y>>(x&63)}
+    87 => {r[d]=(y.to_i64()>>(x&63).to_i64()).to_u64()}
+    88 => {let m=uProduct(x,y);s.lo=wide32(m);s.hi=wide32(m>>32);uPay(mut c,4)}
+    89 => {let m=(x&0xffffffff)*(y&0xffffffff);s.lo=wide32(m);s.hi=wide32(m>>32);uPay(mut c,4)}
+    90 => {uShare(mut s,x,y);uPay(mut c,36)}
+    91 => {udivide(mut s,x&0xffffffff,y&0xffffffff,false);s.lo=wide32(s.lo);s.hi=wide32(s.hi);uPay(mut c,36)}
+    96 => {let v=wide32(x+y);if v==wide32(x)+wide32(y) {r[d]=v} else {slow=true}}
+    98 => {let v=wide32(x-y);if v==wide32(x)-wide32(y) {r[d]=v} else {slow=true}}
+    97 => {r[d]=wide32(x+y)}
+    99 => {r[d]=wide32(x-y)}
+    100 => {r[d]=x&y}
+    101 => {r[d]=x|y}
+    102 => {r[d]=x^y}
+    103 => {r[d]=(x|y)^0xffffffffffffffff}
+    106 => {r[d]=if x.to_i64()<y.to_i64() {1} else {0}}
+    107 => {r[d]=if x<y {1} else {0}}
+    109 => {r[d]=x+y}
+    111 => {r[d]=x-y}
+    120 => {r[d]=y<<h}
+    122 => {r[d]=y>>h}
+    123 => {r[d]=(y.to_i64()>>h.to_i64()).to_u64()}
+    124 => {r[d]=y<<(h+32)}
+    126 => {r[d]=y>>(h+32)}
+    127 => {r[d]=(y.to_i64()>>(h+32).to_i64()).to_u64()}
     1 => {
      // The four plain and likely forms, with and without a return address.
      if (t&12)!=0 {slow=true} else {
@@ -157,15 +160,15 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
     21 => {if x!=y {next=pc+imm*4;delay=true;s.branch=at} else {pc=next;next=next+4;uPay(mut c,1)}}
     22 => {if x.to_i64()<=0 {next=pc+imm*4;delay=true;s.branch=at} else {pc=next;next=next+4;uPay(mut c,1)}}
     23 => {if x.to_i64()>0 {next=pc+imm*4;delay=true;s.branch=at} else {pc=next;next=next+4;uPay(mut c,1)}}
-    8 => {let v=wide32(x+imm);if v==wide32(x)+imm {r[t]=v;r[0]=0} else {slow=true}}
-    9 => {r[t]=wide32(x+imm);r[0]=0}
-    10 => {r[t]=if x.to_i64()<imm.to_i64() {1} else {0};r[0]=0}
-    11 => {r[t]=if x<imm {1} else {0};r[0]=0}
-    12 => {r[t]=x&(op&65535);r[0]=0}
-    13 => {r[t]=x|(op&65535);r[0]=0}
-    14 => {r[t]=x^(op&65535);r[0]=0}
-    15 => {r[t]=wide32(op<<16);r[0]=0}
-    25 => {r[t]=x+imm;r[0]=0}
+    8 => {let v=wide32(x+imm);if v==wide32(x)+imm {r[t]=v} else {slow=true}}
+    9 => {r[t]=wide32(x+imm)}
+    10 => {r[t]=if x.to_i64()<imm.to_i64() {1} else {0}}
+    11 => {r[t]=if x<imm {1} else {0}}
+    12 => {r[t]=x&(op&65535)}
+    13 => {r[t]=x|(op&65535)}
+    14 => {r[t]=x^(op&65535)}
+    15 => {r[t]=wide32(op<<16)}
+    25 => {r[t]=x+imm}
     17 => {
      let a=(op>>21)&31
      if (s.cp[12]&0x20000000)==0 {slow=true}
@@ -175,7 +178,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
       slow=ultraFp(mut s,op)
       if !slow {c.k+=more;c.held=fpHeld(op)}
      }
-     else if a==0 {r[t]=wide32(fpRead(s,(op>>11)&31,false));r[0]=0;c.held=t}
+     else if a==0 {r[t]=wide32(fpRead(s,(op>>11)&31,false));c.held=t}
      else if a==4 {fpWrite(mut s,(op>>11)&31,y,false);c.held=32+((op>>11)&31)}
      else if a==8 && t<4 {
       s.branch=at
@@ -189,7 +192,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
      if (a&0x1ffffffff)<8388608 {
       let v=(uGetWord(mut s,mut c,x+imm,a)>>(24-(a&3)*8))&255
       r[t]=if (op>>26)==32 {((v<<56).to_i64()>>56).to_u64()} else {v}
-      r[0]=0;c.held=t
+      c.held=t
      } else {slow=true}
     }
     33 | 37 => {
@@ -197,23 +200,23 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
      if (a&0x1ffffffff)<8388608 && (a&1)==0 {
       let v=(uGetWord(mut s,mut c,x+imm,a)>>(16-(a&2)*8))&65535
       r[t]=if (op>>26)==33 {((v<<48).to_i64()>>48).to_u64()} else {v}
-      r[0]=0;c.held=t
+      c.held=t
      } else {slow=true}
     }
     35 => {
      let a=uReach(s,mut c,x+imm,false)
      // VI_CURRENT is stable for the slice. A polling loop need not
      // spill and reload all 32 registers for each side-effect-free read.
-     if a==0x4400010 {uPayRead(mut c,a,0);r[t]=wide32(s.line);r[0]=0;c.held=t}
-     else if (a&0x1ffffffff)<8388608 && (a&3)==0 {r[t]=wide32(uGetWord(mut s,mut c,x+imm,a));r[0]=0;c.held=t} else {slow=true}
+     if a==0x4400010 {uPayRead(mut c,a,0);r[t]=wide32(s.line);c.held=t}
+     else if (a&0x1ffffffff)<8388608 && (a&3)==0 {r[t]=wide32(uGetWord(mut s,mut c,x+imm,a));c.held=t} else {slow=true}
     }
     39 => {
      let a=uReach(s,mut c,x+imm,false)
-     if (a&0x1ffffffff)<8388608 && (a&3)==0 {r[t]=uGetWord(mut s,mut c,x+imm,a);r[0]=0;c.held=t} else {slow=true}
+     if (a&0x1ffffffff)<8388608 && (a&3)==0 {r[t]=uGetWord(mut s,mut c,x+imm,a);c.held=t} else {slow=true}
     }
     55 => {
      let a=uReach(s,mut c,x+imm,false)
-     if (a&0x1ffffffff)<8388608 && (a&7)==0 {let v=(uGetWord(mut s,mut c,x+imm,a)<<32)|uGetNext(mut s,mut c,x+imm+4,a+4);r[t]=v;s.latch=v;r[0]=0;c.held=t} else {slow=true}
+     if (a&0x1ffffffff)<8388608 && (a&7)==0 {let v=(uGetWord(mut s,mut c,x+imm,a)<<32)|uGetNext(mut s,mut c,x+imm+4,a+4);r[t]=v;s.latch=v;c.held=t} else {slow=true}
     }
     49 => {
      let a=uReach(s,mut c,x+imm,false)
@@ -254,6 +257,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
     }
     _ => {slow=true}
    }
+   r[0]=0
    if slow {pc=at;next=later;delay=hung}
    // A branch to itself with nothing behind it waits for an interrupt.
    else if delay && next==at && pc==at+4 && ((at+4)>>12)==(at>>12) && uIdle(s,c,at+4,base|((at+4)&4095)) {
@@ -292,6 +296,22 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
  c.quiet=if c.quiet>n {c.quiet-n} else {0}
  c.last=if c.last>n {c.last-n} else {0}
  c.beat=(c.beat+n)%3
+}
+// The last short way back that was taken, and the time then.
+@derive(Copy)
+priv struct URound {at:u64=1,k:u64=0,last:u64=0,queue:u64=0,quiet:u64=0}
+// Does a loop from one place to a branch and the instruction behind it only
+// calculate and read? It has just run, so its lines are here.
+priv fn uDull(c:UFetch,from:u64,at:u64)->bool {
+ let p=from
+ while p<=at+4 {
+  if p!=at {
+   let m=uMark(c.code[(p>>2)&4095].to_u64())&127
+   if !(m>=8 && m<=15 || m==25 || m>=32 && m<=37 || m==39 || m==55 || m>=64 && m<72 || m==84 || m==86 || m==87 || m>=96) {return false}
+  }
+  p+=4
+ }
+ true
 }
 @inline
 priv fn uTakeRegs(s:Ultra)->[u64;32] {

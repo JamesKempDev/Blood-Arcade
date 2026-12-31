@@ -144,6 +144,40 @@ priv fn uNeeds(op:u64,held:u64)->bool {
  if kind==16 || kind==17 {return a<8 && b==held}
  a==held || b==held && kind!=1 && kind!=47 && !whole
 }
+// What the quick way remembers of an instruction next to its line, so that it
+// is taken apart only once: the number to branch on (the operation, or 64 and
+// the function of the first kind, 65 for one that does nothing), the two
+// registers whose late arrival it waits for (32 on for floating point, 255
+// for none), whether it needs the data cache, and whether it can lead a few
+// instructions back. 0 stands for one that has not been looked at.
+priv const U_SHORT:u64=0x2000000
+priv fn uMark(op:u64)->u64 {
+ let kind=op>>26
+ let a=(op>>21)&31
+ let b=(op>>16)&31
+ let d=(op>>11)&31
+ let f=op&63
+ // The function 1 does not exist, and neither does 5.
+ let mark=if op==0 {65u64} else if kind==0 {if f==1 {69} else {64+f}} else {kind}
+ let one:u64=a
+ let two:u64=b
+ if kind==2 || kind==3 {one=255;two=255}
+ else if kind==1 || kind==47 {two=255}
+ else if kind==16 {one=255;if a>=8 {two=255}}
+ else if kind==17 {
+  one=if a<2 || a>=16 {32+d} else {255}
+  two=if a<8 {b} else if a>=16 && (f<4 || f>=48) {32+b} else {255}
+ }
+ else if kind==49 || kind==53 || kind==57 || kind==61 {two=32+b}
+ mark|=(one<<8)|(two<<16)
+ if (kind==26 || kind==27 || kind>=32) && kind!=47 {mark|=0x1000000}
+ if (kind==1 && b<4 || kind>=4 && kind<8 || kind>=20 && kind<24) && (op&65535)>=0xfff7 {mark|=U_SHORT}
+ mark
+}
+@inline
+priv fn uMarked(mark:u64,held:u64)->bool {
+ if held==U_STORED {(mark&0x1000000)!=0} else {((mark>>8)&255)==held || ((mark>>16)&255)==held}
+}
 @inline
 priv fn uWait(mut c:UFetch,op:u64) {
  if c.held!=0 {

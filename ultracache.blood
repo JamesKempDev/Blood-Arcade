@@ -71,7 +71,7 @@ priv fn uFillData(mut s:Ultra,mut c:UFetch,line:u64,p:u64,storing:bool) {
 priv fn uFillCode(mut s:Ultra,mut c:UFetch,line:u64,p:u64) {
  uPayCode(mut c)
  let from=(p&0x7fffe0)>>2
- for i in 0..8 {c.code[line*8+i]=s.ram[from+i]}
+ for i in 0..8 {c.code[line*8+i]=s.ram[from+i];c.mark[line*8+i]=0}
  c.itag[line]=((p&0xfffff000)|1).to_u32()
 }
 // Makes sure that the line of an instruction is there.

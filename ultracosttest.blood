@@ -168,3 +168,29 @@ test "N64 coverage from alpha keeps all but the last step, and steps back count 
  xTry(mut s,mut g,(80<<12)|80,(40<<12)|40,0,0,54)
  assert uram(s,0x100000+4*(12*320+12))==0xff0000e0
 }
+test "N64 instructions are taken apart once and wait as before" {
+ let seed:u64=77
+ for i in 0..60000 {
+  let op=((ultraDice(mut seed)&0xffff)<<16)|(ultraDice(mut seed)&0xffff)
+  if i%3==0 {op=(op&0x3ffffff)|0x44000000}
+  let mark=uMark(op)
+  assert mark!=0
+  let kind=op>>26
+  if kind!=0 {assert (mark&127)==kind} else if (op&63)!=1 {assert (mark&127)==64+(op&63)}
+  for held in 1..65 {assert uMarked(mark,held)==uNeeds(op,held)}
+ }
+ // One that does nothing has a number of its own, which no other gets.
+ assert (uMark(0)&127)==65 && (uMark(0x00221801)&127)!=65
+ // New code in the same line is looked at again.
+ let s=costCpu([0x25290001,0x25290001,0x1000fffd,0])
+ let c=uTake(s)
+ uRun(mut s,mut c,40)
+ let was=s.r[9]
+ assert c.mark[0]!=0 && was>4
+ upoke(mut s,0x4000,0x25290100);upoke(mut s,0x4004,0x25290100)
+ uFillCode(mut s,mut c,0,0x4000)
+ assert c.mark[0]==0 && c.mark[1]==0
+ s.pc=0xffffffff80004000;s.next=s.pc+4;s.delay=false
+ uRun(mut s,mut c,60)
+ assert s.r[9]>=was+512
+}

@@ -348,6 +348,25 @@ priv fn vFrame(s:Ultra,now:VShow)->VShow {
  v.gamma=(status&8)!=0;v.rough=(status&4)!=0;v.frame=s.frame
  v
 }
+// A pixel takes a quarter of each neighbour that differs by 16 at most.
+@inline
+@overflow(wrap)
+priv fn vSmooth(c:simd<u32,8>,l:simd<u32,8>,r:simd<u32,8>)->simd<u32,8> {
+ let low=std.simd.u32x8.splat(255)
+ let near=std.simd.u32x8.splat(16)
+ let out=std.simd.u32x8.splat(0xff000000)
+ for j in 0..3 {
+  let k=std.simd.u32x8.splat((j*8).to_u32())
+  let cv=(c>>k)&low
+  let lv=(l>>k)&low
+  let rv=(r>>k)&low
+  let dl=std.simd.u32x8.max(cv,lv)-std.simd.u32x8.min(cv,lv)
+  let dr=std.simd.u32x8.max(cv,rv)-std.simd.u32x8.min(cv,rv)
+  let sum=cv+cv+std.simd.u32x8.select(dl<=near,lv,cv)+std.simd.u32x8.select(dr<=near,rv,cv)
+  out=out|(((sum+std.simd.u32x8.splat(2))>>std.simd.u32x8.splat(2))<<k)
+ }
+ out
+}
 priv fn vClose(mut s:Ultra,show:VShow) {
  let exact=show.exact
  let edgeAA=show.edgeAA
@@ -365,6 +384,24 @@ priv fn vClose(mut s:Ultra,show:VShow) {
   }
   if exact {continue}
   let row=vSource(show,y)*pitch
+  let from=(show.base+row*2)>>2
+  if pitch==outW && fmt!=3 && (show.base&3)==0 && outW%2==0 && row%2==0 && from+outW/2<=2097152 {
+   // The usual case, two pixels to a word.
+   let line=s.ram.view_of()[from..from+outW/2]
+   let out=s.pixels.items.slice_mut(y*outW,(y+1)*outW)
+   for i in 0..outW/2 {
+    let w=line[i].to_u64()
+    out[i*2]=(0xff000000|rgbUltra(w>>16)).to_u32();out[i*2+1]=(0xff000000|rgbUltra(w&65535)).to_u32()
+   }
+   if edgeAA {
+    let mark=edges.items.slice_mut(y*outW,(y+1)*outW)
+    for i in 0..outW/2 {
+     let w=line[i]
+     mark[i*2]=(((w>>16)&1)^1).to_u8();mark[i*2+1]=((w&1)^1).to_u8()
+    }
+   }
+   continue
+  }
   for x in 0..outW {
    let index=row+(if pitch==outW {x} else {x*pitch/outW})
    let rgb=if fmt==3 {uram(s,show.base+index*4)>>8} else {
@@ -380,7 +417,16 @@ priv fn vClose(mut s:Ultra,show:VShow) {
   let copy=s.pixels.clone()
   for y in padTop..padEnd {
    let row=y*outW
-   for x in 1..outW-1 {
+   // Eight pixels at a time, and the rest one by one.
+   let done=1u64
+   while done+8<=outW-1 {
+    let c=std.simd.u32x8.load_slice(copy,row+done)
+    let l=std.simd.u32x8.load_slice(copy,row+done-1)
+    let r=std.simd.u32x8.load_slice(copy,row+done+1)
+    std.simd.u32x8.store_slice(vSmooth(c,l,r),mut s.pixels,row+done)
+    done+=8
+   }
+   for x in done..outW-1 {
     let c=copy[row+x].to_u64()
     let l=copy[row+x-1].to_u64()
     let r=copy[row+x+1].to_u64()
