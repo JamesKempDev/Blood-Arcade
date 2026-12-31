@@ -1,0 +1,116 @@
+namespace orbit
+
+// Tests of the cartridge port, the line store of the picture output and other
+// small rules that were measured on consoles.
+test "N64 cartridge transfers arrive in pieces at the speed in the header" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ for i in 0..64 {upoke(mut s,0x40000+4*i,0)}
+ uwrite(mut s,0x4600000,0x40000);uwrite(mut s,0x4600004,0x10001000);uwrite(mut s,0x460000c,255)
+ // 64 pairs of 23 cycles and a page of 81, three quarters of that, and 23.
+ piElapsed(mut s,1186)
+ let there=true
+ for i in 0..64 {if uram(s,0x40000+4*i)!=0 {there=false}}
+ assert there && uread(s,0x4600000)==0x40000
+ piElapsed(mut s,1)
+ for i in 0..128 {assert ubyte(s,0x40000+i)==s.rom[0x1000+i].to_u64()}
+ for i in 128..256 {assert ubyte(s,0x40000+i)==0}
+ assert uread(s,0x4600000)==0x40080 && s.irq==0 && (uread(s,0x4600010)&15)==1
+ // Another start meanwhile is an error and changes nothing.
+ uwrite(mut s,0x4600000,0)
+ assert (uread(s,0x4600010)&15)==5
+ portDone(mut s)
+ for i in 0..256 {assert ubyte(s,0x40000+i)==s.rom[0x1000+i].to_u64()}
+ assert uread(s,0x4600000)==0x40100 && uread(s,0x4600004)==0x10001100 && s.irq==16
+ uwrite(mut s,0x4600010,1)
+ assert (uread(s,0x4600010)&4)==0
+}
+test "N64 cartridge writes go on beside the processor and nothing answers with its place" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ uwrite(mut s,0x10000000,0x12345678)
+ assert (uread(s,0x4600010)&15)==2 && uread(s,0x10000000)==0x12345678 && uread(s,0x10001000)==0x12345678
+ uwrite(mut s,0x10000000,7)
+ assert (uread(s,0x4600010)&15)==6
+ portDone(mut s)
+ assert uread(s,0x10000000)==0x80371240
+ assert uread(s,0x5001234)==0x12341234
+}
+test "N64 line store follows the picture and can be written by hand" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ for i in 0..32 {upoke(mut s,0x300000+4*i,0x01020304*(i+1))}
+ uwrite(mut s,0x4400038,0)
+ // Four writes place one piece of eight bytes, the last one counts.
+ for i in 0..4 {uwrite(mut s,0x4400038,64+i);uwrite(mut s,0x440003c,0x111+i);if i<3 {assert s.lines.slots[64]==0}}
+ assert s.lines.slots[64]==0x111 && s.lines.slots[65]==0x112 && s.lines.slots[66]==0x13
+ // 16 bits, unfiltered, 320 dots a line, each shown twice.
+ s.io[128]=2|(3<<8);s.io[129]=0x300000;s.io[130]=320;s.io[137]=(108<<16)|140;s.io[138]=(40<<16)|500;s.io[140]=512;s.io[141]=0
+ let held=s.clone()
+ lineFetch(mut s,41)
+ for j in 0..16 {
+  uwrite(mut s,0x4400038,64+4*j)
+  assert uread(s,0x440003c)==uram(s,0x300000+8*j)
+  uwrite(mut s,0x4400038,65+4*j)
+  assert uread(s,0x440003c)==uram(s,0x300004+8*j)
+ }
+ // A switch keeps the store as it is.
+ held.io[128]|=2048
+ lineFetch(mut held,41)
+ assert held.lines.slots[64]==0x111
+}
+test "N64 picture starts anew when its output is switched on again" {
+ let s=costCpu([])
+ // Counts pictures at 180, and switches the output off and on once.
+ s.io[128]=0;s.mask=8;s.io[131]=0
+ let code:Vec<u64> = [0x3c08a440,0x34090002,0x3c0a0003,0x254affff,0x1540fffe,0,0xad090000,0x1000ffff,0]
+ for i in 0..code.len() {upoke(mut s,0x4000+4*i,code[i])}
+ let before=s.ticks
+ ultraFrame(mut s)
+ // The beam stood still until then, and a whole picture follows.
+ assert s.ticks-before>781250+196608 && s.ticks-before<2*781250 && !s.time.restart
+ assert (s.irq&8)!=0 && s.time.rowFrom>before
+ let p=ultraPoint(mut s)
+ assert validUltra(s,p)
+ let again=s.ticks
+ ultraFrame(mut s)
+ assert s.ticks-again==781250
+}
+test "N64 watched places wait for the end of another exception" {
+ // lw t0,0(at), then ERET, then a word that must not run.
+ let s=costCpu([0x8c280000,0,0x42000018,0,0,0,0,0,0x340b0001])
+ s.cp[18]=0x10000|2;s.cp[12]=0x34000002;s.cp[14]=0xffffffff80004020
+ let c=uTake(s)
+ for _ in 0..3 {uCachedStep(mut s,mut c)}
+ assert s.pc==0xffffffff80004020 && s.time.watched && (s.cp[12]&2)==0
+ uCachedStep(mut s,mut c)
+ assert s.pc==0xffffffff80000180 && ((s.cp[13]>>2)&31)==23 && s.cp[14]==0xffffffff80004020 && s.r[11]!=1 && !s.time.watched
+}
+test "N64 processor waits by the places of registers and for stores" {
+ // A write to the register of a load waits as well, a jump does not.
+ assert costOf([0x8c280000,0x3c080001],[])==42 && costOf([0x8c280000,0x3c090001],[])==41
+ // A store that finds its line keeps the cache for a cycle.
+ assert costOf([0x8c280000,0,0xac290000,0x8c2a0004],[])==42
+ assert costOf([0x8c280000,0,0xac290000,0,0x8c2a0004],[])==41
+ // A line of another megabyte that is open costs no more than a near one.
+ let c=UFetch{timed:true}
+ assert !uOpen(mut c,0) && !uOpen(mut c,0x100000) && uOpen(mut c,0x7f8) && uOpen(mut c,0x100008) && !uOpen(mut c,0x800)
+}
+test "N64 fourth vector control register, odd stores and missing instructions" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ // The fourth register shows what was on the way last.
+ let code:Vec<u64> = [0x48c10000,0x48421800,0x48c30800,0x48441800,0xbc010100,0xb0010105]
+ for i in 0..code.len() {s.sp[1024+i]=code[i].to_u32()}
+ s.rsp.pc=0;s.rsp.next=4;s.rsp.r[1]=0x12348765;s.rsp.r[3]=0x4321
+ for _ in 0..6 {spStep(mut s)}
+ assert s.rsp.carry==0x8765 && s.rsp.r[2]==0xffff8765 && s.rsp.cond==0x4321 && s.rsp.r[4]==0x4321
+ // Numbers of stores that do not exist act like their neighbours.
+ assert s.sp[64]==0x12348765 && s.sp[65]==0x00650000
+ for f in [57u64,61] {
+  let t=costCpu([f])
+  let c=uTake(t)
+  uCachedStep(mut t,mut c)
+  assert ((t.cp[13]>>2)&31)==10
+ }
+}

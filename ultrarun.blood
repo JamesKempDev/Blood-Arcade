@@ -39,7 +39,7 @@ priv const U_NOWHERE:u64=0xffffffffffffffff
 @overflow(wrap)
 priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
  // Still in the same waiting loop, and nothing interrupted it.
- if c.wait==s.pc && !s.delay && s.next==s.pc+4 {c.k=0;c.queue=0;c.quiet=0;return}
+ if c.wait==s.pc && !s.delay && s.next==s.pc+4 {c.k=0;c.queue=0;c.quiet=0;c.last=0;return}
  c.wait=1
  let r=uTakeRegs(s)
  let pc=s.pc
@@ -76,7 +76,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
   let k=c.k
   let held=c.held
   if !slow {
-   if !hot {uPayRead(mut c,0)}
+   if !hot {uPayRead(mut c,0,0)}
    op=if hot {c.code[(pc>>2)&4095].to_u64()} else {s.ram[((base|(pc&4095))>>2)&0x1fffff].to_u64()}
    uWait(mut c,op)
    let at=pc
@@ -202,7 +202,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
      let a=uReach(s,mut c,x+imm,false)
      // VI_CURRENT is stable for the slice. A polling loop need not
      // spill and reload all 32 registers for each side-effect-free read.
-     if a==0x4400010 {uPayRead(mut c,a);r[t]=wide32(s.line);r[0]=0;c.held=t}
+     if a==0x4400010 {uPayRead(mut c,a,0);r[t]=wide32(s.line);r[0]=0;c.held=t}
      else if (a&0x1ffffffff)<8388608 && (a&3)==0 {r[t]=wide32(uGetWord(mut s,mut c,x+imm,a));r[0]=0;c.held=t} else {slow=true}
     }
     39 => {
@@ -282,6 +282,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
  c.k=if c.k>n {c.k-n} else {0}
  c.queue=if c.queue>n {c.queue-n} else {0}
  c.quiet=if c.quiet>n {c.quiet-n} else {0}
+ c.last=if c.last>n {c.last-n} else {0}
  c.beat=(c.beat+n)%3
 }
 @inline

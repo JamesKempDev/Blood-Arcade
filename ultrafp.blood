@@ -69,7 +69,11 @@ priv fn fpFinish(mut s:Ultra,n:f64,rest:f64,tiny:bool,dest:u64,long:bool)->bool 
  }
  let raw=if long {ubits(n)} else {usbits(exact)}
  if !long {away=exact-usfloat(raw)}
- let small=if long {(raw&0x7ff0000000000000)==0} else {std.f64.abs(exact)<0.000000000000000000000000000000000000011754943508222875}
+ let size=ubits(exact)&0x7fffffffffffffff
+ let minus=n<0.0 || n==0.0 && rest<0.0
+ let outward=mode==2 && !minus || mode==3 && minus
+ // A single that rounds to the smallest normal number is not too small.
+ let small=if long {(raw&0x7ff0000000000000)==0} else if outward {size<=0x380fffffe0000000} else if mode==0 {size<0x380ffffff0000000} else {size<0x3810000000000000}
  let top=if long {63u64} else {31}
  let limit=if long {0x7ff0000000000000u64} else {0x7f800000}
  let below=(raw>>top)!=0
@@ -84,7 +88,8 @@ priv fn fpFinish(mut s:Ultra,n:f64,rest:f64,tiny:bool,dest:u64,long:bool)->bool 
   bits=FP_UNDER|FP_INEXACT
   raw=(if below {1u64<<top} else {0})|(if mode==2 && !below || mode==3 && below {if long {0x10000000000000u64} else {0x800000}} else {0})
  } else if (raw&limit)==limit {
-  bits=FP_OVER|FP_INEXACT
+  // Cut off below the limit, a single is only inexact.
+  bits=if !long && mode!=0 && !outward && size<0x47f0000000000000 {FP_INEXACT} else {FP_OVER|FP_INEXACT}
   if mode==1 || mode==2 && below || mode==3 && !below {raw=(if below {1u64<<top} else {0})|(limit-1)}
  }
  if fpNote(mut s,bits) {return true}
@@ -199,9 +204,9 @@ priv fn ultraFp(mut s:Ultra,op:u64)->bool {
  if f<16 || f==36 || f==37 {
   let whole=f<12 || f==37
   let limit=if whole {9007199254740992.0} else {2147483648.0}
-  if fpInput(p,long)!=0 || !(x<limit) || x<0.0-limit || whole && x==0.0-limit {return fpNote(mut s,FP_MISSING)}
+  if fpInput(p,long)!=0 || !(x<limit) || x<0.0-limit && (whole || x<=0.0-2147483649.0) || whole && x==0.0-limit {return fpNote(mut s,FP_MISSING)}
   let v=toUltraInt(x,if f<16 {f&3} else {s.fcr&3})
-  if !whole && v==0x80000000 {return fpNote(mut s,FP_MISSING)}
+  if !whole && (v==0x80000000 || signedU(v)<0-2147483648) {return fpNote(mut s,FP_MISSING)}
   if fpNote(mut s,if signedU(v).to_f64()!=x {FP_INEXACT} else {0}) {return true}
   fpPut(mut s,dest,v)
   return false

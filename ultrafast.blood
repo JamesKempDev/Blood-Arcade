@@ -81,7 +81,7 @@ priv fn spKind(op:u64)->u64 {
    if f>=4 && f<=8 || f==9 || f<2 || f>=12 && f<=17 || f>=19 && f<=21 || f==29 || f>=32 && f<=45 || f>=48 && f<=55 {return 64+f}
    return 0
   }
-  if a==2 {return 44}
+  if a==2 {return if ((op>>11)&3)==3 {0} else {44}}
   if (op&128)==0 && a==0 {return 31}
   if (op&128)==0 && a==4 {return 32}
   return 0
@@ -390,6 +390,7 @@ priv fn spGo(mut s:Ultra,units:u64,most:u64)->SpRan {
     44 => {
      let d=(op>>11)&3
      z=if d==0 {spBits(carry,differ)} else if d==1 {spBits(less,more)} else {s.rsp.extra}
+     s.rsp.bus=z&65535
      if d<2 && z>32767 {z|=0xffff0000}
     }
     _ => {slow=true}

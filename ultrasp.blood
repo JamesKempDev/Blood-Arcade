@@ -2,7 +2,7 @@ namespace orbit
 @derive(std.Json)
 pub struct UltraSp {
  pc:u64=0,next:u64=4,r:Vec<u64> = [],v:Vec<i32> = [],acc:Vec<i64> = [],
- carry:u64=0,cond:u64=0,extra:u64=0,div:u64=0,high:u64=0,long:bool=false,breaks:bool=false,invalid:u64=0
+ carry:u64=0,cond:u64=0,extra:u64=0,div:u64=0,high:u64=0,long:bool=false,breaks:bool=false,invalid:u64=0,bus:u64=0
 }
 priv fn spTransfer(mut s:Ultra,v:u64,read:bool) {
  let local=s.io[0]&8184
@@ -86,7 +86,7 @@ priv fn spMathAll(mut p:UltraSp,op:u64) {
   let low:u64=65536
   if f==2 || f==10 {
    let add=if (a&8)!=0 {v*65536} else {v}
-   if (old<0)==(f==10) {old+=add;if old>140737488355327 {old=140737488355327} else if old<0-140737488355328 {old=0-140737488355328}}
+   if (old<0)==(f==10) {old+=add;old=(old<<16)>>16}
    p.acc[i]=old;r=spClamp(old>>16)
   } else if f==3 {
    let n=u*v
@@ -267,7 +267,7 @@ priv fn spVectorMemory(mut s:Ultra,op:u64,base:u64,write:bool) {
  } else if kind==8 {
   for j in 0..8 {
    if write {
-    let v=(spHalf(s.rsp,reg,elem+j*2)<<1)|(spHalf(s.rsp,reg,elem+j*2+1)>>7)
+    let v=(spHalf(s.rsp,reg,elem+j*2)<<1)|(if ((elem+j*2)&15)==15 {0} else {spHalf(s.rsp,reg,elem+j*2+1)>>7})
     spPut(mut s,row+((turn+j*2)&15),v)
    } else {s.rsp.v[reg+j]=(spByte(s,row+((turn+16-elem+j*2)&15))<<7).to_i32()}
   }
@@ -382,8 +382,14 @@ priv fn spStep(mut s:Ultra) {
    spKeep(mut s.rsp,d*8,at,y>>8)
    if at<15 {spKeep(mut s.rsp,d*8,at+1,y)}
    return
-  } else if a==2 {v=if (d&3)==0 {low32(wide16(s.rsp.carry))} else if (d&3)==1 {low32(wide16(s.rsp.cond))} else {s.rsp.extra}}
-  else {if (d&3)==0 {s.rsp.carry=y&65535} else if (d&3)==1 {s.rsp.cond=y&65535} else {s.rsp.extra=y&255};return}
+  } else if a==2 {v=if (d&3)==0 {low32(wide16(s.rsp.carry))} else if (d&3)==1 {low32(wide16(s.rsp.cond))} else if (d&3)==2 {s.rsp.extra} else {low32(wide16(s.rsp.bus))};s.rsp.bus=v&65535}
+  else {
+   // There are three such registers. The fourth place only shows what was
+   // on the way last.
+   s.rsp.bus=y&65535
+   if (d&3)==0 {s.rsp.carry=y&65535} else if (d&3)==1 {s.rsp.cond=y&65535} else if (d&3)==2 {s.rsp.extra=y&255}
+   return
+  }
  } else if kind==50 || kind==58 {spVectorMemory(mut s,op,x,kind==58);return}
  else if kind==32 || kind==36 {v=spByte(s,addr);if kind==32 && v>127 {v|=0xffffff00}}
  else if kind==33 || kind==37 {v=spByte(s,addr)*256+spByte(s,addr+1);if kind==33 && v>32767 {v|=0xffff0000}}
@@ -391,9 +397,10 @@ priv fn spStep(mut s:Ultra) {
   if (addr&3)==0 {v=s.sp[addr/4].to_u64()}
   else {v=(spByte(s,addr)<<24)|(spByte(s,addr+1)<<16)|(spByte(s,addr+2)<<8)|spByte(s,addr+3)}
  }
- else if kind==40 {spPut(mut s,addr,y);return}
- else if kind==41 {spPut(mut s,addr,y>>8);spPut(mut s,addr+1,y);return}
- else if kind==43 {
+ // Stores only look at the lowest digits of their number for the width.
+ else if kind==40 || kind==44 {spPut(mut s,addr,y);return}
+ else if kind==41 || kind==45 {spPut(mut s,addr,y>>8);spPut(mut s,addr+1,y);return}
+ else if kind>=42 && kind<48 {
   if (addr&3)==0 {s.sp[addr/4]=y.to_u32()} else {for i in 0..4 {spPut(mut s,addr+i,y>>(24-8*i))}}
   return
  }

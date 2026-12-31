@@ -32,13 +32,17 @@ pub struct UltraTimes {
  skew:i64=0,
  // The start-up state of the signal processor was complete.
  fresh:bool=false,
+ // The cartridge port: what a transfer has left, how far it is, where the
+ // next piece begins on both sides, and a word that is still on its way.
+ piLeft:u64=0,piDone:u64=0,piTo:u64=0,piFrom:u64=0,piSkip:u64=0,piNow:u64=0,piRest:u64=0,piAt:u64=0,
+ piLoads:bool=false,piHalf:bool=false,piShort:bool=false,restart:bool=false,rowOdd:u64=0,rowFrom:u64=0,place:u64=0,watched:bool=false,piFault:bool=false,io:u64=0,ioWord:u64=0,
  ai:u64=0,aiSize:u64=0,aiMore:u64=0,aiNext:u64=0
 }
 // Sound that waits for the host beside the buffers of the console.
 priv const U_LEAD:i64=610
 priv fn uSooner(n:u64,left:u64)->u64 {if left>0 && left<n {left} else {n}}
 priv fn uTimes(v:UltraTimes)->bool {
- v.skew>=0-1000 && v.skew<=1000 && v.si<=10000000 && v.dp<=3000000 && v.sp<=1000000 && v.ai<=1000000000 && v.aiMore<=1000000000 && v.aiSize<=0x3fff8 && v.aiNext<=0x3fff8 && v.lists.len()==v.ends.len() && v.lists.len()<=4096 && v.syncs.len()<=4096 && v.asked>=v.dp
+ v.skew>=0-1000 && v.skew<=1000 && v.si<=10000000 && v.dp<=3000000 && v.sp<=1000000 && v.ai<=1000000000 && v.aiMore<=1000000000 && v.aiSize<=0x3fff8 && v.aiNext<=0x3fff8 && v.lists.len()==v.ends.len() && v.lists.len()<=4096 && v.syncs.len()<=4096 && v.asked>=v.dp && v.place<=625 && v.rowOdd<2 && v.piLeft<=0x1000002 && v.piDone<=0x1000002 && v.piTo<=0xffffff && v.piFrom<=0xffffffff && v.piSkip<8 && v.piNow<=0xffffff && v.piRest<4 && v.piAt<=0xffffff && v.io<=0xffffff && v.ioWord<=0xffffffff
 }
 // The serial chip talks to the controllers at a quarter of a million bits a
 // second. Each command takes the bytes of both directions.
@@ -320,7 +324,7 @@ priv fn aiRemaining(s:Ultra)->u64 {
 priv fn aiLead(s:Ultra)->i64 {
  let lines=if s.pal {625u64} else {525}
  let each=if s.pal {655u64} else {546}
- let ahead=(s.time.ai+s.time.aiMore)*32768/46875000+s.line*each/lines
+ let ahead=(s.time.ai+s.time.aiMore)*32768/46875000+s.time.place*each/lines
  ((s.samples.len()-s.soundAt)/2).to_i64()-ahead.to_i64()
 }
 priv fn uaudio(mut s:Ultra,n:u64) {

@@ -85,17 +85,19 @@ test "N64 delay slots, signed arithmetic, doubleword transfers and FP register p
  umul(mut s,0xffffffffffffffff,0xffffffffffffffff,false)
  assert s.hi==0xfffffffffffffffe && s.lo==1
 }
+// Lets the cartridge finish what it was asked.
+priv fn portDone(mut s:Ultra) {piElapsed(mut s,1000000);s.time.io=0}
 test "N64 PI copy, mask set and clear, VI exception and controller ports" {
  let s=Ultra{}
  assert loadUltra(mut s,ultraDemo())
  uwrite(mut s,0x4600000,0x40000)
  uwrite(mut s,0x4600004,0x10000000)
  uwrite(mut s,0x460000c,15)
- assert uram(s,0x40000)==0x80371240 && s.irq==0 && uread(s,0x4600010)==1
- piElapsed(mut s,39)
- assert s.irq==0
+ assert s.irq==0 && uread(s,0x4600010)==1
+ piElapsed(mut s,206)
+ assert s.irq==0 && uram(s,0x40000)!=0x80371240
  piElapsed(mut s,1)
- assert s.irq==16 && uread(s,0x4600010)==8
+ assert s.irq==16 && uread(s,0x4600010)==8 && uram(s,0x40000)==0x80371240
  uwrite(mut s,0x4600010,2)
  assert s.irq==0
  uwrite(mut s,0x430000c,128)
@@ -168,14 +170,14 @@ test "N64 EEPROM block survives a Joybus write and read" {
 test "N64 FlashRAM page writes, reads, erases and separate Controller Paks" {
  let s=Ultra{}
  assert loadUltra(mut s,ultraDemo())
- uwrite(mut s,0x8010000,0xb4000000)
+ uwrite(mut s,0x8010000,0xb4000000);portDone(mut s)
  upoke(mut s,0x70000,0x31822644)
- uwrite(mut s,0x4600000,0x70000);uwrite(mut s,0x4600004,0x8000000);uwrite(mut s,0x4600008,127)
- uwrite(mut s,0x8010000,0xa5000002);uwrite(mut s,0x8010000,0xd2000000)
- uwrite(mut s,0x8010000,0xf0000000)
+ uwrite(mut s,0x4600000,0x70000);uwrite(mut s,0x4600004,0x8000000);uwrite(mut s,0x4600008,127);portDone(mut s)
+ uwrite(mut s,0x8010000,0xa5000002);portDone(mut s);uwrite(mut s,0x8010000,0xd2000000);portDone(mut s)
+ uwrite(mut s,0x8010000,0xf0000000);portDone(mut s)
  assert uread(s,0x08000100)==0x31822644
- uwrite(mut s,0x8010000,0x4b000002);uwrite(mut s,0x8010000,0x78000000)
- uwrite(mut s,0x8010000,0xd2000000);uwrite(mut s,0x8010000,0xf0000000)
+ uwrite(mut s,0x8010000,0x4b000002);portDone(mut s);uwrite(mut s,0x8010000,0x78000000);portDone(mut s)
+ uwrite(mut s,0x8010000,0xd2000000);portDone(mut s);uwrite(mut s,0x8010000,0xf0000000);portDone(mut s)
  assert uread(s,0x08000100)==0xffffffff
  s.store.pak=true
  s.pif[0]=35;s.pif[1]=1;s.pif[2]=3;s.pif[5]=78;s.pif[38]=254
@@ -233,7 +235,7 @@ test "N64 PAL and NTSC interrupt loops return from the guest exception vector" {
   upoke(mut s,0x400,0x1000ffff);upoke(mut s,0x404,0)
   upoke(mut s,0x180,0x26100001);upoke(mut s,0x184,0x3c08a440)
   upoke(mut s,0x188,0xad000010);upoke(mut s,0x18c,0x42000018)
-  s.cp[12]=0x401;s.mask=8
+  s.cp[12]=0x401;s.mask=8;s.io[128]=2
   for _ in 0..3 {ultraFrame(mut s)}
   assert s.r[16]==3 && s.irq==0 && !s.bad
   assert s.ticks==if pal {2812500u64} else {2343750}

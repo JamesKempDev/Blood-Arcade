@@ -102,8 +102,10 @@ priv fn uFixed(d:u64)->u64 {
   5 => 0xfe001fff
   6 => 0xffffffc0
   10 => 0x3fffff0000001f00
+  12 => 0x80000
   16 => 0xf0ff7ff0
   26 => 0xffffff00
+  29 => 0xffffffff
   _ => 0
  }
 }
@@ -270,8 +272,12 @@ priv fn umemory(mut s:Ultra,mut c:UFetch,kind:u64,start:u64,t:u64,y:u64,pc:u64,d
  if (kind==56 || kind==60) && !s.link {s.r[t]=0;return}
  let a=utlb(s,addr,writing)
  if (a&U_MISS)!=0 {uFault(mut s,addr,a,writing,pc,delay);return}
- // A watched place interrupts the program before anything happens.
- if (c.mode&16)!=0 && (s.cp[12]&6)==0 && (s.cp[18]&(if writing {1} else {2}))!=0 && ((a^s.cp[18])&0x1ffffff8)==0 {utrap(mut s,pc,delay,23);return}
+ // A watched place interrupts the program before anything happens, or once
+ // the handler of another exception is done.
+ if (c.mode&16)!=0 && (s.cp[18]&(if writing {1} else {2}))!=0 && ((a^s.cp[18])&0x1ffffff8)==0 {
+  if (s.cp[12]&6)==0 {utrap(mut s,pc,delay,23);return}
+  s.time.watched=true
+ }
  // The other order of bytes picks the mirrored place in its eight bytes.
  if (c.mode&32)!=0 {
   let turn=if kind==26 || kind==27 || kind==34 || kind==38 || kind==42 || kind==44 || kind==45 || kind==46 {7} else {7-align}
@@ -281,11 +287,15 @@ priv fn umemory(mut s:Ultra,mut c:UFetch,kind:u64,start:u64,t:u64,y:u64,pc:u64,d
  if kind==43 || kind==56 {uStore(mut s,mut c,addr,a,y);if kind==56 {s.r[t]=1};return}
  if kind==63 || kind==61 || kind==60 {
   let v=if kind==61 {fpRead(s,t,true)} else {y}
+  // The chips only take the first half.
+  if (a&0xffffffff)>=8388608 {uStore(mut s,mut c,addr,a,v>>32);if kind==60 {s.r[t]=1};return}
   uStore(mut s,mut c,addr,a,v>>32);uStoreNext(mut s,mut c,addr+4,a+4,v)
   if kind==60 {s.r[t]=1}
   return
  }
  if kind==57 {let value=fpRead(s,t,false);uStore(mut s,mut c,addr,a,value);return}
+ // A byte or half a word reaches them with what stands beside it.
+ if (kind==40 || kind==41) && (a&0xffffffff)>=8388608 {uStore(mut s,mut c,addr,a,y<<(if kind==40 {shift} else {shift&16}));return}
  if kind==48 || kind==52 {s.link=true;s.cp[17]=(a&0xffffffff)>>4}
  // The long ones begin at their double word. A store past the caches does
  // not read first.
@@ -334,8 +344,9 @@ priv fn ustep(mut s:Ultra) {
 // One instruction page per frame-local cache, outside the serialized CPU.
 // Never memoize faults. TLB operations and EntryHi changes invalidate it.
 // k counts the cycles of a slice, queue is when the last waiting write is
-// done, quiet when a line on its way back has arrived, row the part of the memory that is open, and held the register that comes late.
-priv struct UFetch {timed:bool=false,beat:u64=0,k:u64=0,queue:u64=0,quiet:u64=0,row:u64=0,held:u64=0,
+// done, quiet when a line on its way back has arrived, rows the open part of every
+// megabyte of the memory, last until when the memory counts as busy, and held the register that comes late.
+priv struct UFetch {timed:bool=false,beat:u64=0,k:u64=0,queue:u64=0,quiet:u64=0,rows:[u64;8]=[0;8],last:u64=0,held:u64=0,
  mode:u64=0,wait:u64=1,tag:u64=0,base:u64=0,readTag:[u64;64]=[0;64],readBase:[u64;64]=[0;64],writeTag:[u64;64]=[0;64],writeBase:[u64;64]=[0;64],
  itag:[u32;512]=[0;512],code:[u32;4096]=[0;4096],dtag:[u32;512]=[0;512],data:[u32;2048]=[0;2048]}
 // What is remembered about pages holds for one kind of program only.
@@ -362,6 +373,10 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
  let delay=s.delay
  if (pc&3)!=0 {uBlame(mut s,pc);utrap(mut s,pc,delay,4);return}
  uKeep(s,mut cache)
+ if s.time.watched {
+  if (cache.mode&16)==0 {s.time.watched=false}
+  else if (s.cp[12]&6)==0 {s.time.watched=false;utrap(mut s,pc,delay,23);return}
+ }
  if cache.tag!=(pc>>12)+1 {
   let to=utlb(s,pc,false)
   if (to&U_MISS)!=0 {uFault(mut s,pc,to,false,pc,delay);return}
@@ -370,8 +385,8 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
  let turn=if (cache.mode&32)!=0 {4u64} else {0}
  let addr=cache.base|((pc&4095)^turn)
  let op:u64=0
- if (addr&0xffffffff)>=8388608 {uPayRead(mut cache,addr&0xffffffff);op=uread(s,addr&0xffffffff)}
- else if addr<U_HOT {uPayRead(mut cache,0);op=uram(s,addr)}
+ if (addr&0xffffffff)>=8388608 {uPayRead(mut cache,addr&0xffffffff,piWord(s,addr&0xffffffff));op=uread(s,addr&0xffffffff)}
+ else if addr<U_HOT {uPayRead(mut cache,0,0);op=uram(s,addr)}
  else {uHoldCode(mut s,mut cache,pc,addr&0xffffffff);op=cache.code[((pc^turn)>>2)&4095].to_u64()}
  s.opcode=op
  s.pc=s.next;s.next=s.next+4;s.delay=false
@@ -433,9 +448,9 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
   else if f==42 {s.r[d]=if signedU(x)<signedU(y) {1} else {0}}
   else if f==43 {s.r[d]=if x<y {1} else {0}}
   else if f==44 || f==45 {s.r[d]=x+y} else if f==46 || f==47 {s.r[d]=x-y}
-  else if f>=48 && f<=54 {
+  else if f>=48 && f<=54 && f!=53 {
    if f==49 && x>=y || f==51 && x<y || f==52 && x==y || f==54 && x!=y || f==48 && signedU(x)>=signedU(y) || f==50 && signedU(x)<signedU(y) {utrap(mut s,pc,delay,13)}
-  } else if f>=56 {
+  } else if f>=56 && (f&3)!=1 {
    let shift=h+if f>=60 {32} else {0}
    s.r[d]=if (f&3)==0 {y<<shift} else if (f&3)==2 {y>>shift} else {uasr(y,shift)}
   } else {uReserved(mut s,pc,delay)}
@@ -464,6 +479,9 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
   if (a==4 || a==5) && d==10 || a>=16 && (f==1 || f==2 || f==6) {uForget(mut cache)}
   if a==3 || a==7 || a>=9 && a<16 || a>=16 && f==16 {uReserved(mut s,pc,delay);return}
   s.time.half=if cache.k>0 {(cache.k-1)&1} else {0}
+  if cache.timed && cache.k>0 {s.ahead=(cache.k-1)/2}
+  // A write to the tag of a line takes a cycle more.
+  if (a==4 || a==5) && ((op>>11)&31)==28 {uPay(mut cache,1)}
   ucontrol(mut s,op)
   if a<2 {cache.held=b}
  }
@@ -473,11 +491,11 @@ priv fn uCachedStep(mut s:Ultra,mut cache:UFetch) {
  }
  else if kind==24 || kind==25 {s.r[b]=x+n}
  else if kind==18 {
-  // The second coprocessor is not there. Only the last number written to
-  // it can be read back.
+  // The second coprocessor is not there. A read shows the
+  // last number that was on the way from memory or to a control register.
   if (s.cp[12]&0x40000000)==0 {utrap(mut s,pc,delay,11);s.cp[13]|=0x20000000}
   else if a<3 {s.r[b]=if a==1 {s.latch} else {ux(s.latch)}}
-  else if a>=4 && a<7 {s.latch=y}
+  else if a>=4 && a<7 {}
   else {uReserved(mut s,pc,delay)}
  }
  else {umemory(mut s,mut cache,kind,x+n,b,y,pc,delay)}

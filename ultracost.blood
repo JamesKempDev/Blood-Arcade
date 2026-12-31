@@ -6,15 +6,19 @@ namespace orbit
 // UFetch.timed every instruction takes one, for tests that count them.
 // Lines of data, in half cycles. The memory works with the clock of the other
 // chips, three half cycles to a beat. A line of the row that is open takes 22
-// beats, another 26. Before a store there are three more. With an old line
+// beats, another 26, and one more if the memory had nothing to do for a while. Before a store there are three more. With an old line
 // that was changed the memory is busy for 47.
 priv const U_LINE:u64=66
 priv const U_LINE_FAR:u64=78
+priv const U_LINE_FIRST:u64=3
 priv const U_LINE_STORE:u64=9
 priv const U_LINE_OLD:u64=141
 priv const U_BACK:u64=21
+priv const U_IDLE:u64=16
+priv const U_WAIT:u64=25
+priv const U_TURN:u64=11
 priv const U_CODE_LINE:u64=44
-priv const U_POST:u64=15
+priv const U_POST:u64=16
 @inline
 priv fn uPay(mut c:UFetch,n:u64) {if c.timed {c.k+=n}}
 // Memory first takes what is left in the write buffer.
@@ -23,22 +27,33 @@ priv fn uPayLine(mut c:UFetch,p:u64,storing:bool,changed:bool) {
  if !c.timed {return}
  uDrain(mut c)
  if c.quiet>c.k {c.k=c.quiet}
- let row=1+(p>>11)
+ let near=uOpen(mut c,p) && !changed
  let at=(2*(c.beat+c.k)+2)/3*3
- let n=if row==c.row && !changed {U_LINE} else {U_LINE_FAR}
+ let n=if near {U_LINE} else {U_LINE_FAR}
+ if c.k>c.last {n+=U_LINE_FIRST}
  if storing {n+=U_LINE_STORE}
- c.row=row
  c.k=(at+n+1)/2-c.beat
+ c.last=c.k+U_IDLE
  // The old line leaves after the new one has come, while the program goes on.
  if changed {c.quiet=(at+U_LINE_OLD)/2-c.beat}
 }
 // A changed line that a CACHE instruction sends back. One is under way while
 // the program goes on, and a second one may wait.
-priv fn uPayBack(mut c:UFetch) {
+priv fn uPayBack(mut c:UFetch,p:u64) {
  if !c.timed {return}
  uDrain(mut c)
- if c.quiet>c.k+U_BACK {c.k=c.quiet-U_BACK}
- c.quiet=(if c.quiet>c.k {c.quiet} else {c.k})+U_BACK
+ if c.quiet>c.k+U_WAIT {c.k=c.quiet-U_WAIT}
+ let near=uOpen(mut c,p)
+ c.quiet=if c.quiet>c.k {c.quiet+U_BACK+(if near {0} else {U_TURN})} else {c.k+U_BACK}
+ c.k+=4;c.last=c.quiet+U_IDLE
+}
+// Every megabyte keeps two kilobytes at hand. Another part has to be opened.
+priv fn uOpen(mut c:UFetch,p:u64)->bool {
+ let bank=(p>>20)&7
+ let row=1+(p>>11)
+ let same=c.rows[bank]==row
+ c.rows[bank]=row
+ same
 }
 priv fn uPayCode(mut c:UFetch) {
  if !c.timed {return}
@@ -46,13 +61,13 @@ priv fn uPayCode(mut c:UFetch) {
  c.k+=U_CODE_LINE
 }
 // A read past the caches, by its place.
-priv fn uPayRead(mut c:UFetch,p:u64) {
+priv fn uPayRead(mut c:UFetch,p:u64,word:u64) {
  if !c.timed {return}
  uDrain(mut c)
- if p<0x3f00000 {c.row=1+(p>>11)}
+ if p<0x3f00000 {let _=uOpen(mut c,p);c.last=c.k+32+U_IDLE}
  // The other chips answer with their own clock, which has two beats to three
  // cycles.
- c.k+=if p<0x3f00000 {32} else if (p>>20)==0x43 {10} else if p<0x5000000 {21+(if (c.beat+c.k)%3==0 {1} else {0})} else if p<0x1fc00000 {213} else {2959}
+ c.k+=if p<0x3f00000 {if (c.beat+c.k)%3==1 {31} else {32}} else if (p>>20)==0x43 {if (c.beat+c.k)%3==1 {10} else {11}} else if p<0x5000000 {21+(if (c.beat+c.k)%3==0 {1} else {0})} else if p<0x1fc00000 || p>=0x1fd00000 {word} else {2959}
 }
 // A write past them. Four of them wait beside the processor.
 priv fn uPayWrite(mut c:UFetch) {
@@ -62,30 +77,40 @@ priv fn uPayWrite(mut c:UFetch) {
  if c.queue>c.k+4*U_POST {c.k=c.queue-4*U_POST}
 }
 // The CACHE instruction without the lines that it moves.
-priv fn uCacheCost(t:u64,hit:bool)->u64 {
- if (t&3)==0 || t==1 {6} else if t==13 {if hit {4} else {6}} else {5}
+priv fn uCacheCost(t:u64,hit:bool,changed:bool)->u64 {
+ match t {
+  5 => 5
+  13 => if hit {4} else {6}
+  16 => if hit {7} else {5}
+  17 | 21 => if hit {6} else {4}
+  // Sending a line back takes another four.
+  25 => if hit && changed {6} else {4}
+  24 => 5
+  _ => if (t&3)==0 || t==1 {6} else {5}
+ }
 }
-// Does the instruction read this register? Those from 32 on are the ones of
-// the floating point unit. The answer of a load is a cycle late for the next.
+// Does the instruction have to wait for what the one before it did? The
+// answer of a load comes a cycle late. The processor only compares the places
+// where an instruction can name registers, also if it writes to them or has
+// no use for them. Those from 32 on are the ones of the floating point unit.
+// U_STORED stands for a store, which keeps the data cache for another cycle.
+priv const U_STORED:u64=64
 priv fn uNeeds(op:u64,held:u64)->bool {
  let kind=op>>26
  let a=(op>>21)&31
  let b=(op>>16)&31
+ if held==U_STORED {return (kind==26 || kind==27 || kind>=32) && kind!=47}
+ let whole=kind==49 || kind==53 || kind==57 || kind==61
  if held>=32 {
   let h=held-32
-  if kind==57 || kind==61 {return b==h}
+  if whole {return b==h}
   if kind!=17 {return false}
   let f=op&63
   return (a<2 || a>=16) && ((op>>11)&31)==h || a>=16 && (f<4 || f>=48) && b==h
  }
- if kind==0 {
-  let f=op&63
-  if f<4 || f>=56 {return b==held}
-  return f!=16 && f!=18 && (a==held || b==held)
- }
- if kind==2 || kind==3 || kind==15 {return false}
- if kind==16 || kind==17 {return a>=4 && a<7 && b==held}
- a==held || b==held && (kind==4 || kind==5 || kind==20 || kind==21 || kind==26 || kind==27 || kind==34 || kind==38 || kind>=40 && kind<=46 || kind==56 || kind==60 || kind==63)
+ if kind==2 || kind==3 {return false}
+ if kind==16 || kind==17 {return a<8 && b==held}
+ a==held || b==held && kind!=1 && kind!=47 && !whole
 }
 @inline
 priv fn uWait(mut c:UFetch,op:u64) {
