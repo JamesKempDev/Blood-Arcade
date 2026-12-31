@@ -611,3 +611,18 @@ test "N64 startup program leaves pieces of itself across the memory" {
  assert s.ram[0x2fb1f4/4]==0xad000010 && s.ram[0x2fe1c0/4]==0xad000014
  assert s.ram[(0x2fb1f0+23*0xff0+4)/4]==9 && s.ram[(0x2fb1f0+24*0xff0)/4]==0
 }
+test "N64 startup program adds up the first part of the game" {
+ let s=Ultra{rom:Vec.filled<u8>(4096,0),ram:Vec.filled<u32>(8192,0)}
+ s.rsp.v=Vec.filled<i32>(256,0);s.rsp.acc=Vec.filled<i64>(8,0)
+ s.rom[0]=0x80;s.rom[1]=0x37;s.rom[15]=7
+ let total:u64=0
+ for i in 0..1024 {let x=(i*2654435761+977)&0xffffffff;s.ram[256+i]=x.to_u32();total+=(x>>16)+(x&65535)}
+ // Neither of these belongs to it.
+ s.ram[255]=5;s.ram[1280]=5
+ uAddUp(mut s)
+ assert s.rsp.v[96]==0x8037 && s.rsp.v[103]==7
+ assert s.rsp.v[112]==(s.ram[256]>>16).to_i32() && s.rsp.v[119]==(s.ram[259]&65535).to_i32()
+ // A game joins the eight sums into one with three additions.
+ spMathAll(mut s.rsp,0x4a6d6b54);spMathAll(mut s.rsp,0x4acd6b54);spMathAll(mut s.rsp,0x4b8d6b54)
+ assert s.rsp.v[104].to_u64()==total&65535
+}

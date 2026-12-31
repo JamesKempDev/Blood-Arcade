@@ -70,6 +70,19 @@ priv fn uLeave(mut s:Ultra,chip:u64) {
 priv fn uScatter(mut s:Ultra) {
  for i in 0..24 {for j in 0..2 {s.ram[(0x2fb1f0+i*0xff0)/4+j]=ngLong(s.rom,0x738+i*8+j*4).to_u32()}}
 }
+priv fn uLow(m:Vec<u32>,a:u64)->u64 {(m[a>>2].to_u64()>>(16-(a&2)*8))&65535}
+// The same startup program lets the signal processor add up the first four
+// kilobytes of the game and leaves the eight sums in its registers. Some
+// games compare them with their own number before their first task.
+priv fn uAddUp(mut s:Ultra) {
+ for lane in 0..8 {
+  let sum:u64=0
+  for i in 0..256 {sum+=uLow(s.ram,0x400+16*i+2*lane)}
+  s.rsp.v[12*8+lane]=((s.rom[2*lane].to_u64()<<8)|s.rom[2*lane+1].to_u64()).to_i32()
+  s.rsp.v[13*8+lane]=(sum&65535).to_i32()
+  s.rsp.v[14*8+lane]=uLow(s.ram,0x400+2*lane).to_i32()
+ }
+}
 priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  let order=ultraOrder(data)
  if order>3 {return false}
@@ -119,6 +132,7 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  for i in 0..if words>262144 {262144} else {words} {
   s.ram[((dest>>2)+i)&0x1fffff]=ngLong(s.rom,4096+i*4).to_u32()
  }
+ if chip==0x91 {uAddUp(mut s)}
  // The startup program sets the clock to zero, prepares the memory, copies
  // a megabyte and adds it up, which takes about a third of a second. Some
  // games wait until half a second has passed, and do so badly.

@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.12 for Windows x64
+# Blood Arcade 0.21.7.13 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -167,6 +167,8 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 2. Start with the defaults. Arrows control the D-pad, WASD the stick, X and Z the A and B buttons, Shift the Z trigger, Enter Start and Q / E the shoulders. The number keys 1–4 are C Up, Down, Left and Right. **F6** remaps them. On a controller use the left stick or D-pad, A, B, Start and the left trigger for Z.
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. The EEPROM size is chosen for you, but can be changed. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
+
+**0.21.7.13 Jet Force Gemini**. The game starts and plays. It stopped for good in its first scene, because it looks for something the console leaves behind when it is switched on, and damages itself on purpose if that is missing. If you have a save from an older version, use Details → Restart.
 
 **0.21.7.12 higher resolution and console speed**. Two extras for Nintendo 64 games, both switched off at the start and kept for each game. **Graphics (F4) → Resolution** draws the picture with two, three or four times the lines and dots, up to 1280 by 960. Shapes get finer edges and textures are smoother, without the console's colour pattern. The game itself, its saves and exact graphics at the original size stay as they are. It uses exact graphics and takes far more computing time, so start with 2x. Text and flat pictures only hold what the game drew, and pictures that a game computes itself stay as coarse as they were. **Setup (F7) → Console speed** lets the console work 1.5, 2 or 3 times as fast in the same time, so that games which slowed down on the real console can run smoother. Music and clocks keep their pace. A game may not like it, so go back to 100% if something goes wrong.
 
