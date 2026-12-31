@@ -1,8 +1,57 @@
 # N64 performance and accuracy roadmap
 
-Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). This is the cross-agent plan for work after 0.21.7.20 (a456012). The 0.21.7.21 branch is `perf/accu64-investigation`. The next experiment is **0.21.7.22**. Check the current branch and upstream before changing anything. Preserve the old installation and any uncommitted work. Use a separate worktree and keep changes off main until the user requests a merge.
+Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). This is the cross-agent plan for work after 0.21.7.20 (a456012). The 0.21.7.21 branch is `perf/accu64-investigation`. The 0.21.7.22 branch is `perf/n64-memory-0.21.7.22`, based on 578f6a0. The next proposed experiment is **0.21.7.23**. Check the current branch and upstream before changing anything. Preserve the old installation and any uncommitted work. Use a separate worktree and keep changes off main until the user requests a merge.
 
 The target is 100% on every applicable default Accu64 test, with the best sustainable frame times we can get on real workloads. Keep all new work in Blood. Ask before adding any shader or other language. The existing graphics card path includes shader code. No test detection in emulation, timing values fitted to IDs, skips to boost scores, game patches, imported cores or changes to guest clock speed. The optional result reader lives outside the emulator.
+
+## 0.21.7.22 memory and rendering
+
+The serial filters in vClose now carry the original left tap and a single scratch row. They formerly cloned the whole frame for each enabled pass. The row buffer is shared within a call. It is released on return, so changing resolution, loading a state and switching cartridges need no cache invalidation. Scaled exact output uses a different path. A serial worker writes straight into s.pixels and clears dark margins, while parallel workers return one copy of each scanline and duplicate it during placement.
+
+These are pixel payload sizes from the code. They exclude allocator overhead, other buffers and any extra capacity.
+
+| Operation | 0.21.7.21 | 0.21.7.22 |
+| --- | ---: | ---: |
+| 320 × 240 normal graphics with all three filters, cumulative new scratch | 921,600 bytes | 1,280 bytes |
+| 640 × 480 scaled exact, serial output temporary | 1,228,800 bytes | 0 |
+| Same picture, worker output temporaries combined | 1,228,800 bytes | 614,400 bytes |
+| Gamma lookup with six active workers and no noise | 98,304 entries | 256 shared entries |
+| Gamma lookup with noise and six active workers | 98,304 entries | 16,384 shared entries |
+| Texture cache plus TMEM cloned per serial list part | 69,632 bytes plus metadata | 0 |
+| Widened command per triangle per worker or card packing pass | 64–352 bytes | 0 |
+
+The renderer still keeps independent texture state for concurrent workers. The owner takes back the first worker’s state after stores and larger-image copies finish. The CPU and GPU command packer both borrow the same 32-bit packet layout. No shader changes, CPU timing changes or new save fields. The normal filter mask, exact edge-repair buffers and worker colour/depth allocations still exist. Blood’s Windows profiler does not expose runtime allocation counts. A measured process peak includes cartridge loading and cannot isolate these buffers.
+
+Validation passed 417 Windows release tests including 12 generated reference pictures from 0.21.7.21. Check and lint passed. All 16 demos matched at 120 frames. On the RTX 4080 Laptop GPU all 40 generated comparisons reported zero differing dots. Both Accu64 runs reproduced every previous row, status, value, timing bound and completion frame. The full ledger below still applies. The expanded score stays at 73.64%.
+
+### Comparison protocol
+
+The reference executable matched the installed 0.21.7.21 hash. Run both versions on the same PC in pairs. Alternate which version starts first. Each executable has its own profile from the same 14 loadable inputs and generated scenes. The out-of-range input was omitted. No guest clock, shader or threading settings changed. Cases A, B and C are the same private cold boots as below, identified by the original whole-run checksums. Time 600 frames after 60 warmup frames. Exclude the initial Ion Run pair that overlapped auxiliary compiler profiling and replace it with a clean pair. No game input, saves or Drive connection are required for the generated demo.
+
+A third, separately profiled build isolated the video changes. In a single serial parts pass, VI time in microseconds for 0.21.7.21 / video changes only / all changes was 3048 / 2537 / 2619 for A, 1475 / 1220 / 1239 for B and 1447 / 1140 / 1148 for C. Deferred rendering time in the same order was 2693 / 2584 / 2578, 5660 / 5716 / 5814 and 2120 / 2075 / 2071. These single samples support a smaller VI cost. They do not establish an independent speed gain for triangle decoding. Keep the packet and draw-state changes for the removed allocations and copies. Further work on job pools or texture-page deduplication needs independent measurements and aliasing tests.
+
+### Paired results
+
+Read each pair as 0.21.7.21 → 0.21.7.22. Each timing and process peak is the median of three run-level measurements per version. The last column sums missed budgets over 1,800 measured frames per version. Compare these side by side, since system load differs from the original run below.
+
+| Case | Mode | Mean µs | p95 µs | Peak KiB | Frames over budget |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Ion Run | quick | 1757 → 1743 | 2036 → 2032 | 24148 → 24116 | 0 → 0 |
+| Ion Run | exact | 1995 → 1922 | 2323 → 2195 | 24544 → 24508 | 0 → 0 |
+| Ion Run | crew | 1931 → 1973 | 2152 → 2213 | 26656 → 26628 | 0 → 0 |
+| A | quick | 3501 → 3333 | 7106 → 6889 | 56880 → 56832 | 0 → 0 |
+| A | exact | 5842 → 5490 | 9706 → 9305 | 59704 → 59528 | 1 → 2 |
+| A | crew | 2428 → 2409 | 4174 → 4209 | 62164 → 61676 | 0 → 0 |
+| B | quick | 8047 → 7894 | 17412 → 17153 | 57708 → 57700 | 216 → 188 |
+| B | exact | 11282 → 10982 | 18408 → 18183 | 59612 → 58404 | 233 → 217 |
+| B | crew | 6746 → 6719 | 9517 → 9651 | 61360 → 60992 | 3 → 3 |
+| C | quick | 4620 → 4448 | 12002 → 11985 | 106232 → 106224 | 2 → 1 |
+| C | exact | 6316 → 6019 | 11666 → 11307 | 106228 → 106228 | 0 → 0 |
+| C | crew | 4223 → 4228 | 7221 → 7228 | 106228 → 106228 | 0 → 0 |
+
+Across A, B and C, serial exact mean frame time improved by 6.0%, 2.7% and 4.7%. Quick means also fell. Crew means were within 1% for those inputs, with slightly higher p95 in each. Ion Run crew mean rose 2.2%. No general parallel speedup is established. Serial exact peak working set fell by 1,208 KiB for B and stayed flat for C. Three runs cannot resolve small differences reliably. Investigate worker scheduling and the cost of duplicating rows during placement before changing the worker count.
+
+All 100 reports matched the corresponding 0.21.7.21 picture and audio hashes, skips, short frames, trims and reserved-instruction counts. This includes diagnostic passes, the intermediate VI build, the excluded initial demo runs and the control that stalls. The latter still has 424 short frames and is excluded from performance results. No sustained gameplay or listening test was performed.
 
 ## Reproduce 0.21.7.21
 
@@ -151,9 +200,9 @@ Treat these versions as proposed experiments. Follow the measurements and give u
 
 Longer term, consider a Blood-written native block compiler only after profiling demonstrates sufficient CPU cost. Retain a reference interpreter. Cover exceptions, delay slots, self-modifying code, TLB changes and guest cache visibility before enabling it.
 
-## How to start the next change
+## Follow-up work on memory and rendering
 
-1. Read ultradp.blood, especially vOpen, vClose and the filter passes. Count full-frame copies and scratch bytes by size. First trial a pair of private reusable buffers. Keep them out of snapshots and rewind history. Test resolution changes and reset between games.
+1. Keep the single-row scratch design in vClose. Profile xDrawList colour and depth buffers and largePart texture pages separately before pooling them. Track lifetimes through xStore and largeKeep. Avoid sharing writable memory between workers or capturing scratch in snapshots.
 2. Check the phase breakdown on the same private cases and the generated demo. A lower peak working set alone cannot establish fewer allocations. Measure copies before claiming a cause. Preserve the serial path and test the worker path too.
 3. Validate every performance change against the original and expanded reports, both graphics modes, all demos and full-run picture and audio checksums for the same mode. Check the new run actually finished. Preserve older runs privately before launching another.
 4. For accuracy changes, build a minimal generated fixture and record the hardware evidence and intentional differences. Recheck nearby passing cases and previously sensitive IDs 399, 964, 1146 and 2525. Do not rebaseline a discrepancy merely because it is repeatable.

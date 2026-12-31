@@ -229,7 +229,7 @@ priv fn ultraVideo(mut s:Ultra) {
  if largeVideo(mut s) {return}
  let v=vOpen(mut s)
  if !v.on {return}
- if v.screen {vPlace(mut s,v.padTop*v.outW,vStretch(s.ram,s.hidden,v,0,v.lines));return}
+ if v.screen {vStretch(s.ram,s.hidden,v,0,v.lines,vBright(v),mut s.pixels,true);return}
  if v.exact {vPlace(mut s,v.padTop*v.outW,vRows(s.ram,s.hidden,v,v.padTop,v.padEnd))}
  vClose(mut s,v)
 }
@@ -246,13 +246,25 @@ priv fn ultraVideoCrew(mut s:Ultra) needs {std.tasks.Tasks} {
   let tall=if v.screen {v.lines} else {v.padEnd-v.padTop}
   let lots:Vec<u64> = []
   for i in 0..n {lots.push(i)}
+  let bright=vBright(v)
   let all=std.tasks.par_map(lots,|k| {
    let from=first+tall*k/n
    let to=first+tall*(k+1)/n
-   if v.screen {vStretch(s.ram,s.hidden,v,from,to)} else {vRows(s.ram,s.hidden,v,from,to)}
+   if v.screen {
+    let part=Vec.filled<u32>((to-from)*640,0xff000000)
+    vStretch(s.ram,s.hidden,v,from,to,bright,mut part,false)
+    part
+   } else {vRows(s.ram,s.hidden,v,from,to)}
   })
   let at=v.padTop*v.outW
-  for part in all {vPlace(mut s,at,part);at+=part.len()}
+  for part in all {
+   if v.screen {
+    for y in 0..part.len()/640 {
+     for x in 0..640 {let c=part[y*640+x];s.pixels[at+x]=c;s.pixels[at+640+x]=c}
+     at+=1280
+    }
+   } else {vPlace(mut s,at,part);at+=part.len()}
+  }
  }
  if v.screen {return}
  vClose(mut s,v)
@@ -413,23 +425,25 @@ priv fn vClose(mut s:Ultra,show:VShow) {
   }
  }
  // VI dither filter smooths adjacent 5-bit dithered steps while keeping edges sharp.
+ let copy=Vec.new<u32>()
  if !exact && fmt==2 && (s.io[128]&0x10000)!=0 {
-  let copy=s.pixels.clone()
+  copy=Vec.filled<u32>(outW,0)
   for y in padTop..padEnd {
    let row=y*outW
+   for x in 0..outW {copy[x]=s.pixels[row+x]}
    // Eight pixels at a time, and the rest one by one.
    let done=1u64
    while done+8<=outW-1 {
-    let c=std.simd.u32x8.load_slice(copy,row+done)
-    let l=std.simd.u32x8.load_slice(copy,row+done-1)
-    let r=std.simd.u32x8.load_slice(copy,row+done+1)
+    let c=std.simd.u32x8.load_slice(copy,done)
+    let l=std.simd.u32x8.load_slice(copy,done-1)
+    let r=std.simd.u32x8.load_slice(copy,done+1)
     std.simd.u32x8.store_slice(vSmooth(c,l,r),mut s.pixels,row+done)
     done+=8
    }
    for x in done..outW-1 {
-    let c=copy[row+x].to_u64()
-    let l=copy[row+x-1].to_u64()
-    let r=copy[row+x+1].to_u64()
+    let c=copy[x].to_u64()
+    let l=copy[x-1].to_u64()
+    let r=copy[x+1].to_u64()
     let out:u64=0xff000000
     for j in 0..3 {
      let k=j*8
@@ -445,37 +459,37 @@ priv fn vClose(mut s:Ultra,show:VShow) {
  }
  // VI divot filter removes 1-pixel polygon-seam pinholes using a 3-tap horizontal median.
  if edgeAA && (s.io[128]&0x10)!=0 {
-  let copy=s.pixels.clone()
   for y in padTop..padEnd {
    let row=y*outW
+   let left=s.pixels[row]
    for x in 1..outW-1 {
-    if edges[row+x-1]==0 && edges[row+x]==0 && edges[row+x+1]==0 {continue}
-    let l=copy[row+x-1].to_u64()
-    let c=copy[row+x].to_u64()
-    let r=copy[row+x+1].to_u64()
-    let out:u64=0xff000000
-    for j in 0..3 {
-     let k=j*8
-     let a=(l>>k)&255;let b=(c>>k)&255;let d=(r>>k)&255
-     let med=if a<=b {if b<=d {b} else if a<=d {d} else {a}} else {if a<=d {a} else if b<=d {d} else {b}}
-     out|=med<<k
+    let at=row+x
+    let c=s.pixels[at]
+    if edges[at-1]!=0 || edges[at]!=0 || edges[at+1]!=0 {
+     s.pixels[at]=vMiddle(left.to_u64(),c.to_u64(),s.pixels[at+1].to_u64()).to_u32()
     }
-    s.pixels[row+x]=out.to_u32()
+    left=c
    }
   }
  }
  // VI silhouette AA softens pixels marked with partial coverage (RGBA5551 bit 0 == 0).
  if edgeAA && padEnd>padTop+2 {
-  let copy=s.pixels.clone()
+  // Retain the unfiltered row above and replace each tap after its last read.
+  if copy.is_empty() {copy=Vec.filled<u32>(outW,0)}
+  for x in 0..outW {copy[x]=s.pixels[padTop*outW+x]}
   for y in padTop+1..padEnd-1 {
    let row=y*outW
+   let left=s.pixels[row]
    for x in 1..outW-1 {
+    let here=s.pixels[row+x]
+    let u=copy[x].to_u64()
+    copy[x]=here
+    let l=left.to_u64()
+    left=here
     if edges[row+x]==0 {continue}
-    let c=copy[row+x].to_u64()
-    let l=copy[row+x-1].to_u64()
-    let r=copy[row+x+1].to_u64()
-    let u=copy[row-outW+x].to_u64()
-    let d=copy[row+outW+x].to_u64()
+    let c=here.to_u64()
+    let r=s.pixels[row+x+1].to_u64()
+    let d=s.pixels[row+outW+x].to_u64()
     let out:u64=0xff000000
     for j in 0..3 {
      let k=j*8
