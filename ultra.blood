@@ -85,7 +85,7 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  // No system ROM or third party startup program is needed.
  // Some games look for what it leaves in the memory of the signal processor
  // and at the bottom of the main memory, and misbehave if it is missing.
- let left:u32=if chip==0x78 {0xffffffff} else if chip==0x91 {0xa4002000} else {0}
+ let left:u32=if chip==0x78 || chip==0x85 {0xffffffff} else if chip==0x91 {0xa4002000} else {0}
  for i in 0..2048 {s.sp[i]=left}
  uLeave(mut s,chip);s.time.fresh=true
  if chip==0x78 {s.sp[1024]=6103;s.ram[0xc4]=6103}
@@ -97,7 +97,11 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
   // ends in seven zeros. Of register 5 only the upper digits are known.
   s.rsp.r[4]=ngLong(s.rom,64);s.rsp.r[5]=0x4c000;s.rsp.r[6]=0x25290004;s.rsp.r[11]=0x3d8
  }
- if chip==0x85 {s.ram[0xc4]=6106}
+ if chip==0x85 {
+  // This startup program is enciphered, so uLeave only moves noise. These are
+  // the places games look at. The number really is 6104 and not 6106.
+  s.sp[1024]=6104;s.ram[0xc4]=6104;s.ram[0x59]=0x1ec6021
+ }
  let words=(s.rom.len()-4096)/4
  for i in 0..if words>262144 {262144} else {words} {
   s.ram[((dest>>2)+i)&0x1fffff]=ngLong(s.rom,4096+i*4).to_u32()

@@ -159,11 +159,15 @@ priv fn tTexel(dp:UltraDp,g:UDraw,t:UTile,x:u64,y:u64)->u64 {
   return (rgbUltra(c)<<8)|((c&1)*255)
  }
  let n=if depth==1 {hi} else {(hi>>((1-(x&1))*4))&15}
- if fmt==2 || (dp.other&0x8000)!=0 {
-  let c=uColour(g,if depth==1 {n} else {((t.flags>>20)&15)*16+n})
+ let index=if depth==1 {n} else {((t.flags>>20)&15)*16+n}
+ if (dp.other&0x8000)!=0 {
+  let c=uColour(g,index)
   if (dp.other&0xc000)==0xc000 {return (c>>8)*0x01010100+(c&255)}
   return (rgbUltra(c)<<8)|((c&1)*255)
  }
+ // With the palette switched off the number itself passes through. Games
+ // copy pictures that way, into a picture of one byte a pixel.
+ if fmt==2 {return index*0x01010101}
  if fmt==3 {
   if depth==1 {return (n>>4)*0x11111100+(n&15)*17}
   return ((n>>1)*255/7)*0x01010100+(n&1)*255

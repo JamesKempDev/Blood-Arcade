@@ -340,7 +340,7 @@ test "N64 palette loads honour both source coordinates and retain separate CI ba
  let s=Ultra{}
  assert loadUltra(mut s,ultraDemo())
  let g=uDrawState()
- g.loaded=true
+ g.loaded=true;s.dp.other=0x8000
  s.dp.texture=0x8100;s.dp.pitch=1
  g.tiles[7].desc=256+16
  g.tiles[0].desc=2<<21
@@ -1525,7 +1525,7 @@ test "N64 lists change to the sprite program and back" {
   let half=if older==1 {0xb4000000u64} else {0xe1000000}
   let change=if older==1 {0xaf000000u64} else {0xdd000000}
   let both=if older==1 {0xc3000000u64} else {0x07000000}
-  let matrix=if older==1 {0x05000017u64} else {0xdc000017}
+  let matrix=if older==1 {0x05170000u64} else {0xdc170000}
   let still=if older==1 {0x04000017u64} else {0x02000017}
   let moved=if older==1 {0xb2000017u64} else {0xda000017}
   let final=if older==1 {0xb8000000u64} else {0xdf000000}
@@ -1546,6 +1546,13 @@ test "N64 lists change to the sprite program and back" {
   // Turned: x=100-(20+row), y=50+10+column.
   assert uhalf(s,0x100000+2*(320*60+79))==dot[0] && uhalf(s,0x100000+2*(320*67+79))==dot[3] && uhalf(s,0x100000+2*(320*60+76))==dot[3]
   // Moved and doubled by the base scale: 100+20, 50+40, 16 by 8.
+  // The short command only moves and scales, and leaves the turn alone.
+  let place=if older==1 {0x05070002u64} else {0xdc070002}
+  let again=[half,if older==1 {0x32000} else {0x30000},change,0x500000,both|47,0x41000,matrix,0x42000,place,0x42040,still,0x41018,final,0]
+  for i in 0..again.len() {upoke(mut s,0x44000+4*i,again[i])}
+  upoke(mut s,0x42040,(400<<16)|400);upoke(mut s,0x42044,(1024<<16)|1024)
+  uDisplay(mut s,0x44000,if older==1 {1} else {2})
+  assert uhalf(s,0x100000+2*(320*110+79))==dot[0]
   assert uhalf(s,0x100000+2*(320*90+120))==dot[0] && uhalf(s,0x100000+2*(320*97+135))==dot[0] && uhalf(s,0x100000+2*(320*90+136))==0
  }
 }
@@ -1742,7 +1749,8 @@ test "N64 security chips decide where the program starts" {
   assert loadUltra(mut s,rom)
   assert s.pc==ux(entry) && s.r[22]==[0x78u64,0x85,0x3f][i]
   assert uram(s,entry&0x7fffff)==first
-  assert uram(s,0x310)==[6103u64,6106,0][i] && s.sp[1024].to_u64()==[6103u64,0,0][i]
+  assert uram(s,0x310)==[6103u64,6104,0][i] && s.sp[1024].to_u64()==[6103u64,6104,0][i]
+  assert s.sp[0].to_u64()==[0xffffffffu64,0xffffffff,0][i] && (i!=1 || uram(s,0x164)==0x1ec6021)
   for f in 0..4 {ultraFrame(mut s)}
   assert !s.bad && s.metrics.reserved==0
  }
