@@ -40,7 +40,8 @@ priv fn uWindow(mode:u64,a:u64)->u64 {
   if level!=0 {return 3}
   return if part==3 {0} else if part==1 || (mode&8)!=0 {2} else {1}
  }
- if (mode&1)==0 {return 3}
+ // A crooked address of 32 bits is looked up as it stands.
+ if (mode&1)==0 {return 0}
  let rest=a&0x3fffffffffffffff
  match a>>62 {
   0 => if rest<0x10000000000 {0} else {3}
@@ -49,17 +50,20 @@ priv fn uWindow(mode:u64,a:u64)->u64 {
   _ => if level==0 && rest<0xff80000000 {0} else {3}
  }
 }
-priv fn uSpill(mut s:Ultra,mut c:UFetch,line:u64) {
+// The place that a line of data belongs to.
+priv fn uTagged(tag:u64,line:u64)->u64 {(tag&0xfffff000)|((line&255)<<4)}
+// Gives back whether the line had been changed.
+priv fn uSpill(mut s:Ultra,mut c:UFetch,line:u64)->bool {
  let tag=c.dtag[line].to_u64()
- if (tag&3)!=3 {return}
- let to=(tag&0xfffff000)|((line&255)<<4)
- if to<8388608 {for i in 0..4 {s.ram[(to>>2)+i]=c.data[line*4+i]}}
+ if (tag&3)!=3 {return false}
+ let to=uTagged(tag,line)
+ if to<8388608 {for i in 0..4 {s.ram[(to>>2)+i]=c.data[line*4+i];uBare(mut s,to+4*i)}}
  c.dtag[line]=(tag&0xfffffffd).to_u32()
- uPay(mut c,U_DIRTY)
+ true
 }
-priv fn uFillData(mut s:Ultra,mut c:UFetch,line:u64,p:u64) {
- uPayLine(mut c)
- uSpill(mut s,mut c,line)
+priv fn uFillData(mut s:Ultra,mut c:UFetch,line:u64,p:u64,storing:bool) {
+ let changed=uSpill(mut s,mut c,line)
+ uPayLine(mut c,p,storing,changed)
  let from=(p&0x7ffff0)>>2
  for i in 0..4 {c.data[line*4+i]=s.ram[from+i]}
  c.dtag[line]=((p&0xfffff000)|1).to_u32()
@@ -89,25 +93,26 @@ priv fn uSetWord(mut s:Ultra,mut c:UFetch,at:u64,to:u64,v:u64) {
  if uHere(c,at,to) {
   c.data[(at>>2)&2047]=(v&0xffffffff).to_u32()
   c.dtag[(at>>4)&511]=((to&0xfffff000)|3).to_u32()
+  c.held=U_STORED
  } else {uSetFar(mut s,mut c,at,to,v)}
 }
 priv fn uGetFar(mut s:Ultra,mut c:UFetch,at:u64,to:u64)->u64 {
  let p=to&0xffffffff
- if to<U_HOT {uPayRead(mut c,p);return s.ram[p>>2].to_u64()}
+ if to<U_HOT {uPayRead(mut c,p,0);return s.ram[p>>2].to_u64()}
  let line=(at>>4)&511
- if ((c.dtag[line].to_u64()^(p|1))&0xfffff001)!=0 {uFillData(mut s,mut c,line,p)}
+ if ((c.dtag[line].to_u64()^(p|1))&0xfffff001)!=0 {uFillData(mut s,mut c,line,p,false)}
  c.data[(at>>2)&2047].to_u64()
 }
 priv fn uSetFar(mut s:Ultra,mut c:UFetch,at:u64,to:u64,v:u64) {
  let p=to&0xffffffff
  if to<U_HOT {
-  uPayWrite(mut c);s.ram[p>>2]=(v&0xffffffff).to_u32()
+  uPayWrite(mut c);s.ram[p>>2]=(v&0xffffffff).to_u32();uBare(mut s,p)
   if (s.time.again|s.time.pair)!=0 {uAgain(mut s,p,v)}
   return
  }
  let line=(at>>4)&511
  let want=(p&0xfffff000)|1
- if ((c.dtag[line].to_u64()^want)&0xfffff001)!=0 {uFillData(mut s,mut c,line,p)}
+ if ((c.dtag[line].to_u64()^want)&0xfffff001)!=0 {uFillData(mut s,mut c,line,p,true)}
  c.data[(at>>2)&2047]=(v&0xffffffff).to_u32()
  c.dtag[line]=(want|2).to_u32()
 }
@@ -120,7 +125,7 @@ priv fn uAgain(mut s:Ultra,p:u64,v:u64) {
  s.time.again=0;s.time.pair=0
  if n==0 || n>128 {return}
  s.time.pair=(p<<8)|n
- for at in p/4..(p+n+3)/4 {s.ram[at&0x1fffff]=(v&0xffffffff).to_u32()}
+ for at in p/4..(p+n+3)/4 {upoke(mut s,at*4,v)}
 }
 // The second half of eight bytes. They are written together, so that each
 // half fills every other word.
@@ -129,11 +134,11 @@ priv fn uAgainNext(mut s:Ultra,p:u64,v:u64) {
  let n=s.time.pair&255
  s.time.pair=0
  if p!=from+4 {return}
- for i in 0..(n+3)/4 {if (i&1)==1 {s.ram[(from/4+i)&0x1fffff]=(v&0xffffffff).to_u32()}}
+ for i in 0..(n+3)/4 {if (i&1)==1 {upoke(mut s,(from/4+i)*4,v)}}
 }
 // The same for any place, ports and cartridge included.
 priv fn uLoad(mut s:Ultra,mut c:UFetch,at:u64,to:u64)->u64 {
- if (to&0xffffffff)<8388608 {uGetWord(mut s,mut c,at,to)} else {uPayRead(mut c,to&0xffffffff);uread(s,to&0xffffffff)}
+ if (to&0xffffffff)<8388608 {uGetWord(mut s,mut c,at,to)} else {uPayRead(mut c,to&0xffffffff,piWord(s,to&0x1fffffff));uread(s,to&0xffffffff)}
 }
 priv fn uStore(mut s:Ultra,mut c:UFetch,at:u64,to:u64,v:u64) {
  if (to&0xffffffff)<8388608 {uSetWord(mut s,mut c,at,to,v)} else {uPayWrite(mut c);uwrite(mut s,to&0xffffffff,v)}
@@ -152,16 +157,16 @@ priv fn uCacheAt(mut s:Ultra,mut c:UFetch,t:u64,at:u64,to:u64) {
  if which>1 {return}
  let line=if which==0 {(at>>5)&511} else {(at>>4)&511}
  let tag=if which==0 {c.itag[line].to_u64()} else {c.dtag[line].to_u64()}
- uPay(mut c,uCacheCost(t,to>=U_HOT && ((tag^(to|1))&0xfffff001)==0))
+ uPay(mut c,uCacheCost(t,to>=U_HOT && ((tag^(to|1))&0xfffff001)==0,(tag&2)!=0))
  if act==0 {
   if which==0 {c.itag[line]=(tag&0xfffffffc).to_u32()}
-  else {uSpill(mut s,mut c,line);c.dtag[line]=(tag&0xfffffffc).to_u32()}
+  else {if uSpill(mut s,mut c,line) {uPayBack(mut c,uTagged(tag,line))};c.dtag[line]=(tag&0xfffffffe).to_u32()}
   return
  }
- if act==1 {s.cp[28]=((tag>>12)<<8)|((tag&1)<<7)|((tag&2)<<5);s.cp[29]=0;return}
+ if act==1 {s.cp[28]=((tag>>12)<<8)|(if (tag&1)==0 {0} else if which==0 {128} else {192});s.cp[29]=0;return}
  if act==2 {
   let v=(((s.cp[28]>>8)&0xfffff)<<12)|((s.cp[28]>>7)&1)
-  if which==0 {c.itag[line]=v.to_u32()} else {c.dtag[line]=(v|((s.cp[28]>>5)&2)).to_u32()}
+  if which==0 {c.itag[line]=v.to_u32()} else {c.dtag[line]=(v|(tag&2)).to_u32()}
   return
  }
  let p=to&0xffffffff
@@ -173,17 +178,18 @@ priv fn uCacheAt(mut s:Ultra,mut c:UFetch,t:u64,at:u64,to:u64) {
   else if act==5 {uFillCode(mut s,mut c,line,p)}
   else if act==6 && hit {for i in 0..8 {s.ram[((p&0x7fffe0)>>2)+i]=c.code[line*8+i]}}
  } else if act==3 {
-  if !hit {uSpill(mut s,mut c,line)}
-  c.dtag[line]=(want|2).to_u32()
+  // The line counts as changed only once something is written to it.
+  if !hit && uSpill(mut s,mut c,line) {uPayBack(mut c,uTagged(tag,line))}
+  c.dtag[line]=(want|(if hit {tag&2} else {0})).to_u32()
  } else if hit {
-  if act==5 || act==6 {uSpill(mut s,mut c,line)}
-  if act==4 || act==5 {c.dtag[line]=(want-1).to_u32()}
+  if (act==5 || act==6) && uSpill(mut s,mut c,line) {uPayBack(mut c,uTagged(tag,line))}
+  if act==4 || act==5 {c.dtag[line]=((want-1)|(tag&2)).to_u32()}
  }
 }
 // Everything that was changed goes to memory. For tests that look there.
 priv fn uFlush(mut s:Ultra) {
  let c=uTake(s)
- for i in 0..512 {uSpill(mut s,mut c,i)}
+ for i in 0..512 {let _=uSpill(mut s,mut c,i)}
  uGive(mut s,c)
 }
 priv fn uTake(s:Ultra)->UFetch {

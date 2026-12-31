@@ -22,7 +22,8 @@ priv fn uhalf(s:Ultra,a:u64)->u64 {(uram(s,a)>>((2-(a&2))*8))&65535}
 priv fn uputHalf(mut s:Ultra,a:u64,v:u64) {
  let n=(2-(a&2))*8
  let x=(uram(s,a)&(0xffffffff^(65535<<n)))|((v&65535)<<n)
- upoke(mut s,a,x)
+ s.ram[(a>>2)&0x1fffff]=x.to_u32()
+ if s.hidden.len()==4194304 {s.hidden[(a>>1)&0x3fffff]=0}
 }
 priv fn rgbaDither(v:u64,x:u64,y:u64,sel:u64)->u64 {
  if sel>=2 {return rgbaUltra(v)}

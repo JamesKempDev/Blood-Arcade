@@ -38,6 +38,10 @@ priv fn ionSky(x:u64,y:u64)->u64 {
  else {v=0x11182d}
  return (v<<8)|255
 }
+priv fn ionQuiet(mut c:Vec<u64>) {
+ let at=c.len()
+ c.push(0x8e680018);c.push(0x31080003);ionBranch(mut c,0x15000000,at)
+}
 pub fn ultraDemo()->Vec<u8> {
  let r=Vec.filled<u8>(524288,0)
  ngPutLong(mut r,0,0x80371240);ngPutLong(mut r,8,0x80000400)
@@ -63,7 +67,9 @@ pub fn ultraDemo()->Vec<u8> {
  ionLi(mut c,9,150);ionLi(mut c,10,0);ionLi(mut c,11,99);ionLi(mut c,12,0)
  let loopAt=c.len()
  // SI sends the command and receives both button bytes and stick axes.
- ionStore(mut c,19,0,0x3000);ionStore(mut c,19,16,0x1fc007c0);ionStore(mut c,19,4,0x1fc007c0)
+ // Each transfer has to end before the next may start.
+ ionStore(mut c,19,0,0x3000);ionStore(mut c,19,16,0x1fc007c0);ionQuiet(mut c)
+ ionStore(mut c,19,0,0x3000);ionStore(mut c,19,4,0x1fc007c0);ionQuiet(mut c)
  c.push(0x928d0003)
  c.push(0x31ae0001);c.push(0x000e7040);c.push(0x012e4821)
  c.push(0x31ae0002);c.push(0x012e4823)

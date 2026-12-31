@@ -1,0 +1,158 @@
+namespace orbit
+
+// The cartridge port. A transfer comes in pieces of up to 128 bytes, which
+// end at every 2 KB of the main memory. A program sees each piece as it
+// arrives. The rules for odd places and lengths and all times follow what
+// Accu64 measured on consoles.
+priv const PI_LEFT:u64=196
+priv const PI_LIVE:u64=0x100000000
+// The four numbers that a program sets for the speed of the cartridge, for
+// the game itself or for save chips and the disk drive.
+priv fn piSpeed(s:Ultra,cart:u64,which:u64)->u64 {
+ let second=cart>=0x5000000 && cart<0x6000000 || cart>=0x8000000 && cart<0x10000000
+ s.io[(if second {201u64} else {197})+which]&(if which<2 {255} else if which==2 {15} else {3})
+}
+// The startup program takes the speed from the first word of the cartridge.
+priv fn piHeader(mut s:Ultra) {
+ if s.rom.len()<4 {return}
+ let v=ngLong(s.rom,0)
+ s.io[197]=v&255;s.io[198]=(v>>8)&255;s.io[199]=(v>>16)&15;s.io[200]=(v>>20)&3
+}
+// Two bytes take this many cycles of the 62.5 MHz clock.
+priv fn piPair(s:Ultra,cart:u64)->u64 {piSpeed(s,cart,1)+piSpeed(s,cart,3)+2}
+// What a word costs the main processor, in its own cycles.
+priv fn piWord(s:Ultra,cart:u64)->u64 {63+3*(piSpeed(s,cart,0)+2*piSpeed(s,cart,1))/2}
+// A new page of the cartridge has to be named first.
+priv fn piOpens(s:Ultra,cart:u64,n:u64,first:bool)->u64 {
+ let page=1<<(piSpeed(s,cart,2)+2)
+ (cart+n-1)/page-cart/page+(if first || cart%page==0 {1} else {0})
+}
+priv fn piPiece(s:Ultra)->u64 {
+ let most=if s.time.piDone==0 || s.time.piShort {128-s.time.piSkip} else {128}
+ let room=2048-(s.time.piTo&2047)
+ uSooner(uSooner(most,room),s.time.piLeft)
+}
+priv fn piNext(mut s:Ultra) {
+ let n=piPiece(s)
+ let cart=s.time.piFrom
+ let first=s.time.piDone==0
+ let cycles=(n+1)/2*piPair(s,cart)+piOpens(s,cart,n,first)*(piSpeed(s,cart,0)+17)
+ let quarters=3*cycles+s.time.piRest
+ s.time.piRest=quarters&3
+ s.time.piNow=quarters/4+3+(17*n+127)/128+(if first {3} else {0})
+ s.io[PI_LEFT]=PI_LIVE+s.time.piNow
+}
+priv fn piStart(mut s:Ultra,v:u64,loads:bool) {
+ if (s.io[PI_LEFT]>>32)!=0 || s.time.io>0 {s.time.piFault=true;return}
+ let n=(v&0xffffff)+1
+ let to=s.io[192]&0xfffffe
+ let skip=to&7
+ let room=2048-(to&2047)
+ let first=uSooner(128-skip,room)
+ let short=first<=8
+ // Odd lengths are only rounded up from here on.
+ if n+(if short {0} else {2})>=first {n=(n+1)&0xfffffffffffffffe}
+ s.time.piLoads=loads;s.time.piTo=to;s.time.piFrom=s.io[193]&0xfffffffe
+ s.time.piSkip=skip;s.time.piShort=false;s.time.piHalf=short
+ s.time.piLeft=n;s.time.piDone=0;s.time.piRest=0
+ piNext(mut s)
+ s.time.piAt=uAhead(s)
+}
+// Memory that is not there swallows what it is sent.
+priv fn piPut(mut s:Ultra,at:u64,v:u64) {if at<8388608 {uput(mut s,at,v)}}
+priv fn piGet(s:Ultra,at:u64)->u64 {if at<8388608 {ubyte(s,at)} else {0}}
+priv fn piMove(mut s:Ultra) {
+ let n=piPiece(s)
+ let first=s.time.piDone==0
+ let to=s.time.piTo
+ let from=s.time.piFrom
+ let cart=from&0x1fffffff
+ let flash=s.store.flash && cart>=0x8000000 && cart<0x8020000
+ // The first piece loses its end if the place in memory is an odd one.
+ let lost=if first {s.time.piSkip} else {0}
+ let kept=if n>lost {n-lost} else {0}
+ if s.time.piLoads {
+  if flash {for j in 0..kept {let b=flashByte(s,2*(cart&65535)+s.time.piDone+j);piPut(mut s,to+j,b)}}
+  else {for j in 0..kept {let b=cartByte(s,cart+j);piPut(mut s,to+j,b)}}
+ } else if flash {
+  for j in 0..n {if s.time.piDone+j<128 {s.store.latch[s.time.piDone+j]=piGet(s,to+j).to_u8()}}
+ } else if cart>=0x8000000 && cart<0x8010000 {
+  for j in 0..n {s.save[(cart+j)&32767]=piGet(s,to+j).to_u8()}
+  s.dirty=true
+ }
+ s.time.piLeft-=n;s.time.piDone+=n
+ s.time.piFrom=(from+n+1)&0xfffffffe
+ let next=to+(if first && s.time.piLeft==0 && s.time.piLoads {kept} else {n})
+ // After a very short first piece the second one leaves the gap.
+ if s.time.piShort && s.time.piLeft>0 {next+=s.time.piSkip}
+ s.time.piShort=first && s.time.piHalf
+ if s.time.piLeft==0 {
+  next=(next+7)&0x1fffff8
+  s.io[192]=next&0xffffff;s.io[193]=s.time.piFrom
+  s.io[PI_LEFT]=0;s.irq|=16
+ }
+ s.time.piTo=next&0xffffff
+ if s.time.piLeft>0 {piNext(mut s)}
+}
+priv fn piElapsed(mut s:Ultra,n:u64) {
+ let left=n
+ for _ in 0..64 {
+  let pending=s.io[PI_LEFT]
+  if pending<PI_LIVE {return}
+  let due=pending&0xffffffff
+  if due>left {s.io[PI_LEFT]-=left;return}
+  left-=due
+  // Older saves had moved everything at the start.
+  if s.time.piLeft==0 {s.io[PI_LEFT]=0;s.irq|=16;return}
+  piMove(mut s)
+ }
+}
+// Where a transfer is just now. The page is named before the first two bytes.
+priv fn piCursor(s:Ultra,which:u64)->u64 {
+ if s.io[PI_LEFT]<PI_LIVE || s.time.piLeft==0 {return s.io[192+which]}
+ if which==0 {return s.time.piTo}
+ let cart=s.time.piFrom
+ let left=s.io[PI_LEFT]&0xffffffff
+ let gone=if s.time.piNow>left {s.time.piNow-left} else {0}
+ let open=piOpens(s,cart,piPiece(s),s.time.piDone==0)*(piSpeed(s,cart,0)+17)*3/4
+ if gone<=open {return cart}
+ (cart+2*uLeast((gone-open)*4/(3*piPair(s,cart)),(piPiece(s)+1)/2))&0xfffffffe
+}
+priv fn uLeast(a:u64,b:u64)->u64 {if a<b {a} else {b}}
+// The main processor writes to the cartridge and goes on. Until the word is
+// through, every read answers with it. A second word meanwhile is an error.
+priv fn piPost(mut s:Ultra,a:u64,v:u64) {
+ s.time.ioWord=v
+ if s.time.io>0 || (s.io[PI_LEFT]>>32)!=0 {s.time.piFault=true;return}
+ s.time.io=piWord(s,a)/2+3+uAhead(s)
+ if a==0x8010000 {flashCommand(mut s,v);return}
+ if a>=0x8000000 && a<0x8010000 {
+  for i in 0..4 {s.save[(a&32767)+i]=((v>>(24-8*i))&255).to_u8()}
+  s.dirty=true
+ }
+}
+priv fn piRead(s:Ultra,a:u64)->u64 {
+ if s.time.io>0 {return s.time.ioWord}
+ // Nobody answers, so the place that was asked for is still on the wires.
+ if a<0x8000000 || a>=0x8020000 && a-(if a>=0x10000000 {0x10000000u64} else {0})>=s.rom.len() {let h=a&65535;return (h<<16)|h}
+ (cartByte(s,a)<<24)|(cartByte(s,a+1)<<16)|(cartByte(s,a+2)<<8)|cartByte(s,a+3)
+}
+// Every chip only looks at the lowest digits of a place, so its ports come
+// again and again.
+priv fn uPort(a:u64)->u64 {
+ if a<0x4000000 || a>=0x4900000 {return a}
+ if a<0x4040000 {return a&0x4001fff}
+ if a<0x4080000 {return a&0x404001f}
+ if a<0x40c0000 {return a&0x4080007}
+ if a<0x4100000 {return a}
+ match (a>>20)&15 {
+  2 | 3 => a&0x4f0000f
+  4 | 6 => a&0x4f0003f
+  _ => a&0x4f0001f
+ }
+}
+// The memory's own registers answer while a program asks for them. Of these
+// only the kind of the chip is known here.
+priv fn uChipWord(s:Ultra,a:u64)->u64 {
+ if a>=0x3f00000 && a<0x4000000 && (s.time.mode&0x200)!=0 && (a&0x3ff)==0 {0xb4190010} else {0}
+}

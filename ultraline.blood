@@ -1,0 +1,116 @@
+namespace orbit
+
+// The picture output keeps what it reads for a line in two halves of sixteen
+// pieces of eight bytes. Every block that it fetches replaces only the pieces
+// that its mode needs, all others stay as they were, even over many pictures.
+// A program can look into this store and write to it through two registers.
+// It is followed from the moment a program first asks for it. The rules are
+// the ones measured in the documents of Accu64.
+@derive(std.Json)
+pub struct ULines {slots:Vec<u32> = [],high:u64=0,low:u64=0,extra:u64=0,row:u64=0,part:u64=0}
+
+priv fn lineSeek(mut s:Ultra,v:u64) {
+ if s.lines.slots.is_empty() {s.lines.slots=Vec.filled<u32>(128,0)}
+ s.io[142]=v&127
+}
+priv fn lineLook(s:Ultra)->u64 {
+ let i=s.io[142]&127
+ if s.lines.slots.len()==128 {s.lines.slots[i].to_u64()} else {0}
+}
+// Two words and a byte wait until the fourth place is written.
+priv fn lineStore(mut s:Ultra,v:u64) {
+ let i=s.io[142]&127
+ match i&3 {
+  0 => {s.lines.high=v}
+  1 => {s.lines.low=v}
+  2 => {s.lines.extra=v&255}
+  _ => {
+   if s.lines.slots.len()==128 {
+    let to=i&124
+    s.lines.slots[to]=s.lines.high.to_u32();s.lines.slots[to+1]=s.lines.low.to_u32()
+    s.lines.slots[to+2]=s.lines.extra.to_u32();s.lines.slots[to+3]=0
+   }
+  }
+ }
+}
+// The two extra bits of a half word.
+priv fn lineExtra(s:Ultra,at:u64,v:u64)->u64 {
+ if s.hidden.len()==4194304 {xBits(s.hidden,at,v)} else if (v&1)!=0 {3} else {0}
+}
+priv fn linePut(mut s:Ultra,bank:u64,first:u64,count:u64,from:u64) {
+ for j in 0..count {
+  let at=(from+8*j)&0x7ffff8
+  let to=4*(16*bank+((first+j)&15))
+  let a=s.ram[at>>2].to_u64()
+  let b=s.ram[(at>>2)+1].to_u64()
+  let extra=(lineExtra(s,at,a>>16)<<6)|(lineExtra(s,at+2,a&65535)<<4)|(lineExtra(s,at+4,b>>16)<<2)|lineExtra(s,at+6,b&65535)
+  s.lines.slots[to]=a.to_u32();s.lines.slots[to+1]=b.to_u32();s.lines.slots[to+2]=extra.to_u32();s.lines.slots[to+3]=0
+ }
+}
+// Whether every pixel of some pieces is covered in full.
+priv fn lineFull(s:Ultra,bank:u64,first:u64,wide:bool)->bool {
+ for j in 0..6 {
+  let at=4*(16*bank+((first+j)&15))
+  let a=s.lines.slots[at].to_u64()
+  let b=s.lines.slots[at+1].to_u64()
+  if wide {if (a&0xe0)!=0xe0 || (b&0xe0)!=0xe0 {return false}}
+  else if (a&b&0x10001)!=0x10001 || s.lines.slots[at+2]!=255 {return false}
+ }
+ true
+}
+// The whole of one line, as it ends.
+priv fn lineFetch(mut s:Ultra,y:u64) {
+ if s.lines.slots.is_empty() {return}
+ let top=((s.io[138]>>16)&1023)>>1
+ let end=(s.io[138]&1023)>>1
+ if (y&1)==0 || (y>>1)<top || (y>>1)>=end {return}
+ if (y>>1)==top {s.lines.row=s.io[129]&0xffffff;s.lines.part=(s.io[141]>>16)&1023}
+ let mode=(s.io[128]>>8)&3
+ let wide=(s.io[128]&3)==3
+ let size:u64=if wide {4} else {2}
+ let pitch=size*(s.io[130]&4095)
+ // Type 2 and 3 have pixels, and bit 11 keeps the store from being written.
+ if (s.io[128]&2)!=0 && (s.io[128]&2048)==0 {
+  let block:u64=if mode==3 {128} else if mode==2 {64} else {32}
+  let dots=block/size
+  let u=(s.io[140]>>16)&4095
+  let dx=s.io[140]&4095
+  let start=s.lines.row+(u>>10)*size
+  let base=start&0xfffff8
+  let phase=((start-base)/size)*1024+(u&1023)
+  let least=if dx<=512 {2*dots} else {dots}
+  let left=(s.io[137]>>16)&1023
+  let right=s.io[137]&1023
+  let last:u64=if left>=least && right>left && right-left+2>=least {1+((right-left+2-least)*dx+phase)/(1024*dots)} else {0}
+  let from=base
+  let below=(s.lines.part&1023)!=0
+  for k in 0..last+1 {
+   if k>=2 {
+    let edge=(k-1)*dots*1024-phase
+    if dx==0 || ((edge+dx-1)/dx)*dx-edge>=8192/size {continue}
+   }
+   let bank=1-(k&1)
+   let up=(from+0x1000000-pitch)&0xffffff
+   if mode==3 {linePut(mut s,bank,0,16,from)}
+   else if mode==2 {
+    linePut(mut s,bank,0,8,from)
+    if below {linePut(mut s,bank,8,8,from+pitch)}
+   } else {
+    let edges=mode==0
+    if mode==1 {
+     linePut(mut s,bank,15,6,(from+0xfffff8)&0xffffff)
+     if below {linePut(mut s,bank,7,6,(from+pitch+0xfffff8)&0xffffff)}
+     edges=!lineFull(s,bank,15,wide) || (below && !lineFull(s,bank,7,wide))
+    }
+    if edges {
+     linePut(mut s,bank,0,4,from);linePut(mut s,bank,4,4,up);linePut(mut s,bank,8,4,from+pitch)
+     if below {linePut(mut s,bank,12,4,from+2*pitch)}
+    }
+   }
+   from+=block
+  }
+ }
+ let step=(s.lines.part+(s.io[141]&4095))&4095
+ s.lines.row=(s.lines.row+(step>>10)*pitch)&0xffffff
+ s.lines.part=step&1023
+}

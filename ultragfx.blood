@@ -506,7 +506,7 @@ priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
  if work>=65536 {
   s.dpDelay=uQuick(s,if work>1200000 {1200000} else {work})
  } else {
-  s.dpDelay=0;s.irq|=32
+  s.dpDelay=0;dpTold(mut s)
  }
 }
 // Task identification is based on the microprogram's own data label.
