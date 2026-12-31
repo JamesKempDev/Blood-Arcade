@@ -58,6 +58,13 @@ priv fn uLeave(mut s:Ultra,chip:u64) {
   return
  }
 }
+// The last transfer of the startup program with chip 6105 throws 24 pieces of
+// eight bytes of itself over the memory, 0xff0 bytes apart. A game that misses
+// them keeps its actors away without a word. Which piece of the program comes
+// first follows from the two words that Banjo-Tooie compares.
+priv fn uScatter(mut s:Ultra) {
+ for i in 0..24 {for j in 0..2 {s.ram[(0x2fb1f0+i*0xff0)/4+j]=ngLong(s.rom,0x738+i*8+j*4).to_u32()}}
+}
 priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  let order=ultraOrder(data)
  if order>3 {return false}
@@ -96,6 +103,7 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
   // starting tasks spoils the memory whenever the clock of the drawing chip
   // ends in seven zeros. Of register 5 only the upper digits are known.
   s.rsp.r[4]=ngLong(s.rom,64);s.rsp.r[5]=0x4c000;s.rsp.r[6]=0x25290004;s.rsp.r[11]=0x3d8
+  uScatter(mut s)
  }
  if chip==0x85 {
   // This startup program is enciphered, so uLeave only moves noise. These are
@@ -126,6 +134,32 @@ priv fn ubuttons(p:u64,stick:u64)->u64 {
  let x=if (p&16384)!=0 {176u64} else if (p&32768)!=0 {80} else {(stick>>8)&255}
  let y=if (p&65536)!=0 {80u64} else if (p&131072)!=0 {176} else {stick&255}
  (bits<<16)|(x<<8)|y
+}
+// The security chip 6105 answers questions while a game runs. Fifteen bytes
+// at 0x30 are taken as numbers of four bits and replaced by the answer. The
+// sums were read from the chip itself (Ryan, McMaster and marshallh, 2015).
+priv fn uAnswer(mut s:Ultra) {
+ if (s.pif[63]&2)==0 {return}
+ s.pif[63]&=253
+ if s.rom.len()>=4096 && uChip(uSum(s.rom,64,4096))==0x91 {uReply(mut s)}
+}
+priv fn uReply(mut s:Ultra) {
+ let a:u64=5
+ let carry:u64=1
+ for i in 0..30 {
+  let high=i%2==0
+  let at=48+i/2
+  let old=s.pif[at].to_u64()
+  let n=if high {old>>4} else {old&15}
+  if (n&1)==0 {a+=8}
+  if (a&2)==0 {a+=4}
+  let part=(a+n)&15
+  a=if carry==0 {part+7} else {part}
+  a=((a+part)&15)+part+carry
+  carry=a>>4
+  a=15-(a&15)
+  s.pif[at]=(if high {(a<<4)|(old&15)} else {(old&240)|a}).to_u8()
+ }
 }
 priv fn joyUltra(mut s:Ultra) {
  let pos:u64=0
@@ -203,7 +237,7 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  if a==0x4080000 {s.rsp.pc=v&4092;s.rsp.next=(s.rsp.pc+4)&4095;return}
  if a>=0x1fc007c0 && a<0x1fc00800 {
   for i in 0..4 {s.pif[(a&63)+i]=((v>>(24-8*i))&255).to_u8()}
-  if (a&63)==60 {joyUltra(mut s);siStart(mut s,600)}
+  if (a&63)==60 {uAnswer(mut s);joyUltra(mut s);siStart(mut s,600)}
   return
  }
  if a==0x8010000 {flashCommand(mut s,v);return}
@@ -256,7 +290,7 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
   if s.time.si>0 {s.irq|=2}
   let p=s.io[224]&0x7ffff8
   let time:u64=1900
-  if a==0x4800010 {for j in 0..64 {s.pif[j]=ubyte(s,p+j).to_u8()}}
+  if a==0x4800010 {for j in 0..64 {s.pif[j]=ubyte(s,p+j).to_u8()};uAnswer(mut s)}
   else {joyUltra(mut s);time=joyTime(s);for j in 0..64 {uput(mut s,p+j,s.pif[j].to_u64())}}
   siStart(mut s,time)
  } else if a==0x4040008 || a==0x404000c {spAsk(mut s,v,a==0x4040008)}

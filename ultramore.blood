@@ -590,3 +590,24 @@ test "N64 numbers of a palette pass through while it is switched off" {
   assert uTexel(s,g,t,3,0)==(rgbUltra(0x1234)<<8)
  }
 }
+test "N64 security chip answers a question like the one of the console" {
+ let s=Ultra{pif:Vec.filled<u8>(64,0)}
+ let ask:Vec<u8> = [139,0,98,0,24,0,6,0,1,0,192,0,176,0,0]
+ // With this answer a packed file of a game opens and has its right size.
+ let want:Vec<u8> = [62,198,192,78,189,55,21,85,90,140,42,140,211,113]
+ for i in 0..15 {s.pif[48+i]=ask[i]}
+ uReply(mut s)
+ for i in 0..14 {assert s.pif[48+i]==want[i]}
+ // Cartridges with another chip leave the question as it is.
+ s.rom=Vec.filled<u8>(4096,0);s.pif[63]=2
+ for i in 0..15 {s.pif[48+i]=ask[i]}
+ uAnswer(mut s)
+ assert s.pif[63]==0 && s.pif[48]==139
+}
+test "N64 startup program leaves pieces of itself across the memory" {
+ let s=Ultra{rom:Vec.filled<u8>(4096,0),ram:Vec.filled<u32>(2097152,0)}
+ s.rom[0x73c]=0xad;s.rom[0x73f]=0x10;s.rom[0x750]=0xad;s.rom[0x753]=0x14;s.rom[0x7f7]=9
+ uScatter(mut s)
+ assert s.ram[0x2fb1f4/4]==0xad000010 && s.ram[0x2fe1c0/4]==0xad000014
+ assert s.ram[(0x2fb1f0+23*0xff0+4)/4]==9 && s.ram[(0x2fb1f0+24*0xff0)/4]==0
+}
