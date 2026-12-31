@@ -1,8 +1,8 @@
 namespace orbit
 
 // Draws the game picture with the graphics card, through the OpenGL that comes
-// with Windows. Only fixed features of the card are used, so there are no
-// separate shader programs. The picture sits in a child window above the
+// with Windows. Only fixed features of the card are used here. The programs
+// that draw larger Nintendo 64 pictures are in cardtext.blood. The picture sits in a child window above the
 // player. If anything here fails, the player keeps drawing the old way.
 priv extern service Gl {
  fn load(name:std.ffi.CStr)->u64 = "LoadLibraryA"
@@ -53,7 +53,7 @@ priv extern service Gl {
 priv struct Glass {
  window:u64=0,dc:u64=0,context:u64=0,ready:bool=false,failed:bool=false,shown:bool=false,card:str="",
  area:Viewport=Viewport{x:0,y:0,w:0,h:0},names:Vec<u32> = [],largest:i32=0,
- sharp:Sharp=Sharp{},tilt:Tilt=Tilt{},sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
+ sharp:Sharp=Sharp{},tilt:Tilt=Tilt{},painter:Painter=Painter{},sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
 }
 const TEX:u32=0xde1
 // Programs that only imitate a card are slower than the old way.
@@ -72,7 +72,7 @@ priv fn openGlass(mut g:Glass,parent:u64,instance:u64,procedure:u64) needs {Win,
  let known=Win.register(wc)
  if known==0 || buffer[0]!=66 {return}
  // A child that is switched off lets every click through to the player.
- g.window=Win.window(0,c"BloodArcadeGlass",c"",0x48000000,0,0,16,16,parent,0,instance,0)
+ g.window=Win.window(0,c"BloodArcadeGlass",c"",if parent==0 {0x80000000} else {0x48000000},0,0,16,16,parent,0,instance,0)
  if g.window==0 {return}
  g.dc=Win.dc(g.window)
  let want:Vec<u32> = [40+(1<<16),0x25,32<<8,0,0,0,0,0,0,0]

@@ -1,0 +1,292 @@
+namespace orbit
+
+// Runs the packs of ultracard.blood on the graphics card, through the OpenGL
+// context of glass.blood, and brings the finished picture back.
+priv extern service Paint {
+ @indirect fn create(f:u64,kind:u32)->u32
+ @indirect fn source(f:u64,n:u32,count:i32,@ptr texts:[u64],sizes:u64)
+ @indirect fn one(f:u64,n:u32)
+ @indirect fn ask(f:u64,n:u32,what:u32,@ptr mut out:[i32])
+ @indirect fn log(f:u64,n:u32,most:i32,size:u64,@ptr mut out:[u8])
+ @indirect fn program(f:u64)->u32
+ @indirect fn join(f:u64,program:u32,part:u32)
+ @indirect fn names(f:u64,n:i32,@ptr mut out:[u32])
+ @indirect fn erase(f:u64,n:i32,@ptr names:[u32])
+ @indirect fn bind(f:u64,kind:u32,n:u32)
+ @indirect fn base(f:u64,kind:u32,place:u32,n:u32)
+ @indirect fn fill(f:u64,kind:u32,size:i64,@ptr data:[u32],use:u32)
+ @indirect fn room(f:u64,kind:u32,size:i64,none:u64,use:u32)
+ @indirect fn read(f:u64,kind:u32,from:i64,size:i64,@ptr mut out:[u32])
+ @indirect fn copy(f:u64,a:u32,b:u32,from:i64,to:i64,size:i64)
+ @indirect fn go(f:u64,x:u32,y:u32,z:u32)
+ @indirect fn wait(f:u64,what:u32)
+}
+priv extern service PaintText {fn place(@ptr mut text:[u8],more:std.ffi.CStr)->u64 = "lstrcatA"}
+@derive(Copy)
+priv struct PPlane {name:u32=0,wide:u64=0,tall:u64=0}
+priv struct Painter {
+ tried:bool=false,able:bool=false,calls:Vec<u64> = [],programs:Vec<u32> = [],job:u32=0,screen:u32=0,room:u64=0,
+ planes:Vec<PPlane> = [],trouble:str="",turns:u64=0
+}
+const STORE:u32=0x90d2
+const PAINT_SLOW:u64=12000
+priv fn paintProgram(mut p:Painter,text:str)->u32 needs {Paint,PaintText} {
+ let bytes=std.bytes.of_str("$text\0")
+ let at=PaintText.place(mut bytes,c"")
+ let part=Paint.create(p.calls[0],0x91b9)
+ Paint.source(p.calls[1],part,1,[at],0)
+ // The text has to stay where it is until here.
+ if bytes[0]!=35 {return 0}
+ Paint.one(p.calls[2],part)
+ let ok=Vec.filled<i32>(4,0)
+ Paint.ask(p.calls[3],part,0x8b81,mut ok)
+ let log=Vec.filled<u8>(1024,0)
+ if ok[0]==0 {
+  Paint.log(p.calls[4],part,1023,0,mut log)
+  p.trouble=std.text.from_utf8_slice(log[0..textEnd(log)]) ?? "?"
+  return 0
+ }
+ let made=Paint.program(p.calls[5])
+ Paint.join(p.calls[6],made,part)
+ Paint.one(p.calls[7],made)
+ Paint.ask(p.calls[8],made,0x8b82,mut ok)
+ if ok[0]==0 {p.trouble="link";return 0}
+ made
+}
+// Whether the card can do it. Only the first call takes time.
+priv fn openPainter(mut g:Glass)->bool needs {Gl,Paint,PaintText} {
+ if g.painter.tried {return g.painter.able}
+ g.painter.tried=true
+ if !g.ready {return false}
+ let p=Painter{tried:true,calls:[Gl.find(c"glCreateShader"),Gl.find(c"glShaderSource"),Gl.find(c"glCompileShader"),Gl.find(c"glGetShaderiv"),Gl.find(c"glGetShaderInfoLog"),
+  Gl.find(c"glCreateProgram"),Gl.find(c"glAttachShader"),Gl.find(c"glLinkProgram"),Gl.find(c"glGetProgramiv"),Gl.find(c"glUseProgram"),
+  Gl.find(c"glGenBuffers"),Gl.find(c"glDeleteBuffers"),Gl.find(c"glBindBuffer"),Gl.find(c"glBindBufferBase"),Gl.find(c"glBufferData"),
+  Gl.find(c"glGetBufferSubData"),Gl.find(c"glCopyBufferSubData"),Gl.find(c"glDispatchCompute"),Gl.find(c"glMemoryBarrier")]}
+ let all=true
+ for f in p.calls {if f<8 || f==0xffffffffffffffff {all=false}}
+ let _=Gl.error()
+ if all {
+  for text in [CARD_TAKE,CARD_DRAW,CARD_SHOW] {
+   let n=paintProgram(mut p,"$CARD_HEAD$text")
+   if n==0 {all=false;break}
+   p.programs.push(n)
+  }
+ } else {p.trouble="This card has no OpenGL 4.3"}
+ if all {
+  let two=Vec.filled<u32>(2,0)
+  Paint.names(p.calls[10],2,mut two)
+  p.job=two[0];p.screen=two[1]
+  p.able=Gl.error()==0
+ }
+ let _=Gl.error()
+ g.painter=move p
+ g.painter.able
+}
+priv fn paintPlane(mut p:Painter,pack:LPack) needs {Paint} {
+ let need=pack.a+1
+ let have=p.planes.len()
+ if have<need {for _ in have..need {p.planes.push(PPlane{})}}
+ let old=p.planes[pack.a].name
+ let had=p.planes[pack.a].wide*p.planes[pack.a].tall
+ let one=Vec.filled<u32>(1,0)
+ Paint.names(p.calls[10],1,mut one)
+ Paint.bind(p.calls[12],STORE,one[0])
+ Paint.room(p.calls[14],STORE,(4*pack.wide*pack.tall).to_i64(),0,0x88ea)
+ if old!=0 {
+  if pack.keep {
+   Paint.bind(p.calls[12],0x8f36,old);Paint.bind(p.calls[12],0x8f37,one[0])
+   Paint.copy(p.calls[16],0x8f36,0x8f37,0,0,(4*had).to_i64())
+  }
+  Paint.erase(p.calls[11],1,[old])
+ }
+ p.planes[pack.a]=PPlane{name:one[0],wide:pack.wide,tall:pack.tall}
+}
+// Does what waits. Without show, the picture stays on the card.
+priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint,std.sys.Clock} {
+ if s.card.packs.is_empty() {return}
+ let began=std.sys.Clock.now()
+ let packs=std.mem.replace(mut s.card.packs,[])
+ if !g.painter.able {return}
+ let last=packs.len()-1
+ for i in 0..packs.len() {
+  if packs[i].kind==0 {paintPlane(mut g.painter,packs[i]);continue}
+  if packs[i].kind==3 && (!show || i!=last) {continue}
+  let k=packs[i]
+  if k.a>=g.painter.planes.len() || k.kind==2 && k.b>=g.painter.planes.len() {continue}
+  let c=g.painter.calls
+  let plane=g.painter.planes[k.a]
+  Paint.one(c[9],g.painter.programs[k.kind-1])
+  Paint.bind(c[12],STORE,g.painter.job)
+  let data=k.data.clone()
+  if k.kind==1 {data.push(plane.wide.to_u32())}
+  Paint.fill(c[14],STORE,(4*data.len()).to_i64(),data,0x88e0)
+  Paint.base(c[13],STORE,0,g.painter.job)
+  Paint.base(c[13],STORE,1,plane.name)
+  Paint.base(c[13],STORE,2,if k.kind==2 {g.painter.planes[k.b].name} else {plane.name})
+  if k.kind==3 {
+   let size=k.wide*k.tall
+   if g.painter.room!=size {
+    Paint.bind(c[12],STORE,g.painter.screen)
+    Paint.room(c[14],STORE,(4*size).to_i64(),0,0x88e1)
+    g.painter.room=size
+   }
+   Paint.base(c[13],STORE,3,g.painter.screen)
+  } else {Paint.base(c[13],STORE,3,0)}
+  Paint.go(c[17],k.x.to_u32(),k.y.to_u32(),1)
+  Paint.wait(c[18],0x2200)
+  if k.kind==3 && s.wide.len()==k.wide*k.tall {
+   Paint.bind(c[12],STORE,g.painter.screen)
+   Paint.read(c[15],STORE,0,(4*s.wide.len()).to_i64(),mut s.wide)
+  }
+ }
+ Paint.one(g.painter.calls[9],0)
+ let wrong=Gl.error()
+ if wrong!=0 {g.painter.able=false;g.painter.trouble="The card refused a drawing ($wrong)"}
+ let took=(std.sys.Clock.now()-began)/1000
+ s.card.took=(s.card.took*15+(if took>50000 {50000} else {took}))/16
+ // A card that takes most of a frame is no help. The first turns are left out,
+ // as many cards prepare their programs in them.
+ g.painter.turns+=1
+ if g.painter.turns>60 && s.card.took>PAINT_SLOW {g.painter.able=false;g.painter.trouble="Card too slow"}
+}
+// Decides who draws the larger picture. A change starts it anew.
+priv fn choosePainter(mut g:Glass,mut u:Ultra,playing:bool) needs {Gl,Paint,PaintText} {
+ let want=playing && u.fine>1 && u.exact && !u.card.off && g.ready && openPainter(mut g)
+ if want==u.card.on {
+  if !want && u.fine>1 && u.card.name.is_empty() {u.card.name=if g.painter.trouble.is_empty() {"processor"} else {"processor (${g.painter.trouble})"}}
+  return
+ }
+ largeForget(mut u)
+ u.card.on=want
+ u.card.took=0
+ u.card.name=if want {g.card.clone()} else {""}
+}
+priv fn paintDice(mut seed:u64)->u64 {(ultraDice(mut seed)<<8)^ultraDice(mut seed)}
+// Shapes with every setting thrown by dice.
+@overflow(wrap)
+priv fn paintStorm(mut seed:u64)->Vec<u64> {
+ let four=paintDice(mut seed)%3==0
+ let w:Vec<u64> = [0xed000000,(1280<<12)|960,0xff10013f,0x180000,0xfe000000,0x180000,0xef300000,0,0xf7000000,0xfffcfffc,0xf64fc3bc,0,0xe7000000,0,
+  if four {0xff18013f} else {0xff10013f},0x100000,0xf7000000,0x294a294a,0xf64fc3bc,0,0xe7000000,0]
+ // The first load, as shapes before it would read the memory itself.
+ w.push(0xfd10001f);w.push(0x280000);w.push(0xf5101000);w.push(0x07000000);w.push(0xf3000000);w.push(0x073ff000)
+ for _ in 0..70 {
+  let r=paintDice(mut seed)
+  let pick=[paintDice(mut seed)&0xffffffff,paintDice(mut seed)&0xffffffff,paintDice(mut seed)&0xffffffff,paintDice(mut seed)&0xffffffff,paintDice(mut seed)&0xffffffff,paintDice(mut seed)&0xffffffff]
+  if r%3!=0 {
+   // Sizes and kinds of textures, a load of each sort, and a palette.
+   let size=pick[0]&3
+   let tile=(pick[0]>>4)&7
+   let desc=0xf5000000|(((pick[0]>>8)&7)%5<<21)|(size<<19)|((1+((pick[0]>>12)&15))<<9)|((pick[0]>>16)&127)
+   let how=(tile<<24)|(pick[1]&0xffffff)
+   if ((how>>14)&15)>10 {how^=0x20000}
+   if ((how>>4)&15)>10 {how^=0x80}
+   w.push(0xfd000000|(((pick[0]>>8)&7)%5<<21)|(size<<19)|63);w.push(0x280000+(pick[2]&0xfff8))
+   w.push(desc);w.push(how)
+   if (pick[2]&0x10000)==0 {w.push(0xf4000000);w.push((tile<<24)|(124<<12)|(28+(pick[2]>>17&15)*4))}
+   else {w.push(0xf3000000);w.push((tile<<24)|(((pick[2]>>17)&511)<<12)|(pick[3]&2047))}
+   if (pick[2]&0x20000000)!=0 {w.push(0xfd100000);w.push(0x290000);w.push(0xf5000100);w.push(0x07000000);w.push(0xf0000000);w.push(0x073fc000)}
+   w.push(0xf2000000|((pick[4]&63)<<12)|((pick[4]>>8)&63));w.push((tile<<24)|((60+((pick[4]>>16)&127))<<12)|(60+((pick[4]>>24)&127)))
+   // Neighbours for smaller copies of a texture.
+   w.push(0xf5000000|((pick[5]&3)<<19)|(((pick[5]>>2)&7)%5<<21)|((1+((pick[5]>>8)&7))<<9)|((pick[5]>>16)&255));w.push((((tile+1)&7)<<24)|((pick[5]&0xf0)<<8)|0x4150)
+   w.push(0xf2000000);w.push((((tile+1)&7)<<24)|(60<<12)|124)
+  }
+  if r%2==0 {
+   w.push(0xfa000000|(pick[1]&0x1fff));w.push(pick[2]);w.push(0xfb000000);w.push(pick[3]);w.push(0xf8000000);w.push(pick[4]);w.push(0xf9000000);w.push(pick[5])
+   w.push(0xee000000);w.push(pick[0]);w.push(0xec000000|(pick[1]&0x3fffff));w.push(pick[4])
+   w.push(0xea000000|(pick[2]&0xffffff));w.push(pick[3]);w.push(0xeb000000);w.push(pick[1]&0xfffffff)
+   w.push(0xfc000000|(paintDice(mut seed)&0xffffff));w.push(paintDice(mut seed)&0xffffffff)
+  }
+  // Mostly the two modes that calculate.
+  let other=(paintDice(mut seed)&0xcfffff)|(if r%11==0 {0x200000u64} else if r%13==0 {0x300000} else if r%5<3 {0x100000} else {0})
+  let mode=paintDice(mut seed)&0xffffffff
+  if r%7<4 {mode&=0xffffbfff}
+  w.push(0xef000000|other);w.push(mode)
+  let x=(paintDice(mut seed)%300).to_f64()
+  let y=(paintDice(mut seed)%200).to_f64()
+  if r%4==0 {
+   let left=paintDice(mut seed)%900
+   let top=paintDice(mut seed)%700
+   let copy=(other>>20)==2 || (other>>20)==3
+   let op:u64=if copy {if r%8==0 {0xe4} else {0xf6}} else if r%16==0 {0xe5} else if r%16==4 {0xf6} else {0xe4}
+   w.push((op<<24)|((left+20+(pick[0]&255))<<12)|(top+20+(pick[1]&255)));w.push((((pick[0]>>4)&7)<<24)|(left<<12)|top)
+   if op!=0xf6 {w.push(pick[4]&0x0fff0fff);w.push(pick[5]&0x0fff0fff)}
+   continue
+  }
+  let at=w.len()
+  let a=[x,y,(pick[0]&255).to_f64(),(pick[1]&255).to_f64(),(pick[2]&255).to_f64(),(pick[3]&255).to_f64(),((pick[4]&4095)).to_f64(),((pick[5]&4095)).to_f64(),(pick[4]>>18).to_f64()]
+  let b=a;let c=a
+  b[0]=x+3.7+((pick[0]>>8)&127).to_f64();b[1]=y+1.3+((pick[1]>>8)&31).to_f64();b[2]=((pick[2]>>8)&255).to_f64();b[5]=((pick[3]>>8)&255).to_f64();b[6]=((pick[4]>>8)&8191).to_f64();b[8]=(pick[5]>>18).to_f64()
+  c[0]=x-20.6+((pick[2]>>16)&63).to_f64();c[1]=b[1]+1.9+((pick[3]>>16)&31).to_f64();c[3]=((pick[1]>>16)&255).to_f64();c[4]=((pick[0]>>16)&255).to_f64();c[7]=((pick[5]>>8)&8191).to_f64();c[8]=(pick[1]>>18).to_f64()
+  largeTriangle(mut w,a,b,c)
+  w[at]|=((pick[0]>>4)&7)<<16|((pick[0]>>20)&7)<<19
+  // The distance and its steps.
+  w[at+25]|=(0x400+(pick[3]&0x3fff))<<16;w[at+29]|=(pick[4]&0xffff)<<16
+  w[at+27]|=((pick[2]&63)<<16);w[at+31]|=((pick[1]&0xffff)<<16);w[at+35]|=((pick[5]&63)<<16)
+ }
+ w.push(0xe9000000);w.push(0)
+ w
+}
+// Draws a scene with the processor and with the card and compares every dot.
+priv fn cardCheck() needs {Win,Gl,Card,Paint,PaintText,std.tasks.Tasks,std.sys.Clock,std.sys.Fs} fails {std.sys.IoError} {
+ let g=Glass{}
+ openGlass(mut g,0,Win.instance(0),Win.symbol(Win.library(c"user32.dll"),c"DefWindowProcA"))
+ let out="Card: ${g.card}\n"
+ if !openPainter(mut g) {std.sys.write_text("Card.local.txt","${out}Not used: ${g.painter.trouble}\n")?;return}
+ let seed:u64=5
+ let total:u64=0
+ for round in 0..40 {
+  let fine=2+round%3
+  let a=if round<3 {largeStage(fine)} else {
+   let s=largeTest(if round<6 {crewList(mut seed)} else {paintStorm(mut seed)},fine)
+   largeScreen(mut s)
+   if round%4==0 {s.io[128]|=8|((round%3)<<8)}
+   if round%5==0 {s.io[140]=490;s.io[141]=0x01000380}
+   for i in 0..32768 {upoke(mut s,0x280000+4*i,paintDice(mut seed))}
+   s
+  }
+  let times=if round<3 {4u64} else {2}
+  let b=a.clone()
+  b.card.on=true
+  let slow:u64=0
+  let fast:u64=0
+  let list=a.queue.clone()
+  let bad:u64=0
+  for i in 0..times {
+   if i>0 {a.queue=list.clone();b.queue=list.clone()}
+   xFlushCrew(mut a);xFlushCrew(mut b)
+   g.painter.turns=0
+   let t0=std.sys.Clock.now()
+   let jobs=std.mem.replace(mut a.jobs,[])
+   largeWorkCrew(mut a.back,jobs)
+   ultraVideoCrew(mut a)
+   let t1=std.sys.Clock.now()
+   jobs=std.mem.replace(mut b.jobs,[])
+   cardPack(mut b.card,mut b.back,jobs)
+   let t2=std.sys.Clock.now()
+   ultraVideoCrew(mut b)
+   paintAll(mut g,mut b,true)
+   let t3=std.sys.Clock.now()
+   slow=(t1-t0)/1000;fast=(t3-t2)/1000
+   if i+1==times {out="${out}pack ${(t2-t1)/1000} "}
+   if a.wide.len()!=b.wide.len() {bad+=1000000000} else {for k in 0..a.wide.len() {if a.wide[k]!=b.wide[k] {bad+=1}}}
+   for k in 0..a.large.len() {
+    let n=a.large[k].wide*a.large[k].scale*a.large[k].tall*a.large[k].scale
+    let have=Vec.filled<u32>(n,0)
+    Paint.bind(g.painter.calls[12],STORE,g.painter.planes[k].name)
+    Paint.read(g.painter.calls[15],STORE,0,(4*n).to_i64(),mut have)
+    let wrong:u64=0
+    let first=n
+    for j in 0..n {if have[j]!=largeDot(a,k,j) {wrong+=1;if first==n {first=j}}}
+    if wrong>0 && i==0 {let w=a.large[k].wide*fine;out="${out}copy $k deep ${a.large[k].deep}: $wrong first ${first%w},${first/w} card ${have[first]} own ${largeDot(a,k,first)}\n"}
+    bad+=wrong
+   }
+  }
+  total+=bad
+  let lit:u64=0
+  for v in a.wide {if (v&0xffffff)!=0x292929 && (v&0xffffff)!=0 {lit+=1}}
+  out="${out}${fine}x: $lit lit, $bad dots differ, processor $slow us, card $fast us ${g.painter.trouble}\n"
+ }
+ out="${out}${total} dots that differ in all\n"
+ std.sys.write_text("Card.local.txt",out)?
+}

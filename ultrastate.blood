@@ -10,8 +10,11 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  let plan=std.mem.replace(mut u.plan,[])
  let large=std.mem.replace(mut u.large,[])
  let wide=std.mem.replace(mut u.wide,[])
+ let jobs=std.mem.replace(mut u.jobs,[])
+ let back=std.mem.replace(mut u.back,LBack{})
+ let card=std.mem.replace(mut u.card,LCard{})
  let state=u.clone()
- u.large=move large
+ u.large=move large;u.jobs=move jobs;u.back=move back;u.card=move card
  if u.wideW>0 {
   // Saves hold the picture in the size that exact graphics have.
   state.pixels=largeShrunk(wide,u.wideW,u.wideH)
@@ -35,7 +38,7 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  state
 }
 priv fn validUltra(u:Ultra,v:Ultra)->bool {
- if !validRaw(v.raw) || !v.texels.is_empty() || !v.hidden.is_empty() || !v.plan.is_empty() || !v.queue.is_empty() || !v.large.is_empty() || !v.wide.is_empty() || v.wideW!=0 || v.fine<1 || v.fine>4 || v.pace<4 || v.pace>12 || v.spare>3 || v.queueDue || v.low>0xffffffff || !uCacheFits(v.cache) || !uTimes(v.time) || v.ahead!=0 || v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
+ if !validRaw(v.raw) || !v.texels.is_empty() || !v.hidden.is_empty() || !v.plan.is_empty() || !v.queue.is_empty() || !v.large.is_empty() || !v.jobs.is_empty() || !v.back.ram.is_empty() || !v.back.lots.is_empty() || v.card.on || !v.card.packs.is_empty() || !v.wide.is_empty() || v.wideW!=0 || v.fine<1 || v.fine>4 || v.pace<4 || v.pace>12 || v.spare>3 || v.queueDue || v.low>0xffffffff || !uCacheFits(v.cache) || !uTimes(v.time) || v.ahead!=0 || v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
  if u.identity!=v.identity || u.name!=v.name || u.pal!=v.pal || v.bad {return false}
  if !v.rom.is_empty() || !v.ram.is_empty() || v.packed.len()%1025!=0 || v.packed.len()>2048*1025 {return false}
  for x in v.rsp.v {if x<0 || x>65535 {return false}}

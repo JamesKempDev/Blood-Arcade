@@ -2,9 +2,10 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7.13, 31 December 2026)
+## Where things stand (0.21.7.14, 31 December 2026)
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
+- 0.21.7.14 draws larger Nintendo 64 pictures on the graphics card (ultracard.blood, cardtext.blood, painter.blood), or beside the game on the processor. Run `--card-check` after any change to the exact drawing, as both have to give the same dots.
 - 0.21.7.13 starts Jet Force Gemini: with chip 6105 the startup program leaves sums of the game's first 4 KB in the vector registers of the signal processor (uAddUp in ultra.blood). A game that misses them damages its own code much later. A thread stopped by an impossible instruction is a sign of that.
 - 0.21.7.12 adds two extras for N64 games, off at the start: F4 → Resolution (ultralarge.blood draws every list a second time, 2x to 4x) and F7 → Console speed (s.pace). They must never change the memory, saves or the usual picture. The usual result is the reference, and tests check that.
 - 0.21.7.11 starts Banjo-Tooie: the answers of security chip 6105 (uAnswer in ultra.blood) and the pieces of the startup program that stay in memory (uScatter). Seen up to the opening story in both graphics modes, not in play.
@@ -47,7 +48,7 @@ This file is a short handoff. **CLAUDE.md is the full one**: it has the source m
 - **Everything in 100% Blood, written from scratch.** No imported emulator cores, no source copied from other emulators, no external renderers or runtime scripts. Public hardware documents are fine.
 - Our own start-up programs (BIOS) contain nothing from Sega, Sony, Nintendo, NEC or Hudson: no code, text or pictures. Loading an original BIOS stays an option.
 - Region free from the start. Zipped discs stay zipped.
-- No shader programs without asking first, as they are not Blood.
+- Programs for the graphics card (GLSL) are allowed for Nintendo 64 pictures. Ask before adding others, as they are not Blood.
 - Faults the user reports come before new features. The user likes trying a working Windows build after each step.
 - Ask before downloading anything new. Test programs never go into the repo or the app.
 - Merge to `main` only when the user asks. Work on a branch with a pull request until then.

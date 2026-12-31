@@ -1,0 +1,268 @@
+namespace orbit
+
+// The jobs of ultralarge.blood put into plain numbers for the graphics card,
+// which draws the larger copies much faster than the processor. Its program
+// (cardtext.blood) does the same sums as xDraw, so both give the same dots.
+// Everything that can be known before the first dot is worked out here: the
+// settings of each shape, the texture memory it sees, and which shapes touch
+// which square of 16 by 16 dots.
+//
+// kind: 0 makes a copy, 1 takes over dots of the memory, 2 draws, 3 shows.
+@derive(std.Json)
+pub struct LPack {
+ kind:u64=0,a:u64=0,b:u64=0,wide:u64=0,tall:u64=0,keep:bool=false,x:u64=0,y:u64=0,data:Vec<u32> = []
+}
+// What the player knows about the card. on is set from outside, off means
+// that a list needs something only the processor can do.
+@derive(std.Json)
+pub struct LCard {on:bool=false,off:bool=false,name:str="",took:u64=0,packs:Vec<LPack> = []}
+priv const C_STATE:u64=96
+priv const C_SHAPE:u64=64
+priv struct CPack {out:Vec<u32> = [],shapes:Vec<u32> = [],tiles:Vec<u32> = [],owners:Vec<u32> = [],state:u64=0,memory:u64=0,stale:bool=true,moved:bool=true}
+@inline
+@overflow(wrap)
+priv fn cWord(v:i64)->u32 {(if v<0 {(v+4294967296).to_u64()} else {v.to_u64()}&0xffffffff).to_u32()}
+@inline
+priv fn cLong(mut out:Vec<u32>,v:i64) {
+ let n=if v<0 {(0-(v+1)).to_u64()^0xffffffffffffffff} else {v.to_u64()}
+ out.push((n&0xffffffff).to_u32());out.push((n>>32).to_u32())
+}
+priv fn cMix(m:UMix)->[u32;2] {
+ [(m.a|(m.b<<5)|(m.c<<10)|(m.d<<15)|(m.form<<20)|(if m.flat {1u64<<22} else {0})).to_u32(),(m.aa|(m.ab<<5)|(m.ac<<10)|(m.ad<<15)).to_u32()]
+}
+priv fn cBit(v:bool,n:u64)->u64 {if v {1<<n} else {0}}
+// The settings, as far as they do not depend on the shape.
+@overflow(wrap)
+priv fn cState(mut k:CPack,w:XWork,g:UDraw) {
+ let dp=w.dp
+ if k.moved {
+  k.memory=k.out.len()
+  for i in 0..1024 {
+   let j=4*i
+   k.out.push((g.memory[j].to_u64()|(g.memory[j+1].to_u64()<<8)|(g.memory[j+2].to_u64()<<16)|(g.memory[j+3].to_u64()<<24)).to_u32())
+  }
+  k.moved=false
+ }
+ let m=xMode(dp,g)
+ let kind=(dp.other>>20)&3
+ let pipe=uPipe(dp,mut UDraw{nine:true,loaded:true,tiles:g.tiles.clone(),mux0:g.mux0,mux1:g.mux1},0,true,false)
+ let none=g.mux0==0 && g.mux1==0
+ k.state=k.out.len()
+ let s=Vec.filled<u32>(C_STATE,0)
+ s[0]=(cBit(m.zTest,0)|cBit(m.zWrite,1)|cBit(m.zFixed,2)|cBit(m.aa,3)|cBit(m.force,4)|cBit(m.reads,5)|cBit(m.onCover,6)|cBit(m.times,7)|cBit(m.cover,8)|cBit(m.limit,9)|cBit(m.noise,10)|cBit(m.two,11)|cBit(m.key,12)|
+  cBit(none,13)|cBit(pipe.cycles,14)|cBit((dp.other&0x2000)!=0,17)|cBit((dp.other&0x10000)!=0,18)|cBit((dp.other&4096)!=0,19)|cBit((dp.other&0x8000)!=0,20)|cBit((dp.other&0xc000)==0xc000,21)|cBit(uUsesTex1(g,dp.other),22)|cBit((dp.other&0x20000)!=0,23)|cBit((dp.other&0x40000)!=0,24)).to_u32()
+ s[1]=(m.kind|(m.dest<<2)|(3u64<<4)|(m.veil<<6)|(m.film<<8)|(kind<<10)).to_u32()
+ s[2]=(m.p1|(m.a1<<2)|(m.m1<<4)|(m.b1<<6)|(m.p2<<8)|(m.a2<<10)|(m.m2<<12)|(m.b2<<14)).to_u32()
+ s[3]=(m.least|(dp.least<<8)).to_u32()
+ s[4]=g.fog.to_u32();s[5]=g.blend.to_u32();s[6]=dp.prim.to_u32();s[7]=dp.env.to_u32();s[8]=dp.primLod.to_u32()
+ s[9]=dp.k4.to_u32();s[10]=dp.k5.to_u32();s[11]=dp.keyAt.to_u32();s[12]=dp.keyBy.to_u32();s[13]=dp.keyR.to_u32();s[14]=dp.keyG.to_u32();s[15]=dp.keyB.to_u32()
+ s[16]=dp.k0.to_u32();s[17]=dp.k1.to_u32();s[18]=dp.k2.to_u32();s[19]=dp.k3.to_u32()
+ let one=cMix(pipe.one);let two=cMix(pipe.two)
+ s[20]=one[0];s[21]=one[1];s[22]=two[0];s[23]=two[1]
+ s[24]=pipe.used.to_u32();s[25]=cWord(uPrimitiveZ(g));s[26]=(g.primDepth&0xffff).to_u32()
+ s[31]=xPlain(w,0);s[32]=xPlain(w,1);s[33]=dp.width.to_u32();s[34]=k.memory.to_u32();s[35]=dp.size.to_u32()
+ for i in 0..8 {
+  let t=g.tiles[i]
+  let o=40+6*i
+  s[o]=t.desc.to_u32();s[o+1]=t.flags.to_u32();s[o+2]=cWord(t.left);s[o+3]=cWord(t.top);s[o+4]=t.width.to_u32();s[o+5]=t.height.to_u32()
+ }
+ k.out.append_move(move s)
+ k.stale=false
+}
+// Notes that a shape touches some squares of a row.
+@inline
+@overflow(wrap)
+priv fn cTouch(mut k:CPack,across:u64,row:u64,from:i64,to:i64,shape:u64) {
+ for c in from.to_u64()>>4..((to-1).to_u64()>>4)+1 {k.tiles.push((row*across+c).to_u32());k.owners.push(shape.to_u32())}
+}
+@overflow(wrap)
+priv fn cShape(mut k:CPack,mut w:XWork,g:UDraw,shape:XShape,across:u64) {
+ let scale=w.scale.to_i64()
+ let v=shape
+ v.line=v.top>>2
+ v=xGrown(v,scale)
+ let first=v.top>>2
+ let last=(v.bottom+3)>>2
+ if first<w.dp.y0.to_i64()*scale {first=w.dp.y0.to_i64()*scale}
+ if last>w.dp.y1.to_i64()*scale {last=w.dp.y1.to_i64()*scale}
+ if last>w.tall.to_i64() {last=w.tall.to_i64()}
+ if last<=first || w.dp.width==0 {return}
+ let x0=w.dp.x0.to_i64()*scale
+ let x1=w.dp.x1.to_i64()*scale
+ if x1>w.wide.to_i64() {x1=w.wide.to_i64()}
+ // Which squares it reaches, row by row.
+ let id=k.shapes.len()/C_SHAPE
+ let before=k.tiles.len()
+ let y=first
+ while y<last {
+  let end=((y>>4)+1)<<4
+  if end>last {end=last}
+  let least:i64=0x7fffffff
+  let most:i64=0-0x7fffffff
+  for yy in y..end {
+   for i in 0..4 {
+    let t=yy*4+i.to_i64()
+    if t<v.top || t>=v.bottom {continue}
+    let major=v.xh+((v.dh*(t-v.line*4))>>2)
+    let minor=if t<v.mid {v.xm+((v.dm*(t-v.line*4))>>2)} else {v.xl+((v.dl*(t-v.mid))>>2)}
+    let l=((if v.left {major} else {minor})+0x1fff)>>13
+    let r=((if v.left {minor} else {major})+0x1fff)>>13
+    if l<r {
+     if l<least {least=l}
+     if r>most {most=r}
+    }
+   }
+  }
+  let from=least>>3
+  let to=(most+7)>>3
+  if from<x0 {from=x0}
+  if to>x1 {to=x1}
+  if least<most && to>from {cTouch(mut k,across,y.to_u64()>>4,from,to,id)}
+  y=end
+ }
+ if k.tiles.len()==before {return}
+ if k.stale || v.textured && k.moved {cState(mut k,w,g)}
+ let dz=(((if shape.z[1]<0 {0-shape.z[1]} else {shape.z[1]})>>16)+((if shape.z[3]<0 {0-shape.z[3]} else {shape.z[3]})>>16)).to_u64()
+ if (w.dp.mode&4)!=0 {dz=g.primDepth&0xffff}
+ k.shapes.push(k.state.to_u32())
+ k.shapes.push((cBit(v.left,0)|cBit(v.shaded,1)|cBit(v.textured,2)|cBit(v.straight,3)|cBit(v.block,4)|(v.levels<<8)|(v.tile<<12)).to_u32())
+ for n in [first,last,v.line,v.top,v.mid,v.bottom] {k.shapes.push(cWord(n))}
+ cLong(mut k.shapes,v.xh);cLong(mut k.shapes,v.xm);cLong(mut k.shapes,v.xl)
+ for n in [v.dh,v.dm,v.dl,0] {k.shapes.push(cWord(n))}
+ for j in 0..8 {k.shapes.push(cWord(v.base[j]))}
+ for j in 0..8 {k.shapes.push(cWord(v.right[j]))}
+ for j in 0..8 {k.shapes.push(cWord(v.along[j]))}
+ for j in 0..8 {k.shapes.push(cWord(v.down[j]))}
+ for j in 0..4 {k.shapes.push(cWord(v.z[j]))}
+ for n in [v.lastX,v.lastY] {k.shapes.push(cWord(n))}
+ k.shapes.push(xSlope(dz).to_u32());k.shapes.push((if dz>0x7fffff {0x7fffff} else {dz}).to_u32())
+ k.shapes.push((w.salt&0xffffffff).to_u32());k.shapes.push((w.salt>>32).to_u32())
+ k.shapes.push(cWord(x0));k.shapes.push(cWord(x1));k.shapes.push(0);k.shapes.push(0)
+}
+// Rectangles in the two quick modes, like xBlock.
+@overflow(wrap)
+priv fn cBlock(mut k:CPack,w:XWork,g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64,across:u64) {
+ let left=(b>>14)&1023
+ let top=(b>>2)&1023
+ let right=((a>>14)&1023)+1
+ let bottom=((a>>2)&1023)+1
+ let x0=if left<w.dp.x0 {w.dp.x0} else {left}
+ let y0=if top<w.dp.y0 {w.dp.y0} else {top}
+ let x1=if right>w.dp.x1 {w.dp.x1} else {right}
+ let y1=if bottom>w.dp.y1 {w.dp.y1} else {bottom}
+ let n=w.scale
+ if x1*n>w.wide {x1=w.wide/n}
+ if y1*n>w.tall {y1=w.tall/n}
+ if x1<=x0 || y1<=y0 {return}
+ let fills=op==54 || ((w.dp.other>>20)&3)==3
+ if k.stale || !fills && k.moved {cState(mut k,w,g)}
+ let id=k.shapes.len()/C_SHAPE
+ for row in y0*n>>4..((y1*n-1)>>4)+1 {cTouch(mut k,across,row,(x0*n).to_i64(),(x1*n).to_i64(),id)}
+ let s=Vec.filled<u32>(C_SHAPE,0)
+ s[0]=k.state.to_u32()
+ s[1]=(cBit(op==36,5)|(((b>>24)&7)<<12)|((if fills {1u64} else {2})<<16)).to_u32()
+ s[2]=(y0*n).to_u32();s[3]=(y1*n).to_u32()
+ s[18]=cWord(wide16(c>>16)*32);s[19]=cWord(wide16(c&65535)*32);s[20]=cWord(wide16(d>>16)/4);s[21]=cWord(wide16(d&65535))
+ s[22]=left.to_u32();s[23]=top.to_u32()
+ s[60]=(x0*n).to_u32();s[61]=(x1*n).to_u32()
+ k.shapes.append_move(move s)
+}
+// The same way through a list as xDrawList. False if it reads a picture right
+// from the memory, which the card does not have.
+priv fn cardList(mut k:CPack,ram:Vec<u32>,q:Vec<u32>,p:XPart,mut w:XWork,mut g:UDraw,across:u64)->bool {
+ let at=p.from
+ while at<p.to {
+  let a=q[at].to_u64()
+  let b=q[at+1].to_u64()
+  let op=a>>24&63
+  let n=xLength(op)/4
+  if xDraws(op) {
+   if !g.loaded && op!=54 && ((w.dp.other>>20)&3)!=3 && (n==4 || (op&2)!=0) {return false}
+   w.salt=(w.dp.seed+at)*1048576
+   if n==4 || op==54 {
+    let c=if n==4 {q[at+2].to_u64()} else {0}
+    let d=if n==4 {q[at+3].to_u64()} else {0}
+    if ((w.dp.other>>21)&1)!=0 {cBlock(mut k,w,g,a,b,c,d,op,across)} else {cShape(mut k,mut w,g,xRect(a,b,c,d,op),across)}
+   } else {
+    let words:Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0..n {words.push(q[at+i].to_u64())}
+    cShape(mut k,mut w,g,xTriangle(w.dp,words),across)
+   }
+  } else {
+   if op!=38 && op!=39 && op!=40 {k.stale=true}
+   if op==46 {g.primDepth=b}
+   else if op==56 {g.fog=b}
+   else if op==57 {g.blend=b}
+   else if op==60 {g.mux0=a&0xffffff;g.mux1=b}
+   else if op==48 {tPalette(ram,w.dp,mut g,a,b);k.moved=true}
+   else if op==51 || op==52 {tLoad(ram,w.dp,mut g,a,b,op==51);g.budget=8000000;k.moved=true}
+   else if op==53 {let id=(b>>24)&7;g.tiles[id].desc=a;g.tiles[id].flags=b}
+   else if op==50 {uTileSize(mut g,a,b)}
+   dpSet(mut w.dp,op,a,b)
+  }
+  at+=n
+ }
+ true
+}
+priv fn cardTakes(mut c:LCard,job:LJob) {
+ for f in job.fresh {c.packs.push(LPack{kind:0,a:f.at,wide:f.wide,tall:f.lines,keep:f.keep})}
+ // One pack for each copy, with ten numbers for eight dots.
+ let n=job.takes.len()/11
+ let i:u64=0
+ while i<n {
+  let head=job.takes[11*i].to_u64()
+  let pack=LPack{kind:1,a:head&255}
+  pack.data.push(((head>>8)&255).to_u32());pack.data.push(0)
+  let first=i
+  while i<n && (job.takes[11*i].to_u64()&255)==(head&255) {
+   pack.data.push(job.takes[11*i+1]|((job.takes[11*i].to_u64()>>16)<<16).to_u32());pack.data.push(job.takes[11*i+2])
+   for j in 3..11 {pack.data.push(job.takes[11*i+j])}
+   i+=1
+  }
+  // The width of the copy follows at the end.
+  pack.data[1]=pack.data.len().to_u32()
+  pack.x=if i-first<1024 {i-first} else {1024};pack.y=(i-first+1023)/1024
+  c.packs.push(move pack)
+ }
+}
+// Packs jobs in their order. ram holds the pages that textures come from.
+priv fn cardPack(mut c:LCard,mut b:LBack,jobs:Vec<LJob>) {
+ for job in jobs {
+  if c.off {return}
+  largePages(mut b,job)
+  cardTakes(mut c,job)
+  let p=job.p
+  if p.pixels==0 {continue}
+  let g=rawDraw(job.raw)
+  let w=XWork{dp:p.dp.clone(),wide:p.width*p.scale,tall:p.tall*p.scale,scale:p.scale}
+  let across=(w.wide+15)>>4
+  let down=(w.tall+15)>>4
+  let k=CPack{out:Vec.filled<u32>(16,0)}
+  if !cardList(mut k,b.ram,job.q,p,mut w,mut g,across) {c.off=true;c.packs=[];return}
+  if k.shapes.is_empty() {continue}
+  let shapes=k.out.len()
+  k.out.append_move(std.mem.replace(mut k.shapes,[]))
+  // Sorted by square, in the order of drawing.
+  let begin=k.out.len()
+  let squares=across*down
+  let count=Vec.filled<u32>(squares+1,0)
+  for t in k.tiles {count[t.to_u64()+1]+=1}
+  for i in 0..squares {count[i+1]+=count[i]}
+  let list=Vec.filled<u32>(k.tiles.len(),0)
+  let next=count.clone()
+  for i in 0..k.tiles.len() {let t=k.tiles[i].to_u64();list[next[t].to_u64()]=k.owners[i];next[t]+=1}
+  k.out.append_move(move count)
+  let lists=k.out.len()
+  k.out.append_move(move list)
+  k.out[0]=w.wide.to_u32();k.out[1]=w.tall.to_u32();k.out[2]=w.scale.to_u32();k.out[3]=across.to_u32()
+  k.out[4]=shapes.to_u32();k.out[5]=begin.to_u32();k.out[6]=lists.to_u32()
+  c.packs.push(LPack{kind:2,a:p.atC,b:p.atZ,wide:w.wide,tall:w.tall,x:across,y:down,data:std.mem.replace(mut k.out,[])})
+ }
+}
+// What the card needs to know to show a copy.
+priv fn cardShow(c:ULarge,v:LShow)->LPack {
+ let d:Vec<u32> = []
+ for n in [c.wide*c.scale,c.tall*c.scale,v.m,v.w,v.h,v.top,v.lines,v.left,v.dots,v.x,v.y,v.dx,v.dy,V_DARK*v.m/2,cBit(v.show.edgeAA,0)|cBit(v.show.stray,1)|cBit(v.show.smooth,2)|cBit(v.show.gamma,3),0] {d.push(n.to_u32())}
+ for i in 0..256 {d.push(vRoot(i*64+32).to_u32())}
+ LPack{kind:3,a:v.at,wide:v.w,tall:v.h,x:(v.w+15)>>4,y:(v.h+15)>>4,data:move d}
+}

@@ -17,7 +17,7 @@ pub struct Ultra {
  // of the console in quarters of its usual speed. The larger picture itself
  // and its copies of the memory stay out of snapshots.
  fine:u64=1,pace:u64=4,spare:u64=0,
- large:Vec<ULarge> = [],wide:Vec<u32> = [],wideW:u64=0,wideH:u64=0
+ large:Vec<ULarge> = [],jobs:Vec<LJob> = [],back:LBack=LBack{},card:LCard=LCard{},wide:Vec<u32> = [],wideW:u64=0,wideH:u64=0
 }
 priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
 priv fn ultraOrder(data:Vec<u8>)->u64 {
@@ -335,6 +335,9 @@ priv fn piElapsed(mut s:Ultra,n:u64) {
 // Count increments every two CPU clocks. Interleave SP work with short
 // main processor slices and sample VI interrupts at the half-line counter.
 priv fn ultraFrame(mut s:Ultra) {
+ // The card belongs to the player on the screen.
+ if s.card.on {largeForget(mut s);s.card=LCard{}}
+ largeCatch(mut s)
  let f=uBegin(mut s)
  while ultraSome(mut s,mut f) {xFlush(mut s)}
  xFlush(mut s)
@@ -342,14 +345,31 @@ priv fn ultraFrame(mut s:Ultra) {
  ultraVideo(mut s)
  uFinish(mut s)
 }
-// The same with several workers for exact graphics.
+// The same with several workers for exact graphics. What the last picture left
+// to draw for a higher resolution is done beside this one.
 priv fn ultraFrameCrew(mut s:Ultra) needs {std.tasks.Tasks} {
+ if s.jobs.is_empty() {uRunCrew(mut s)} else {
+  let cardOn=s.card.on
+  let jobs=std.mem.replace(mut s.jobs,[])
+  let back=std.sync.Mutex.new(std.mem.replace(mut s.back,LBack{}))
+  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{}))
+  let carded=cardOn
+  scope {
+   let t=fork {back.with {mut b => if carded {card.with {mut c => cardPack(mut c,mut b,jobs)}} else {largeWorkCrew(mut b,jobs)}}}
+   uRunCrew(mut s)
+   std.tasks.Task.join_ok(move t)
+  }
+  s.back=std.sync.Mutex.into_inner(move back)
+  s.card=std.sync.Mutex.into_inner(move card)
+ }
+ ultraVideoCrew(mut s)
+ uFinish(mut s)
+}
+priv fn uRunCrew(mut s:Ultra) needs {std.tasks.Tasks} {
  let f=uBegin(mut s)
  while ultraSome(mut s,mut f) {xFlushCrew(mut s)}
  xFlushCrew(mut s)
  uGive(mut s,f.fetch)
- ultraVideoCrew(mut s)
- uFinish(mut s)
 }
 priv struct UPlace {fetch:UFetch,line:u64=0,done:u64=0}
 priv fn uBegin(mut s:Ultra)->UPlace {

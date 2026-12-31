@@ -71,7 +71,7 @@ pub fn chooseUltra(mut u:Ultra,p:PadChoice,e:Extra) {
  u.fine=if e.fine>1 {e.fine} else {1}
  u.pace=if e.pace>4 {e.pace} else {4}
  u.exact=p.tap==1 || u.fine>1
- if u.fine<2 && !u.large.is_empty() {u.large=[]}
+ if u.fine<2 {largeForget(mut u)}
 }
 priv fn wantsThree(a:App)->bool {
  let pad=padFor(a.pads,a.nes.key).pad

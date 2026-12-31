@@ -88,7 +88,7 @@ priv fn xMode(dp:UltraDp,g:UDraw)->XMode {
  }
  if !m.two {m.p2=m.p1;m.a2=m.a1;m.m2=m.m1;m.b2=m.b1}
  // Nothing here depends on what is in the picture already.
- m.direct=!m.force && !m.aa && !m.onCover && !m.two && m.p2==0
+ m.direct=!m.reads && !m.force && !m.aa && !m.onCover && !m.two && m.p2==0
  m
 }
 @inline
@@ -227,8 +227,8 @@ priv struct XWork {
  c:Vec<u32> = [],z:Vec<u32> = [],heldC:Vec<u8> = [],heldZ:Vec<u8> = [],salt:u64=0,
  // Time in tenths of a step of the chip.
  cost:u64=0,
- // For the larger copy: how much larger, and where its lines come from.
- scale:u64=1,atC:u64=0,atZ:u64=0
+ // For the larger copy: how much larger. c and z are then the copy itself.
+ scale:u64=1
 }
 // A worker only keeps its own strips. These are how many lines that makes,
 // and where one of the picture lies among them.
@@ -240,24 +240,22 @@ priv fn xNear(ram:Vec<u32>,hidden:Vec<u8>,at:u64)->u32 {
  let v=tHalf(ram,at)
  ((v<<2)|xBits(hidden,at,v)).to_u32()
 }
-priv fn xFetch(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut w:XWork,y:u64,deep:bool) {
+priv fn xFetch(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,y:u64,deep:bool) {
+ // A larger copy is drawn where it lies.
+ if w.scale>1 {return}
  let row=xAt(w,y)*w.wide
  let from=y*w.wide
  if w.heldC[y]==0 {
   w.heldC[y]=1
-  if w.scale>1 {
-   if from+w.wide<=large[w.atC].c.len() {for x in 0..w.wide {w.c[row+x]=large[w.atC].c[from+x]}}
-  } else {for x in 0..w.wide {
+  for x in 0..w.wide {
    let i=from+x
    w.c[row+x]=if w.dp.size==2 {xNear(ram,hidden,w.dp.image+2*i)} else if w.dp.size==3 {tWord(ram,w.dp.image+4*i).to_u32()} else {tByte(ram,w.dp.image+i).to_u32()}
-  }}
+  }
  }
  if deep && w.heldZ[y]==0 {
   w.heldZ[y]=1
   if w.z.is_empty() {w.z=Vec.filled<u32>(w.wide*xRows(w),0)}
-  if w.scale>1 {
-   if from+w.wide<=large[w.atZ].c.len() {for x in 0..w.wide {w.z[row+x]=large[w.atZ].c[from+x]}}
-  } else {for x in 0..w.wide {w.z[row+x]=xNear(ram,hidden,w.dp.zbuf+2*(from+x))}}
+  for x in 0..w.wide {w.z[row+x]=xNear(ram,hidden,w.dp.zbuf+2*(from+x))}
  }
 }
 // What a pixel of the fill colour or of a copied texel looks like.
@@ -284,10 +282,10 @@ priv struct XShape {
  line:i64=0,block:bool=false,lastX:i64=0,lastY:i64=0
 }
 @overflow(wrap)
-priv fn xTriangle(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut k:XWork,mut g:UDraw,w:Vec<u64>) {
+priv fn xTriangle(dp:UltraDp,w:Vec<u64>)->XShape {
  let v=XShape{
   shaded:(w[0]&0x04000000)!=0,textured:(w[0]&0x02000000)!=0,left:(w[0]&0x00800000)!=0,
-  tile:(w[0]>>16)&7,levels:(w[0]>>19)&7,straight:(k.dp.other&0x80000)==0,
+  tile:(w[0]>>16)&7,levels:(w[0]>>19)&7,straight:(dp.other&0x80000)==0,
   top:wide16((w[1]&16383)<<2)>>2,mid:wide16(((w[1]>>16)&16383)<<2)>>2,bottom:wide16((w[0]&16383)<<2)>>2,
   xh:dpEdge(w[4]),dh:dpEdge(w[5]),xm:dpEdge(w[6]),dm:dpEdge(w[7]),xl:dpEdge(w[2]),dl:dpEdge(w[3])
  }
@@ -306,11 +304,11 @@ priv fn xTriangle(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut k:XWork,mut 
   let from=8+(if v.shaded {16u64} else {0})+(if v.textured {16u64} else {0})
   for j in 0..4 {v.z[j]=dpEdge(w[from+j])}
  }
- xDraw(ram,hidden,large,mut k,mut g,v)
+ v
 }
 // A rectangle is a shape with upright edges.
 @overflow(wrap)
-priv fn xRect(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut k:XWork,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
+priv fn xRect(a:u64,b:u64,c:u64,d:u64,op:u64)->XShape {
  let x0=((b>>12)&4095).to_i64()
  let x1=((a>>12)&4095).to_i64()
  let v=XShape{
@@ -324,10 +322,10 @@ priv fn xRect(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut k:XWork,mut g:UD
   if op==36 {v.right[4]=du;v.along[5]=dv;v.down[5]=dv}
   else {v.right[5]=dv;v.along[4]=du;v.down[4]=du}
  }
- xDraw(ram,hidden,large,mut k,mut g,v)
+ v
 }
 @overflow(wrap)
-priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut w:XWork,mut g:UDraw,shape:XShape) {
+priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) {
  let v=shape
  v.line=v.top>>2
  let scale=w.scale.to_i64()
@@ -421,7 +419,7 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut w:XWork,mut g:UD
   let y=yy.to_u64()
   let row=xAt(w,y)*w.wide
   let place=y*w.wide
-  xFetch(ram,hidden,large,mut w,y,deepens)
+  xFetch(ram,hidden,mut w,y,deepens)
   let salt=w.salt+place
   let ahead:i64=0-1
   let nextU:i64=0
@@ -516,6 +514,8 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut w:XWork,mut g:UD
    }
    let color=if none {if v.textured {src[1]} else if v.shaded {shade} else {src[3]}} else {
     if pipe.cycles {
+     // Nothing is left of the pixel before, whoever has drawn it.
+     src[0]=0;src[8]=0
      src[0]=xCycle(src,pipe.one)
      if (used&0x100)!=0 {src[8]=xAll(src[0]&511)}
      if swap {

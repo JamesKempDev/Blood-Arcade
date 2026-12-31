@@ -10,6 +10,13 @@ priv fn largeTest(list:Vec<u64>,fine:u64)->Ultra {
  dpList(mut s,0x300000+4*list.len())
  s
 }
+// A dot of a copy, after everything that waits is drawn.
+priv fn largeDot(s:Ultra,at:u64,i:u64)->u32 {
+ let n=s.back.lots.len()
+ let wide=s.large[at].wide*s.large[at].scale
+ let y=i/wide
+ s.back.lots[(y>>4)%n].planes[at].dots[largeAt(y,n)*wide+i%wide]
+}
 // The registers of a plain picture of 320 by 240.
 priv fn largeScreen(mut s:Ultra) {
  s.io[128]=2;s.io[129]=0x100000;s.io[130]=320
@@ -29,7 +36,16 @@ test "N64 larger pictures leave the usual one and the memory alone" {
   provide {std.tasks.PoolTasks} {xFlushCrew(mut c)}
   assert a.ram==b.ram && a.hidden==b.hidden && a.time.asked==b.time.asked
   assert b.large.len()>=2 && b.large.len()==c.large.len()
-  for i in 0..b.large.len() {assert b.large[i].c==c.large[i].c && b.large[i].was==c.large[i].was}
+  largeCatch(mut b)
+  assert b.back.lots.len()==1
+  provide {std.tasks.PoolTasks} {
+   let jobs=std.mem.replace(mut c.jobs,[])
+   largeWorkCrew(mut c.back,jobs)
+  }
+  for i in 0..b.large.len() {
+   assert b.large[i].was==c.large[i].was
+   for k in 0..b.large[i].wide*b.large[i].tall*b.large[i].scale*b.large[i].scale {assert largeDot(b,i,k)==largeDot(c,i,k)}
+  }
   largeScreen(mut b);largeScreen(mut c)
   ultraVideo(mut b)
   provide {std.tasks.PoolTasks} {ultraVideoCrew(mut c)}
@@ -43,15 +59,16 @@ test "N64 larger shapes have finer edges in the same place" {
   0xef000000,0,0xfa000000,0xff0000ff,0xf6000000|(82<<12)|82,(42<<12)|42,0xe9000000,0]
  let s=largeTest(list,2)
  xFlush(mut s)
+ largeCatch(mut s)
  let v=s.large[0]
  assert !v.deep && v.wide==320 && v.scale==2 && v.tall==240
  let row=30*640
  let none:u32=0
  let red:u32=0xff0000
- for x in [20u64,41] {assert (v.c[row+x]>>8)==none}
- for x in [21u64,40] {assert (v.c[row+x]>>8)==red}
- for y in [20u64,41] {assert (v.c[y*640+30]>>8)==none}
- for y in [21u64,40] {assert (v.c[y*640+30]>>8)==red}
+ for x in [20u64,41] {assert (largeDot(s,0,row+x)>>8)==none}
+ for x in [21u64,40] {assert (largeDot(s,0,row+x)>>8)==red}
+ for y in [20u64,41] {assert (largeDot(s,0,y*640+30)>>8)==none}
+ for y in [21u64,40] {assert (largeDot(s,0,y*640+30)>>8)==red}
 }
 test "N64 larger pictures take over what the program writes itself" {
  let list:Vec<u64> = [0xed000000,(1280<<12)|960,0xff10013f,0x100000,0xfe000000,0x180000,0xef300000,0,0xf7000000,0x07c107c1,0xf64fc3bc,0,0xe9000000,0]
@@ -81,10 +98,11 @@ test "N64 larger depth is emptied with the usual one" {
  list.push(0xe9000000);list.push(0)
  let s=largeTest(list,4)
  xFlush(mut s)
- for v in s.large {
-  if v.deep {continue}
+ largeCatch(mut s)
+ for at in 0..s.large.len() {
+  if s.large[at].deep {continue}
   // Nothing of the first shape may hide the second.
-  for y in 40..80 {for x in 40..84 {assert (v.c[y*1280+x]>>8)==0x00ff00}}
+  for y in 40..80 {for x in 40..84 {assert (largeDot(s,at,y*1280+x)>>8)==0x00ff00}}
  }
 }
 // A triangle of the display processor from its corners: place, red, green,
@@ -163,6 +181,7 @@ test "N64 larger scene looks like the usual one from further away" {
  for fine in 2..5 {
   let s=largeStage(fine)
   xFlush(mut s)
+  largeCatch(mut s)
   let v=s.large[0]
   assert !v.deep
   let far:u64=0
@@ -172,7 +191,7 @@ test "N64 larger scene looks like the usual one from further away" {
    if own!=0x292929 && own!=0x525252 {drawn+=1}
    let sum=[0u64;3]
    for j in 0..fine {for i in 0..fine {
-    let c=v.c[(y*fine+j)*320*fine+x*fine+i].to_u64()
+    let c=largeDot(s,0,(y*fine+j)*320*fine+x*fine+i).to_u64()
     for k in 0..3 {sum[k]+=(c>>(8+8*k))&255}
    }}
    for k in 0..3 {
@@ -250,4 +269,50 @@ test "extras of a Nintendo 64 game start switched off" {
  e.fine=0;e.pace=0
  keepExtra(mut all,e)
  assert all.is_empty()
+}
+test "N64 larger pictures can be handed to the graphics card" {
+ let list=paintStorm(mut 77u64)
+ let a=largeTest(list,3)
+ let b=a.clone()
+ b.card.on=true
+ largeScreen(mut a);largeScreen(mut b)
+ provide {std.tasks.PoolTasks} {
+  xFlushCrew(mut a);xFlushCrew(mut b)
+  ultraVideoCrew(mut a);ultraVideoCrew(mut b)
+ }
+ // The game sees no difference, and the picture is left to the card.
+ assert a.ram==b.ram && a.hidden==b.hidden && b.wideW==960 && b.wideH==720 && b.back.lots.is_empty() && b.jobs.is_empty()
+ let last=b.card.packs.len()-1
+ assert b.card.packs[0].kind==0 && b.card.packs[last].kind==3 && b.card.packs[last].wide==960
+ let shapes:u64=0
+ for p in b.card.packs {
+  if p.kind!=2 {continue}
+  let d=p.data
+  assert p.x==60 && p.y==45 && d[0]==960 && d[1]==720
+  let first=d[5].to_u64()
+  let lists=d[6].to_u64()
+  let count=(first-d[4].to_u64())/64
+  shapes+=count
+  assert d[first]==0 && lists+d[first+60*45].to_u64()==d.len()
+  for i in 0..60*45 {
+   assert d[first+i]<=d[first+i+1]
+   // In the order of drawing, each only once.
+   for k in d[first+i].to_u64()..d[first+i+1].to_u64() {
+    assert d[lists+k].to_u64()<count && (k==d[first+i].to_u64() || d[lists+k-1]<d[lists+k])
+   }
+  }
+ }
+ assert shapes>30
+ // Without the player there is no card, and everything starts anew.
+ ultraFrame(mut b)
+ assert !b.card.on && b.card.packs.is_empty()
+}
+test "N64 shapes that read the memory itself stay with the processor" {
+ let list:Vec<u64> = [0xed000000,(1280<<12)|960,0xff10013f,0x100000,0xfe000000,0x180000,0xfd10001f,0x280000,0xef000000,0,0xe4100100,0x00040040,0,0x04000400,0xe9000000,0]
+ let s=largeTest(list,2)
+ s.card.on=true
+ xFlush(mut s)
+ let jobs=std.mem.replace(mut s.jobs,[])
+ cardPack(mut s.card,mut s.back,jobs)
+ assert s.card.off && s.card.packs.is_empty()
 }

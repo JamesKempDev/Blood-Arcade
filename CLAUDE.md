@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.13**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.21.7.14**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Build outputs, games, credentials and local testing data stay outside Git.
 
@@ -10,7 +10,7 @@ AGENTS.md is the short version of this handoff for GPT and Codex. Keep both up t
 
 ## User priorities
 
-- Write all application and emulator logic from scratch in **100% Blood**. No imported emulator cores, wrapper front ends, external renderers or runtime scripts. The project already calls Windows APIs from Blood. PowerShell is used for development and packaging.
+- Write all application and emulator logic from scratch in **100% Blood**. The user allowed one exception on 31 December 2026, programs for the graphics card (GLSL) for Nintendo 64 pictures: "If it can't be done in blood, we'll do it in what we can". No imported emulator cores, wrapper front ends, external renderers or runtime scripts. The project already calls Windows APIs from Blood. PowerShell is used for development and packaging.
 - Keep one coherent player across systems. Afterplay and Steam inspired the library. Each future system should supply its own machine, input mapping, native timing, framebuffer and checkpoint adapter. Reuse player controls, display settings, saves and history.
 - Keep local play offline and direct Google Drive OAuth optional. Preserve saves and existing settings across upgrades. The user likes to try working Windows builds and cares about real gameplay speed.
 
@@ -110,6 +110,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | ultrafast.blood, ultraexact.blood | Quick path of the Nintendo 64 signal processor, drawing with the console's own arithmetic |
 | ultracrew.blood, ultrascreen.blood | Lists of exact graphics drawn by several workers, the console's picture output |
 | ultralarge.blood, ultralargetest.blood | Drawing Nintendo 64 pictures with more lines and dots, tests of that and of the clock |
+| ultracard.blood, cardtext.blood, painter.blood | Packing that drawing for the graphics card, its programs (GLSL), running them and comparing both ways |
 | ultraraw.blood, ultrabright.blood | Lists made by a game's own graphics program, the graphics program of Conker's Bad Fur Day |
 | ultrasave.blood, ultrastate.blood, ultrademo.blood, ultratest.blood, ultramore.blood | Nintendo 64 save chips, snapshots, the Ion Run demo, tests |
 | diagnostics.blood, regression.blood | Reports, input recordings and their replay, and runs of many games in a row |
@@ -273,7 +274,7 @@ Session owns a handheld Machine, an Nes, a Sega, a Mega, a Pce, a Psx, a Snes an
 
 ### 0.11.0 graphics card
 
-- glass.blood uses the fixed features of OpenGL 1.1 through opengl32.dll. There are no shader programs. Ask the user before adding any, as they are not Blood.
+- glass.blood uses the fixed features of OpenGL 1.1 through opengl32.dll. There were no shader programs until 0.21.7.14, which has three for larger Nintendo 64 pictures.
 - The picture is a child window over the game area, switched off (WS_DISABLED) so clicks reach the player. The parent has WS_CLIPCHILDREN. It is hidden for the library, dialogs and save slots, and painted is cleared when it hides.
 - Nothing drawn on the parent shows above the child, so the meter and rewind bar go through noteGlass, which draws them with GDI into a bitmap first. Any new overlay needs the same.
 - filterFrame still does palettes, colour correction and ghosting at the original size. The card does scaling, grid and TV look. With the card off or missing, the old GDI path does everything except the TV look.
@@ -795,9 +796,24 @@ The player maps keyboard and controller directions to Right, Left, Up and Down i
 - With exact graphics a thin light line can stand at the very right edge of the picture, in the column that games leave undrawn and televisions hid.
 - 375 of the 376 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures. No other commercial game was run with this version. The registers now hold the sums in every game with chip 6105.
 
+### 0.21.7.14 larger pictures on the graphics card
+
+- The user reported massive slowdown at 4x with 200% console speed and allowed any language for the graphics card.
+- xFlush only notes the larger drawing now (LJob in ultralarge.blood): commands, settings, what the program wrote into the picture, and the 4 KB pages that textures are loaded from. ultraFrameCrew does the jobs of the last picture beside the next one. If the picture to be shown is one that still waits, largeWaits has them done first, so nothing is shown late.
+- The dots of the copies belong to the workers (LBack.lots, strips of sixteen lines) and are drawn where they lie. The number of lots is set with the first job. Results never depend on it. Tests read a dot with largeDot after largeCatch.
+- With s.card.on the jobs become packs of plain numbers (cardPack) and painter.blood runs them. The order of numbers in a state (96 words) and a shape (64) is shared by ultracard.blood and cardtext.blood. Shapes are sorted into squares of 16 by 16 dots, and each dot goes through those of its square in order.
+- Only the player sets card.on (choosePainter). Snapshots, replays and the regression runner never use the card; ultraFrame switches it off and starts the copies anew. paintAll has to follow every advanceCrew, before the picture is looked at.
+- `"Blood Arcade.exe" --card-check` draws 40 scenes both ways, 34 of them with random settings (paintStorm), compares every dot of picture, copy and depth, and writes Card.local.txt with times. All were the same under Wine with Mesa's llvmpipe. Run it after any change to xDraw, xCycle, tapFilter, tTexel, vExact or largeLines. glslangValidator accepts the three programs.
+- A list that reads the memory without loading a texture first cannot go to the card (card.off), and the processor takes over. The same happens after 60 turns if the card takes more than 12 ms on average (PAINT_SLOW). F12 names who draws, the time and the reason.
+- The check found two faults in xDraw, which are fixed: the first cycle could see the last pixel's result, and a mode that keeps coverage without smoothing did not read it. Both reach exact graphics at the usual size, in rare modes.
+- Times of the generated scene at 4x on the build machine with four threads: the larger drawing took 35 to 44 ms before and 15 to 25 now with the processor. Packing for a card takes about 0.5 ms. The card itself was never timed, as there is none here. No commercial game was run with this version.
+- Console speed still depends on one thread, which runs both processors of the console. More would need them translated into the computer's own code.
+- The Windows build uses the profile n64-0.21.7.14, the one before with runs of the generated scenes added.
+- 377 of the 378 tests passed on Linux, with the usual OAuth exception, and check and lint were clean. The Windows build ran all 16 demos under Wine with unchanged pictures. Ion Run was played there at 4x and 200%, with saves, rewind, a matching replay and the switch to the processor, but with a software card only.
+
 ## Local data and releases
 
-The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.13-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
+The executable changes its working directory to its own folder. The repo executable and the player's installed copy therefore have different local data. Versioned test copies live under `%USERPROFILE%\Saved Games\Blood Arcade 0.5.3`. Each release has a portable archive named like `Blood-Arcade-0.21.7.14-Windows.zip`. Check paths and running instances before replacing files. Use isolated copies for automated gameplay. Never close an active game or overwrite user progress for testing.
 
 Private material exists locally. Never print, commit or distribute client JSON, tokens, Drive IDs, ROMs, saves, history, settings or work directories. OAuth uses a desktop client, PKCE, a loopback callback and Windows Credential Manager. The app expects google-client.json under `%LOCALAPPDATA%\Blood Arcade`. Leave the existing sign-in intact.
 

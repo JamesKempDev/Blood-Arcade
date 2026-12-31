@@ -90,6 +90,7 @@ priv fn xSize(dp:UltraDp,q:Vec<u32>,at:u64)->u64 {
 // A stretch of the list that draws into one picture.
 // image, width, size and zbuf are what it draws into. scale is more than one
 // for the larger copy, whose places atC and atZ hold.
+@derive(std.Json)
 priv struct XPart {from:u64=0,to:u64=0,tall:u64=0,pixels:u64=0,dp:UltraDp=UltraDp{},image:u64=0,width:u64=0,size:u64=0,zbuf:u64=0,scale:u64=1,atC:u64=0,atZ:u64=0}
 priv fn xParts(s:Ultra)->Vec<XPart> {
  let out:Vec<XPart> = []
@@ -132,10 +133,14 @@ priv fn xParts(s:Ultra)->Vec<XPart> {
  out
 }
 priv struct XDone {w:XWork,g:UDraw}
-priv fn xPlay(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,q:Vec<u32>,p:XPart,g0:UDraw,lot:u64,crew:u64)->XDone {
+priv fn xPlay(ram:Vec<u32>,hidden:Vec<u8>,q:Vec<u32>,p:XPart,g0:UDraw,lot:u64,crew:u64)->XDone {
  let g=g0.clone()
  if g.texels.len()!=8192 {g.texels=Vec.filled<u64>(8192,0);g.mark=1}
- let w=XWork{dp:p.dp.clone(),wide:p.dp.width*p.scale,tall:p.tall*p.scale,lot:lot,crew:crew,scale:p.scale,atC:p.atC,atZ:p.atZ}
+ let w=XWork{dp:p.dp.clone(),wide:p.dp.width,tall:p.tall,lot:lot,crew:crew}
+ xDrawList(ram,hidden,q,p,mut w,mut g)
+ XDone{w:move w,g:move g}
+}
+priv fn xDrawList(ram:Vec<u32>,hidden:Vec<u8>,q:Vec<u32>,p:XPart,mut w:XWork,mut g:UDraw) {
  // The picture is named before the first shape, so its size is known then.
  let at=p.from
  while at<p.to {
@@ -152,11 +157,11 @@ priv fn xPlay(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,q:Vec<u32>,p:XPart,g
    if n==4 || op==54 {
     let c=if n==4 {q[at+2].to_u64()} else {0}
     let d=if n==4 {q[at+3].to_u64()} else {0}
-    if ((w.dp.other>>21)&1)!=0 {xBlock(ram,hidden,large,mut w,mut g,a,b,c,d,op)} else {xRect(ram,hidden,large,mut w,mut g,a,b,c,d,op)}
+    if ((w.dp.other>>21)&1)!=0 {xBlock(ram,hidden,mut w,mut g,a,b,c,d,op)} else {xDraw(ram,hidden,mut w,mut g,xRect(a,b,c,d,op))}
    } else {
     let words:Vec<u64> = Vec.with_capacity<u64>(n)
     for i in 0..n {words.push(q[at+i].to_u64())}
-    xTriangle(ram,hidden,large,mut w,mut g,words)
+    xDraw(ram,hidden,mut w,mut g,xTriangle(w.dp,words))
    }
   } else {
    if op==46 {g.primDepth=b}
@@ -171,11 +176,10 @@ priv fn xPlay(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,q:Vec<u32>,p:XPart,g
   }
   at+=n
  }
- XDone{w:move w,g:move g}
 }
 // Rectangles in the two quick modes, for clearing and for plain pictures.
 @overflow(wrap)
-priv fn xBlock(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut w:XWork,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
+priv fn xBlock(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,a:u64,b:u64,c:u64,d:u64,op:u64) {
  let left=(b>>14)&1023
  let top=(b>>2)&1023
  let right=((a>>14)&1023)+1
@@ -197,7 +201,7 @@ priv fn xBlock(ram:Vec<u32>,hidden:Vec<u8>,large:Vec<ULarge>,mut w:XWork,mut g:U
   let y=line/n
   w.cost+=(x1-x0)*(if !fills {5u64} else if w.dp.size==3 {5} else {3})
   let row=xAt(w,line)*w.wide
-  if x0==0 && x1*n==w.wide && fills {w.heldC[line]=3} else {xFetch(ram,hidden,large,mut w,line,false);w.heldC[line]=3}
+  if x0==0 && x1*n==w.wide && fills {w.heldC[line]=3} else {xFetch(ram,hidden,mut w,line,false);w.heldC[line]=3}
   if fills {
    let at=y*w.dp.width
    if n==1 {for x in x0..x1 {w.c[row+x]=xPlain(w,at+x)}}
@@ -261,49 +265,37 @@ priv fn xFlush(mut s:Ultra) {
  let g=xBegin(mut s)
  let cost:u64=0
  for p in xParts(s) {
-  let big=largePart(mut s,p)
-  let r=xPlay(s.ram,s.hidden,s.large,s.queue,p,g,0,1)
-  if big is .Some(b) {let more=xPlay(s.ram,s.hidden,s.large,s.queue,b,g,0,1);largeStore(mut s,b,more.w)}
+  let big=largePart(mut s,p,g)
+  let r=xPlay(s.ram,s.hidden,s.queue,p,g,0,1)
   xStore(mut s,r.w);cost+=r.w.cost
   largeKeep(mut s,big,p,r.w)
   g=move r.g
  }
  xEnd(mut s,mut g,cost)
 }
-@derive(Copy)
-priv struct XLot {big:bool=false,lot:u64=0,crew:u64=1}
 // The same with a crew. Small stretches are not worth waking it.
 priv fn xFlushCrew(mut s:Ultra) needs {std.tasks.Tasks} {
  s.queueDue=false
  if s.queue.is_empty() {return}
  let crew=std.tasks.Tasks.width()
- // The larger copy is much more work and takes every core there is.
- let many=if crew>16 {16} else if crew<1 {1} else {crew}
  if crew>6 {crew=6}
  let g=xBegin(mut s)
  let cost:u64=0
  for p in xParts(s) {
-  let big=largePart(mut s,p)
+  let big=largePart(mut s,p,g)
   let n=if p.pixels<12000 {1u64} else {crew}
-  let lots:Vec<XLot> = []
-  for i in 0..n {lots.push(XLot{lot:i,crew:n})}
-  if big is .Some(b) {
-   let m=if p.pixels*b.scale*b.scale<12000 {1u64} else {many}
-   for i in 0..m {lots.push(XLot{big:true,lot:i,crew:m})}
-  }
-  if lots.len()<2 {
-   let r=xPlay(s.ram,s.hidden,s.large,s.queue,p,g,0,1)
+  if n<2 {
+   let r=xPlay(s.ram,s.hidden,s.queue,p,g,0,1)
    xStore(mut s,r.w);cost+=r.w.cost
    largeKeep(mut s,big,p,r.w)
    g=move r.g
    continue
   }
-  let own=big ?? p.clone()
-  let all=std.tasks.par_map(lots,|k| xPlay(s.ram,s.hidden,s.large,s.queue,if k.big {own} else {p},g,k.lot,k.crew))
-  for i in 0..all.len() {
-   if lots[i].big {largeStore(mut s,own,all[i].w)} else {xStore(mut s,all[i].w);cost+=all[i].w.cost}
-  }
-  for i in 0..n {largeKeep(mut s,big,p,all[i].w)}
+  let lots:Vec<u64> = []
+  for i in 0..n {lots.push(i)}
+  let all=std.tasks.par_map(lots,|k| xPlay(s.ram,s.hidden,s.queue,p,g,k,n))
+  for r in all {xStore(mut s,r.w);cost+=r.w.cost}
+  for r in all {largeKeep(mut s,big,p,r.w)}
   g=all[0].g.clone()
  }
  xEnd(mut s,mut g,cost)
