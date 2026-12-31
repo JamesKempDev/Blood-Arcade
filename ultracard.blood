@@ -15,7 +15,8 @@ pub struct LPack {
 // What the player knows about the card. on is set from outside, off means
 // that a list needs something only the processor can do.
 @derive(std.Json)
-pub struct LCard {on:bool=false,off:bool=false,name:str="",took:u64=0,packs:Vec<LPack> = []}
+// there says that the window has the picture, stale that s.wide has not.
+pub struct LCard {on:bool=false,off:bool=false,name:str="",took:u64=0,there:bool=false,stale:bool=false,packs:Vec<LPack> = []}
 priv const C_STATE:u64=96
 priv const C_SHAPE:u64=64
 priv struct CPack {out:Vec<u32> = [],shapes:Vec<u32> = [],tiles:Vec<u32> = [],owners:Vec<u32> = [],state:u64=0,memory:u64=0,stale:bool=true,moved:bool=true}

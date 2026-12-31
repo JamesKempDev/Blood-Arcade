@@ -33,12 +33,13 @@ priv fn uReachNew(s:Ultra,mut c:UFetch,a:u64,writing:bool)->u64 {
 // Still in the same waiting loop, and nothing interrupted it.
 @inline
 priv fn uWaits(s:Ultra,c:UFetch)->bool {c.wait==s.pc && !s.delay && s.next==s.pc+4 && (s.irq&s.mask)==0}
-// Runs up to n instructions, less if the program only waits.
+// Runs for n cycles (see ultracost.blood), less if the program only waits.
+// What an instruction takes beyond them is owed by the next slice.
 priv const U_NOWHERE:u64=0xffffffffffffffff
 @overflow(wrap)
 priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
  // Still in the same waiting loop, and nothing interrupted it.
- if c.wait==s.pc && !s.delay && s.next==s.pc+4 {return}
+ if c.wait==s.pc && !s.delay && s.next==s.pc+4 {c.k=0;c.queue=0;c.quiet=0;return}
  c.wait=1
  let r=uTakeRegs(s)
  let pc=s.pc
@@ -50,9 +51,8 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
  let line=U_NOWHERE
  let hot=false
  uKeep(s,mut c)
- let k:u64=0
- while k<n {
-  k+=1
+ while c.k<n {
+  c.k+=1
   if (pc>>5)!=line && (pc&3)==0 {
    // Only pages in memory are followed here, eight instructions at a time.
    line=U_NOWHERE
@@ -72,8 +72,13 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
    }
   }
   let slow=line==U_NOWHERE || (pc&3)!=0
+  // The long way counts everything itself.
+  let k=c.k
+  let held=c.held
   if !slow {
+   if !hot {uPayRead(mut c,0)}
    op=if hot {c.code[(pc>>2)&4095].to_u64()} else {s.ram[((base|(pc&4095))>>2)&0x1fffff].to_u64()}
+   uWait(mut c,op)
    let at=pc
    let later=next
    let hung=delay
@@ -104,10 +109,10 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
       20 => {v=y<<(x&63)}
       22 => {v=y>>(x&63)}
       23 => {v=(y.to_i64()>>(x&63).to_i64()).to_u64()}
-      24 => {let m=wide32(x)*wide32(y);s.lo=wide32(m);s.hi=wide32(m>>32);d=0}
-      25 => {let m=(x&0xffffffff)*(y&0xffffffff);s.lo=wide32(m);s.hi=wide32(m>>32);d=0}
-      26 => {udivide(mut s,wide32(x),wide32(y),true);s.lo=wide32(s.lo);s.hi=wide32(s.hi);d=0}
-      27 => {udivide(mut s,x&0xffffffff,y&0xffffffff,false);s.lo=wide32(s.lo);s.hi=wide32(s.hi);d=0}
+      24 => {let m=wide32(x)*wide32(y);s.lo=wide32(m);s.hi=wide32(m>>32);d=0;uPay(mut c,4)}
+      25 => {let m=(x&0xffffffff)*(y&0xffffffff);s.lo=wide32(m);s.hi=wide32(m>>32);d=0;uPay(mut c,4)}
+      26 => {udivide(mut s,wide32(x),wide32(y),true);s.lo=wide32(s.lo);s.hi=wide32(s.hi);d=0;uPay(mut c,36)}
+      27 => {udivide(mut s,x&0xffffffff,y&0xffffffff,false);s.lo=wide32(s.lo);s.hi=wide32(s.hi);d=0;uPay(mut c,36)}
       32 => {v=wide32(x+y);if v!=wide32(x)+wide32(y) {done=false}}
       34 => {v=wide32(x-y);if v!=wide32(x)-wide32(y) {done=false}}
       33 => {v=wide32(x+y)}
@@ -135,7 +140,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
      if (t&12)!=0 {slow=true} else {
       if t>=16 {r[31]=at+8}
       if (x.to_i64()>=0)==((t&1)!=0) {next=at+4+imm*4;delay=true}
-      else if (t&2)!=0 {pc=next;next=next+4}
+      else if (t&2)!=0 {pc=next;next=next+4;uPay(mut c,1)}
       else {delay=true}
      }
     }
@@ -145,10 +150,10 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
     5 => {if x!=y {next=at+4+imm*4};delay=true}
     6 => {if x.to_i64()<=0 {next=at+4+imm*4};delay=true}
     7 => {if x.to_i64()>0 {next=at+4+imm*4};delay=true}
-    20 => {if x==y {next=at+4+imm*4;delay=true} else {pc=next;next=next+4}}
-    21 => {if x!=y {next=at+4+imm*4;delay=true} else {pc=next;next=next+4}}
-    22 => {if x.to_i64()<=0 {next=at+4+imm*4;delay=true} else {pc=next;next=next+4}}
-    23 => {if x.to_i64()>0 {next=at+4+imm*4;delay=true} else {pc=next;next=next+4}}
+    20 => {if x==y {next=at+4+imm*4;delay=true} else {pc=next;next=next+4;uPay(mut c,1)}}
+    21 => {if x!=y {next=at+4+imm*4;delay=true} else {pc=next;next=next+4;uPay(mut c,1)}}
+    22 => {if x.to_i64()<=0 {next=at+4+imm*4;delay=true} else {pc=next;next=next+4;uPay(mut c,1)}}
+    23 => {if x.to_i64()>0 {next=at+4+imm*4;delay=true} else {pc=next;next=next+4;uPay(mut c,1)}}
     8 => {let v=wide32(x+imm);if v==wide32(x)+imm {r[t]=v;r[0]=0} else {slow=true}}
     9 => {r[t]=wide32(x+imm);r[0]=0}
     10 => {r[t]=if x.to_i64()<imm.to_i64() {1} else {0};r[0]=0}
@@ -161,12 +166,17 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
     17 => {
      let a=(op>>21)&31
      if (s.cp[12]&0x20000000)==0 {slow=true}
-     else if a>=16 {s.opcode=op;slow=ultraFp(mut s,op)}
-     else if a==0 {r[t]=wide32(fpRead(s,(op>>11)&31,false));r[0]=0}
-     else if a==4 {fpWrite(mut s,(op>>11)&31,y,false)}
+     else if a>=16 {
+      s.opcode=op
+      let more=if c.timed {fpCost(s,op)} else {0}
+      slow=ultraFp(mut s,op)
+      if !slow {c.k+=more;c.held=fpHeld(op)}
+     }
+     else if a==0 {r[t]=wide32(fpRead(s,(op>>11)&31,false));r[0]=0;c.held=t}
+     else if a==4 {fpWrite(mut s,(op>>11)&31,y,false);c.held=32+((op>>11)&31)}
      else if a==8 {
       if ((s.fcr&0x800000)!=0)==((t&1)!=0) {next=at+4+imm*4;delay=true}
-      else if (t&2)!=0 {pc=next;next=next+4}
+      else if (t&2)!=0 {pc=next;next=next+4;uPay(mut c,1)}
       else {delay=true}
      } else {slow=true}
     }
@@ -175,7 +185,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
      if (a&0x1ffffffff)<8388608 {
       let v=(uGetWord(mut s,mut c,x+imm,a)>>(24-(a&3)*8))&255
       r[t]=if (op>>26)==32 {((v<<56).to_i64()>>56).to_u64()} else {v}
-      r[0]=0
+      r[0]=0;c.held=t
      } else {slow=true}
     }
     33 | 37 => {
@@ -183,39 +193,39 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
      if (a&0x1ffffffff)<8388608 && (a&1)==0 {
       let v=(uGetWord(mut s,mut c,x+imm,a)>>(16-(a&2)*8))&65535
       r[t]=if (op>>26)==33 {((v<<48).to_i64()>>48).to_u64()} else {v}
-      r[0]=0
+      r[0]=0;c.held=t
      } else {slow=true}
     }
     35 => {
      let a=uReach(s,mut c,x+imm,false)
      // VI_CURRENT is stable for the slice. A polling loop need not
      // spill and reload all 32 registers for each side-effect-free read.
-     if a==0x4400010 {r[t]=wide32(s.line);r[0]=0}
-     else if (a&0x1ffffffff)<8388608 && (a&3)==0 {r[t]=wide32(uGetWord(mut s,mut c,x+imm,a));r[0]=0} else {slow=true}
+     if a==0x4400010 {uPayRead(mut c,a);r[t]=wide32(s.line);r[0]=0;c.held=t}
+     else if (a&0x1ffffffff)<8388608 && (a&3)==0 {r[t]=wide32(uGetWord(mut s,mut c,x+imm,a));r[0]=0;c.held=t} else {slow=true}
     }
     39 => {
      let a=uReach(s,mut c,x+imm,false)
-     if (a&0x1ffffffff)<8388608 && (a&3)==0 {r[t]=uGetWord(mut s,mut c,x+imm,a);r[0]=0} else {slow=true}
+     if (a&0x1ffffffff)<8388608 && (a&3)==0 {r[t]=uGetWord(mut s,mut c,x+imm,a);r[0]=0;c.held=t} else {slow=true}
     }
     55 => {
      let a=uReach(s,mut c,x+imm,false)
-     if (a&0x1ffffffff)<8388608 && (a&7)==0 {r[t]=(uGetWord(mut s,mut c,x+imm,a)<<32)|uGetWord(mut s,mut c,x+imm+4,a+4);r[0]=0} else {slow=true}
+     if (a&0x1ffffffff)<8388608 && (a&7)==0 {r[t]=(uGetWord(mut s,mut c,x+imm,a)<<32)|uGetNext(mut s,mut c,x+imm+4,a+4);r[0]=0;c.held=t} else {slow=true}
     }
     49 => {
      let a=uReach(s,mut c,x+imm,false)
-     if (a&0x1ffffffff)<8388608 && (a&3)==0 && (s.cp[12]&0x20000000)!=0 {let v=uGetWord(mut s,mut c,x+imm,a);fpWrite(mut s,t,v,false)} else {slow=true}
+     if (a&0x1ffffffff)<8388608 && (a&3)==0 && (s.cp[12]&0x20000000)!=0 {let v=uGetWord(mut s,mut c,x+imm,a);fpWrite(mut s,t,v,false);c.held=32+t} else {slow=true}
     }
     53 => {
      let a=uReach(s,mut c,x+imm,false)
-     if (a&0x1ffffffff)<8388608 && (a&7)==0 && (s.cp[12]&0x20000000)!=0 {let v=(uGetWord(mut s,mut c,x+imm,a)<<32)|uGetWord(mut s,mut c,x+imm+4,a+4);fpWrite(mut s,t,v,true)} else {slow=true}
+     if (a&0x1ffffffff)<8388608 && (a&7)==0 && (s.cp[12]&0x20000000)!=0 {let v=(uGetWord(mut s,mut c,x+imm,a)<<32)|uGetNext(mut s,mut c,x+imm+4,a+4);fpWrite(mut s,t,v,true);c.held=32+t} else {slow=true}
     }
     40 => {
      let a=uReach(s,mut c,x+imm,true)
-     if (a&0x1ffffffff)<8388608 {let m=24-(a&3)*8;let v=uGetWord(mut s,mut c,x+imm,a);uSetWord(mut s,mut c,x+imm,a,(v&(0xffffffff^(255<<m)))|((y&255)<<m))} else {slow=true}
+     if (a&0x1ffffffff)<8388608 {let m=24-(a&3)*8;let v=uGetUnder(mut s,mut c,x+imm,a);uSetWord(mut s,mut c,x+imm,a,(v&(0xffffffff^(255<<m)))|((y&255)<<m))} else {slow=true}
     }
     41 => {
      let a=uReach(s,mut c,x+imm,true)
-     if (a&0x1ffffffff)<8388608 && (a&1)==0 {let m=16-(a&2)*8;let v=uGetWord(mut s,mut c,x+imm,a);uSetWord(mut s,mut c,x+imm,a,(v&(0xffffffff^(65535<<m)))|((y&65535)<<m))} else {slow=true}
+     if (a&0x1ffffffff)<8388608 && (a&1)==0 {let m=16-(a&2)*8;let v=uGetUnder(mut s,mut c,x+imm,a);uSetWord(mut s,mut c,x+imm,a,(v&(0xffffffff^(65535<<m)))|((y&65535)<<m))} else {slow=true}
     }
     43 => {
      let a=uReach(s,mut c,x+imm,true)
@@ -223,7 +233,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
     }
     63 => {
      let a=uReach(s,mut c,x+imm,true)
-     if (a&0x1ffffffff)<8388608 && (a&7)==0 {uSetWord(mut s,mut c,x+imm,a,y>>32);uSetWord(mut s,mut c,x+imm+4,a+4,y)} else {slow=true}
+     if (a&0x1ffffffff)<8388608 && (a&7)==0 {uSetWord(mut s,mut c,x+imm,a,y>>32);uSetNext(mut s,mut c,x+imm+4,a+4,y)} else {slow=true}
     }
     57 => {
      let a=uReach(s,mut c,x+imm,true)
@@ -231,7 +241,7 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
     }
     61 => {
      let a=uReach(s,mut c,x+imm,true)
-     if (a&0x1ffffffff)<8388608 && (a&7)==0 && (s.cp[12]&0x20000000)!=0 {let v=fpRead(s,t,true);uSetWord(mut s,mut c,x+imm,a,v>>32);uSetWord(mut s,mut c,x+imm+4,a+4,v)} else {slow=true}
+     if (a&0x1ffffffff)<8388608 && (a&7)==0 && (s.cp[12]&0x20000000)!=0 {let v=fpRead(s,t,true);uSetWord(mut s,mut c,x+imm,a,v>>32);uSetNext(mut s,mut c,x+imm+4,a+4,v)} else {slow=true}
     }
     47 => {
      let a=if t<12 {0u64} else {uReach(s,mut c,x+imm,false)}
@@ -247,13 +257,15 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
     pc=at;next=at+4;delay=false;op=0
     // Its line can only change through this processor.
     if hot {c.wait=at}
+    if c.k<n {c.k=n}
     break
    }
   }
   if slow {
+   c.k=k;c.held=held
    uGiveRegs(mut s,r)
    s.pc=pc;s.next=next;s.delay=delay
-   s.ahead=k-1
+   s.ahead=if c.timed {(c.k-1)/2} else {c.k-1}
    uCachedStep(mut s,mut c)
    s.ahead=0
    r=uTakeRegs(s)
@@ -266,6 +278,9 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,n:u64) {
  }
  uGiveRegs(mut s,r)
  s.pc=pc;s.next=next;s.delay=delay;s.opcode=op
+ c.k=if c.k>n {c.k-n} else {0}
+ c.queue=if c.queue>n {c.queue-n} else {0}
+ c.quiet=if c.quiet>n {c.quiet-n} else {0}
 }
 @inline
 priv fn uTakeRegs(s:Ultra)->[u64;32] {

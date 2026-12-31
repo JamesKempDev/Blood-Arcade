@@ -1,0 +1,141 @@
+namespace orbit
+
+// What an instruction of the main processor costs beyond its one cycle. The
+// figures are measurements on consoles that others published (see CLAUDE.md).
+// UFetch.k counts the cycles of a slice, two to a tick of Count. Without
+// UFetch.timed every instruction takes one, for tests that count them.
+priv const U_LINE:u64=40
+priv const U_LINE_NEXT:u64=36
+priv const U_CODE_LINE:u64=44
+priv const U_DIRTY:u64=32
+priv const U_POST:u64=15
+@inline
+priv fn uPay(mut c:UFetch,n:u64) {if c.timed {c.k+=n}}
+// Memory first takes what is left in the write buffer.
+priv fn uDrain(mut c:UFetch) {if c.queue>c.k {c.k=c.queue}}
+// A line for the data. The second of two in a row comes a little faster.
+priv fn uPayLine(mut c:UFetch) {
+ if !c.timed {return}
+ uDrain(mut c)
+ c.k+=if c.k<c.quiet {U_LINE_NEXT} else {U_LINE}
+ c.quiet=c.k+8
+}
+priv fn uPayCode(mut c:UFetch) {
+ if !c.timed {return}
+ uDrain(mut c)
+ c.k+=U_CODE_LINE
+}
+// A read past the caches, by its place.
+priv fn uPayRead(mut c:UFetch,p:u64) {
+ if !c.timed {return}
+ uDrain(mut c)
+ c.k+=if p<0x3f00000 {32} else if (p>>20)==0x43 {10} else if p<0x5000000 {21} else if p<0x1fc00000 {213} else {2959}
+}
+// A write past them. Four of them wait beside the processor.
+priv fn uPayWrite(mut c:UFetch) {
+ if !c.timed {return}
+ if c.queue<c.k {c.queue=c.k}
+ c.queue+=U_POST
+ if c.queue>c.k+4*U_POST {c.k=c.queue-4*U_POST}
+}
+// The CACHE instruction without the lines that it moves.
+priv fn uCacheCost(t:u64,hit:bool)->u64 {
+ if (t&3)==0 {6} else if t==13 {if hit {4} else {6}} else {5}
+}
+// Does the instruction read this register? Those from 32 on are the ones of
+// the floating point unit. The answer of a load is a cycle late for the next.
+priv fn uNeeds(op:u64,held:u64)->bool {
+ let kind=op>>26
+ let a=(op>>21)&31
+ let b=(op>>16)&31
+ if held>=32 {
+  let h=held-32
+  if kind==57 || kind==61 {return b==h}
+  if kind!=17 {return false}
+  let f=op&63
+  return (a<2 || a>=16) && ((op>>11)&31)==h || a>=16 && (f<4 || f>=48) && b==h
+ }
+ if kind==0 {
+  let f=op&63
+  if f<4 || f>=56 {return b==held}
+  return f!=16 && f!=18 && (a==held || b==held)
+ }
+ if kind==2 || kind==3 || kind==15 {return false}
+ if kind==16 || kind==17 {return a>=4 && a<7 && b==held}
+ a==held || b==held && (kind==4 || kind==5 || kind==20 || kind==21 || kind==26 || kind==27 || kind==34 || kind==38 || kind>=40 && kind<=46 || kind==56 || kind==60 || kind==63)
+}
+@inline
+priv fn uWait(mut c:UFetch,op:u64) {
+ if c.held!=0 {
+  if c.timed && uNeeds(op,c.held) {c.k+=1}
+  c.held=0
+ }
+}
+// Zero or a power of two, for which a multiplication takes a short way.
+priv fn fpPlain(v:u64,long:bool)->bool {
+ if long {(v&0x7fffffffffffffff)==0 || (v&0xfffffffffffff)==0 && ((v>>52)&2047)!=0} else {(v&0x7fffffff)==0 || (v&0x7fffff)==0 && ((v>>23)&255)!=0}
+}
+priv fn fpNull(v:u64,long:bool)->bool {if long {(v&0x7fffffffffffffff)==0} else {(v&0x7fffffff)==0}}
+// Asked before the instruction runs, as that may replace what it reads.
+priv fn fpCost(s:Ultra,op:u64)->u64 {
+ let fmt=(op>>21)&31
+ let f=op&63
+ if fmt<16 || f>=48 || f>=5 && f<8 {return 0}
+ let wide=(fmt&1)!=0
+ let p=fpRead(s,(op>>11)&31,wide)
+ let full:u64=if fmt==17 {57} else {28}
+ match f {
+  0 => 2
+  1 => if fpNull(p,wide) || fpNull(fpRead(s,(op>>16)&31,wide),wide) {1} else {2}
+  2 => if fpPlain(p,wide) || fpPlain(fpRead(s,(op>>16)&31,wide),wide) {1} else if fmt==17 {7} else {4}
+  3 | 4 => if fpNull(p,wide) {1} else {full}
+  32 | 33 => if fmt==16 {0} else if fmt==17 || (if wide {p} else {p&0xffffffff})==0 {1} else {4}
+  _ => 4
+ }
+}
+// The register that the next instruction would have to wait for, or 0.
+priv fn fpHeld(op:u64)->u64 {
+ let a=(op>>21)&31
+ if a<3 {(op>>16)&31} else if a==4 || a==5 {32+((op>>11)&31)} else if a>=16 && (op&63)<48 {32+((op>>6)&31)} else {0}
+}
+// The same for a load.
+priv fn uHeld(op:u64)->u64 {
+ let kind=op>>26
+ let t=(op>>16)&31
+ if kind==49 || kind==53 {32+t} else if kind>=32 && kind<40 || kind==26 || kind==27 || kind==48 || kind==52 || kind==55 {t} else {0}
+}
+// The second half of a double word travels with the first.
+@inline
+priv fn uGetNext(mut s:Ultra,mut c:UFetch,at:u64,to:u64)->u64 {
+ let k=c.k
+ let v=uGetWord(mut s,mut c,at,to)
+ c.k=k
+ v
+}
+@inline
+priv fn uSetNext(mut s:Ultra,mut c:UFetch,at:u64,to:u64,v:u64) {
+ let k=c.k
+ let queue=c.queue
+ uSetWord(mut s,mut c,at,to,v)
+ c.k=k;c.queue=queue
+}
+// A byte in memory is written without reading the word before.
+@inline
+priv fn uGetUnder(mut s:Ultra,mut c:UFetch,at:u64,to:u64)->u64 {
+ let k=c.k
+ let v=uGetWord(mut s,mut c,at,to)
+ if to<U_HOT {c.k=k}
+ v
+}
+priv fn uLoadNext(mut s:Ultra,mut c:UFetch,at:u64,to:u64)->u64 {
+ let k=c.k
+ let v=uLoad(mut s,mut c,at,to)
+ c.k=k
+ v
+}
+priv fn uStoreNext(mut s:Ultra,mut c:UFetch,at:u64,to:u64,v:u64) {
+ let k=c.k
+ let queue=c.queue
+ uStore(mut s,mut c,at,to,v)
+ c.k=k;c.queue=queue
+}

@@ -20,13 +20,18 @@ priv extern service Paint {
  @indirect fn copy(f:u64,a:u32,b:u32,from:i64,to:i64,size:i64)
  @indirect fn go(f:u64,x:u32,y:u32,z:u32)
  @indirect fn wait(f:u64,what:u32)
+ @indirect fn time(f:u64,kind:u32,n:u32)
+ @indirect fn timed(f:u64,kind:u32)
+ @indirect fn passed(f:u64,n:u32,what:u32,@ptr mut out:[u32])
 }
 priv extern service PaintText {fn place(@ptr mut text:[u8],more:std.ffi.CStr)->u64 = "lstrcatA"}
 @derive(Copy)
 priv struct PPlane {name:u32=0,wide:u64=0,tall:u64=0}
 priv struct Painter {
  tried:bool=false,able:bool=false,calls:Vec<u64> = [],programs:Vec<u32> = [],job:u32=0,screen:u32=0,room:u64=0,
- planes:Vec<PPlane> = [],trouble:str="",turns:u64=0
+ planes:Vec<PPlane> = [],trouble:str="",turns:u64=0,
+ // Clocks of the last turns, read once the card is done with them.
+ clocks:Vec<u32> = [],asked:Vec<bool> = [],clock:u64=0
 }
 const STORE:u32=0x90d2
 const PAINT_SLOW:u64=12000
@@ -61,7 +66,8 @@ priv fn openPainter(mut g:Glass)->bool needs {Gl,Paint,PaintText} {
  let p=Painter{tried:true,calls:[Gl.find(c"glCreateShader"),Gl.find(c"glShaderSource"),Gl.find(c"glCompileShader"),Gl.find(c"glGetShaderiv"),Gl.find(c"glGetShaderInfoLog"),
   Gl.find(c"glCreateProgram"),Gl.find(c"glAttachShader"),Gl.find(c"glLinkProgram"),Gl.find(c"glGetProgramiv"),Gl.find(c"glUseProgram"),
   Gl.find(c"glGenBuffers"),Gl.find(c"glDeleteBuffers"),Gl.find(c"glBindBuffer"),Gl.find(c"glBindBufferBase"),Gl.find(c"glBufferData"),
-  Gl.find(c"glGetBufferSubData"),Gl.find(c"glCopyBufferSubData"),Gl.find(c"glDispatchCompute"),Gl.find(c"glMemoryBarrier")]}
+  Gl.find(c"glGetBufferSubData"),Gl.find(c"glCopyBufferSubData"),Gl.find(c"glDispatchCompute"),Gl.find(c"glMemoryBarrier"),
+  Gl.find(c"glGenQueries"),Gl.find(c"glBeginQuery"),Gl.find(c"glEndQuery"),Gl.find(c"glGetQueryObjectuiv")]}
  let all=true
  for f in p.calls {if f<8 || f==0xffffffffffffffff {all=false}}
  let _=Gl.error()
@@ -76,6 +82,8 @@ priv fn openPainter(mut g:Glass)->bool needs {Gl,Paint,PaintText} {
   let two=Vec.filled<u32>(2,0)
   Paint.names(p.calls[10],2,mut two)
   p.job=two[0];p.screen=two[1]
+  p.clocks=Vec.filled<u32>(8,0);p.asked=Vec.filled<bool>(8,false)
+  Paint.names(p.calls[19],8,mut p.clocks)
   p.able=Gl.error()==0
  }
  let _=Gl.error()
@@ -101,13 +109,49 @@ priv fn paintPlane(mut p:Painter,pack:LPack) needs {Paint} {
  }
  p.planes[pack.a]=PPlane{name:one[0],wide:pack.wide,tall:pack.tall}
 }
-// Does what waits. Without show, the picture stays on the card.
-priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint,std.sys.Clock} {
+// How long the card took, from the oldest of the clocks. A card that is not
+// done after so many turns is too slow in any case.
+priv fn paintClock(mut p:Painter,mut c:LCard)->bool needs {Paint} {
+ if !p.asked[p.clock] {return true}
+ let v=Vec.filled<u32>(1,0)
+ Paint.passed(p.calls[22],p.clocks[p.clock],0x8867,mut v)
+ let took:u64=50000
+ let done=v[0]!=0
+ if done {
+  Paint.passed(p.calls[22],p.clocks[p.clock],0x8866,mut v)
+  took=v[0].to_u64()/1000
+  p.asked[p.clock]=false
+ }
+ c.took=(c.took*15+(if took>50000 {50000} else {took}))/16
+ // The first turns are left out, as many cards prepare their programs in them.
+ p.turns+=1
+ if p.turns>60 && c.took>PAINT_SLOW {p.able=false;p.trouble="Card too slow"}
+ done
+}
+// The picture goes from the drawing straight into the texture of the window.
+priv fn paintKeep(mut g:Glass,w:i32,h:i32) needs {Gl,Paint} {
+ Paint.bind(g.painter.calls[12],0x88ec,g.painter.screen)
+ Gl.bind(TEX,g.names[0])
+ if g.sizes[0]==w && g.sizes[1]==h {Gl.renewKept(TEX,0,0,0,w,h,0x80e1,0x1401,0)}
+ else {Gl.room(TEX,0,0x8058,w,h,0,0x80e1,0x1401,0);g.sizes[0]=w;g.sizes[1]=h}
+ Paint.bind(g.painter.calls[12],0x88ec,0)
+}
+// Brings the picture to the memory, for saves, previews and recordings.
+priv fn paintFetch(mut g:Glass,mut s:Ultra) needs {Paint} {
+ if !s.card.stale {return}
+ s.card.stale=false
+ if g.painter.room!=s.wide.len() || g.painter.room==0 {return}
+ Paint.bind(g.painter.calls[12],STORE,g.painter.screen)
+ Paint.read(g.painter.calls[15],STORE,0,(4*s.wide.len()).to_i64(),mut s.wide)
+}
+// Does what waits. The picture stays on the card. Without show, it is left out.
+priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint} {
  if s.card.packs.is_empty() {return}
- let began=std.sys.Clock.now()
  let packs=std.mem.replace(mut s.card.packs,[])
  if !g.painter.able {return}
  let last=packs.len()-1
+ let clocked=paintClock(mut g.painter,mut s.card)
+ if clocked {Paint.time(g.painter.calls[20],0x88bf,g.painter.clocks[g.painter.clock])}
  for i in 0..packs.len() {
   if packs[i].kind==0 {paintPlane(mut g.painter,packs[i]);continue}
   if packs[i].kind==3 && (!show || i!=last) {continue}
@@ -133,21 +177,16 @@ priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint,std.sys.Cloc
    Paint.base(c[13],STORE,3,g.painter.screen)
   } else {Paint.base(c[13],STORE,3,0)}
   Paint.go(c[17],k.x.to_u32(),k.y.to_u32(),1)
-  Paint.wait(c[18],0x2200)
+  Paint.wait(c[18],0x2280)
   if k.kind==3 && s.wide.len()==k.wide*k.tall {
-   Paint.bind(c[12],STORE,g.painter.screen)
-   Paint.read(c[15],STORE,0,(4*s.wide.len()).to_i64(),mut s.wide)
+   paintKeep(mut g,k.wide.to_i32(),k.tall.to_i32())
+   s.card.there=true;s.card.stale=true
   }
  }
+ if clocked {Paint.timed(g.painter.calls[21],0x88bf);g.painter.asked[g.painter.clock]=true;g.painter.clock=(g.painter.clock+1)%8}
  Paint.one(g.painter.calls[9],0)
  let wrong=Gl.error()
  if wrong!=0 {g.painter.able=false;g.painter.trouble="The card refused a drawing ($wrong)"}
- let took=(std.sys.Clock.now()-began)/1000
- s.card.took=(s.card.took*15+(if took>50000 {50000} else {took}))/16
- // A card that takes most of a frame is no help. The first turns are left out,
- // as many cards prepare their programs in them.
- g.painter.turns+=1
- if g.painter.turns>60 && s.card.took>PAINT_SLOW {g.painter.able=false;g.painter.trouble="Card too slow"}
 }
 // Decides who draws the larger picture. A change starts it anew.
 priv fn choosePainter(mut g:Glass,mut u:Ultra,playing:bool) needs {Gl,Paint,PaintText} {
@@ -156,6 +195,7 @@ priv fn choosePainter(mut g:Glass,mut u:Ultra,playing:bool) needs {Gl,Paint,Pain
   if !want && u.fine>1 && u.card.name.is_empty() {u.card.name=if g.painter.trouble.is_empty() {"processor"} else {"processor (${g.painter.trouble})"}}
   return
  }
+ paintFetch(mut g,mut u)
  largeForget(mut u)
  u.card.on=want
  u.card.took=0
@@ -265,7 +305,7 @@ priv fn cardCheck() needs {Win,Gl,Card,Paint,PaintText,std.tasks.Tasks,std.sys.C
    cardPack(mut b.card,mut b.back,jobs)
    let t2=std.sys.Clock.now()
    ultraVideoCrew(mut b)
-   paintAll(mut g,mut b,true)
+   paintAll(mut g,mut b,true);paintFetch(mut g,mut b)
    let t3=std.sys.Clock.now()
    slow=(t1-t0)/1000;fast=(t3-t2)/1000
    if i+1==times {out="${out}pack ${(t2-t1)/1000} "}

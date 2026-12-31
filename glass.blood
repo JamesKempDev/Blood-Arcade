@@ -36,6 +36,7 @@ priv extern service Gl {
  fn point(x:f64,y:f64) = "glVertex2d"
  fn find(name:std.ffi.CStr)->u64 = "wglGetProcAddress"
  fn room(kind:u32,level:i32,inside:i32,w:i32,h:i32,edge:i32,layout:u32,part:u32,none:u64) = "glTexImage2D"
+ fn renewKept(kind:u32,level:i32,x:i32,y:i32,w:i32,h:i32,layout:u32,part:u32,at:u64) = "glTexSubImage2D"
  fn sieve(how:u32,level:f32) = "glAlphaFunc"
  fn mixing(kind:u32,name:u32,v:i32) = "glTexEnvi"
  fn cut(x:i32,y:i32,w:i32,h:i32) = "glScissor"
@@ -205,8 +206,9 @@ priv fn body(g:Glass,r:Viewport,sharp:SheetView) needs {Gl} {
  Gl.bind(TEX,g.sharp.sheet)
  slab(g,r,sharp.x.to_f64()/1024.0,sharp.y.to_f64()/512.0,(sharp.x+sharp.w).to_f64()/1024.0,(sharp.y+sharp.h).to_f64()/512.0)
 }
-// Draws one frame inside the area. r is the picture's place within it.
-priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,fx:Effects,sharp:SheetView,floor:Floor) needs {Win,Gl,Card} {
+// Draws one frame inside the area. r is the picture's place within it. With
+// kept, the card has the picture already.
+priv fn drawGlass(mut g:Glass,kept:bool,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,fx:Effects,sharp:SheetView,floor:Floor) needs {Win,Gl,Card} {
  if area.x!=g.area.x || area.y!=g.area.y || area.w!=g.area.w || area.h!=g.area.h {
   g.area=area
   let _=Win.resize(g.window,0,area.x,area.y,area.w,area.h,0x10)
@@ -215,7 +217,7 @@ priv fn drawGlass(mut g:Glass,area:Viewport,r:Viewport,pixels:[u32],w:i32,h:i32,
  Gl.off(0xbe2)
  Gl.tint(1.0,1.0,1.0,1.0)
  Gl.clear(0x4000)
- upload(mut g,0,w,h,pixels)
+ if kept {Gl.bind(TEX,g.names[0])} else {upload(mut g,0,w,h,pixels)}
  // A picture with more dots than its place on the screen is made smaller.
  let least:i32=if w>r.w || h>r.h {0x2601} else {0x2600}
  Gl.setting(TEX,0x2801,least)

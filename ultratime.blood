@@ -6,6 +6,9 @@ namespace orbit
 @derive(std.Json)
 pub struct UltraTimes {
  si:u64=0,
+ // Cycles that the main processor has used of the next slice already, and the
+ // ones until its write buffer is empty.
+ over:u64=0,queue:u64=0,
  sp:u64=0,more:bool=false,spMem:u64=0,spRam:u64=0,spLen:u64=0,spRead:bool=false,
  dp:u64=0,sync:bool=false,
  // All drawing time asked for so far, and lists that are not finished: where
@@ -94,7 +97,7 @@ priv fn dpBusy(mut s:Ultra,steps:u64) {
  let n=if s.time.dp+ticks>3000000 {3000000-s.time.dp} else {ticks}
  s.time.dp+=n;s.time.asked+=n
 }
-// How far the clock is inside a slice. s.ahead counts instructions.
+// How far the clock is inside a slice. s.ahead counts at the usual pace.
 priv fn uAhead(s:Ultra)->u64 {if s.pace==4 {s.ahead} else {s.ahead*4/s.pace}}
 // A shorter time if the player has raised the clock.
 priv fn uQuick(s:Ultra,ticks:u64)->u64 {if s.pace==4 {ticks} else {(ticks*4+s.pace-1)/s.pace}}
@@ -193,9 +196,10 @@ priv fn dpTicks(s:Ultra,pixels:u64)->u64 {
  let tenths=if kind==3 {pixels*(if s.dp.size==3 {5u64} else {3})} else if kind==2 {pixels*5} else {pixels*DP_SHOWN[dpRow(s.dp)]/320}
  (tenths*3+20)/40
 }
-// Loading a texture: eight bytes a step at best, and the way to the memory.
+// Loading a texture. A block of 2 KB keeps the texture memory busy for 820
+// steps, and each load takes about 65 more (Accu64, LPR1 and LTS1).
 priv fn dpLoads(mut s:Ultra,bytes:u64) {
- let n=(bytes/6+40)*3/4
+ let n=(bytes*2/5+65)*3/4
  s.time.loads+=n
  dpBusy(mut s,n)
 }

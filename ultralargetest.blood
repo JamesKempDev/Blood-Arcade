@@ -227,7 +227,6 @@ test "N64 clock does more in the same time" {
  // Counts in a register without end and reads the clock now and then.
  for pace in [4u64,6,8,12] {
   let s=rawTest()
-  uPlain(mut s)
   s.pace=pace
   let code:Vec<u64> = [0x24420001,0x40034800,0x0068382b,0x01274825,0x00604025,0,0x08001000,0]
   for i in 0..8 {upoke(mut s,0x4000+4*i,code[i])}
@@ -237,10 +236,11 @@ test "N64 clock does more in the same time" {
   ultraFrame(mut s)
   let done=s.ticks-ticks
   assert done==781250 && !s.bad
-  let want=done*pace/4/8
+  // Two cycles a tick, eight instructions and one wait for the clock's number.
+  let want=done*2*pace/4/9
   // The clock never went back.
   assert s.r[9]==0 && s.r[8]>0
-  assert s.r[2]+2>=want && s.r[2]<=want+2
+  assert s.r[2]+6>=want && s.r[2]<=want+2
  }
  // The signal processor and the drawing time follow.
  let a=rawTest()

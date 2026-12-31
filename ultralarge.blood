@@ -260,6 +260,7 @@ priv fn largeCatch(mut s:Ultra) {
  largeWork(mut s.back,jobs)
 }
 pub fn largeForget(mut s:Ultra) {
+ s.card.there=false;s.card.stale=false
  if s.large.is_empty() && s.jobs.is_empty() {return}
  s.large=[];s.jobs=[];s.back=LBack{};s.card.packs=[]
 }
@@ -437,7 +438,7 @@ priv fn largeVideo(mut s:Ultra)->bool {
 priv fn largeVideoCrew(mut s:Ultra)->bool needs {std.tasks.Tasks} {
  s.wideW=0;s.wideH=0
  let job=LJob{}
- let .Some(v)=largeOpen(mut s,mut job) else {s.wide=[];return false}
+ let .Some(v)=largeOpen(mut s,mut job) else {s.wide=[];s.card.there=false;s.card.stale=false;return false}
  if s.card.on {
   // The player hands all of this to the card, which fills in the picture.
   if largeWaits(s,v.at) {
@@ -450,6 +451,7 @@ priv fn largeVideoCrew(mut s:Ultra)->bool needs {std.tasks.Tasks} {
   s.wideW=v.w;s.wideH=v.h
   return true
  }
+ s.card.there=false;s.card.stale=false
  if largeWaits(s,v.at) {
   let jobs=std.mem.replace(mut s.jobs,[])
   largeWorkCrew(mut s.back,jobs)
@@ -465,6 +467,13 @@ priv fn largeVideoCrew(mut s:Ultra)->bool needs {std.tasks.Tasks} {
  s.wide=move wide
  s.wideW=v.w;s.wideH=v.h
  true
+}
+// A sum of some of the memory that is shown.
+@overflow(wrap)
+priv fn ultraGlance(s:Ultra)->u64 {
+ let sum:u64=0
+ for i in 0..1024 {sum=(sum*65599+s.ram[((s.io[129]&0xffffff)/4+i*37)&0x1fffff].to_u64())&0xffffffff}
+ sum
 }
 // The large picture at 640 dots a line, as saves and previews hold it.
 priv fn largeShrunk(p:Vec<u32>,w:u64,h:u64)->Vec<u32> {

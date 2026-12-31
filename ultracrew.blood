@@ -26,7 +26,7 @@ priv fn dpList(mut s:Ultra,end:u64) {
     let pixels=xSize(s.dp,s.queue,from)
     s.drawWork+=pixels
     if s.drawWork>32000000 {s.bad=true}
-    if pixels>0 {let t=dpTicks(s,pixels);s.time.guess+=t;dpBusy(mut s,t+12)}
+    if pixels>0 {let t=dpTicks(s,pixels);s.time.guess+=t;dpBusy(mut s,if op<16 {t} else {t+12})}
    } else {
     // Waits of a fixed length (n64brew.dev, Reality Display Processor).
     if op==38 {dpBusy(mut s,19)} else if op==39 {dpBusy(mut s,37)} else if op==40 {dpBusy(mut s,25)}

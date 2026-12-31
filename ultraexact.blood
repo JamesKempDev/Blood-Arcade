@@ -203,7 +203,7 @@ priv fn xKey(v:u64,width:u64)->u64 {
 }
 @inline
 @overflow(wrap)
-priv fn xApart(a:i64,b:i64)->u64 {(if a<b {b-a} else {a-b}).to_u64()}
+priv fn xApart(d:i64)->u64 {(if d<0 {0-d-1} else {d}).to_u64()}
 @overflow(wrap)
 priv fn xRough(r:u64,g:u64,b:u64,d:u64)->u64 {
  let rr=if r+d>255 {255u64} else {r+d}
@@ -324,6 +324,16 @@ priv fn xRect(a:u64,b:u64,c:u64,d:u64,op:u64)->XShape {
  }
  v
 }
+// The colour that a value of the picture stands for.
+@inline
+@overflow(wrap)
+priv fn xUnder(have:u64,size:u64)->u64 {
+ if size==2 {
+  let v=((have&0x3e000)<<38)|((have&0x1f00)<<27)|((have&0xf8)<<16)
+  return v|((v>>5)&0x0007000700070000)
+ }
+ if size==3 {xSpread(have)&0x00ff00ff00ff0000} else {xSpread(have*0x01010100)}
+}
 @overflow(wrap)
 priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) {
  let v=shape
@@ -379,6 +389,13 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
  // Between the pixels of a flat picture a larger copy may look at more of its
  // texture, but never beyond the last one, where its neighbour begins.
  let block=v.block && w.scale>1
+ // The console goes through a line from its long edge. Three inputs come one
+ // pixel off there. Only the usual size does the same, as they are faults.
+ let turn:i64=if v.left {1} else {0-1}
+ let pipeline=w.scale==1
+ let lateTexel=pipeline && v.textured && !none && ((pipeUses(pipe.two)>>2)&257)!=0
+ let lateShade=pipeline && v.shaded && m.two && m.a2==2
+ let lateUnder=pipeline && m.two && (m.p1==1 || m.m1==1)
  for yy in first..last {
   if !xOwns(w,yy.to_u64()) {continue}
   let least:i64=0x7fffffff
@@ -427,9 +444,12 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
   // Groups of eight pixels that something is written to.
   let groups:u64=0
   let group:u64=1024
+  let before:u64=0
+  let current:u64=if lateUnder {w.c[row+from.to_u64()].to_u64()} else {0}
   for xx in from..to {
    let x=xx.to_u64()
    let n=xx-from
+   if lateUnder {before=current;current=w.c[row+x].to_u64()}
    let count=if xx>=whole && xx<half {8u64} else {xSamples(l,r,xx)}
    if count==0 {continue}
    if kind==3 {w.c[row+x]=xPlain(w,if w.scale==1 {place+x} else {y/w.scale*w.dp.width+x/w.scale});w.heldC[y]=3;continue}
@@ -471,6 +491,7 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
     }
    }
    if random {dice=xGrain(salt+x);src[20]=xAll((dice>>40)&255)}
+   let late:u64=0
    if v.textured {
     let k=if block {(if !pipe.filter {xx/scale*scale} else if xx>v.lastX*scale {v.lastX*scale} else {xx})-from} else {n}
     let tu=cur[4]+k*wide[4]
@@ -485,10 +506,11 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
       let nw=xPart((cur[6]+(n+1)*wide[6])>>16)
       nextU=xPlace((tu+wide[4])>>16,nw);nextV=xPlace((tv+wide[5])>>16,nw);ahead=xx+1
       let dw=xPart((cur[6]+n*wide[6]+v.down[6])>>16)
-      let a=xApart(su,nextU)
-      let b=xApart(sv,nextV)
-      let c=xApart(su,xPlace((tu+v.down[4])>>16,dw))
-      let d=xApart(sv,xPlace((tv+v.down[5])>>16,dw))
+      // A step back is taken as one less than it is (Accu64, rdp-texture-cycles).
+      let a=xApart((nextU-su)*turn)
+      let b=xApart((nextV-sv)*turn)
+      let c=xApart(xPlace((tu+v.down[4])>>16,dw)-su)
+      let d=xApart(xPlace((tv+v.down[5])>>16,dw)-sv)
       if b>a {a=b}
       if d>c {c=d}
       src[14]=xAll(xLevel(w.dp,g,mut pipe,if a>c {a} else {c}))
@@ -500,6 +522,18 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
     if (film&1)!=0 {src[1]=xFilm(w.dp,src[1])}
     if pipe.second {src[2]=xSpread(if pipe.filter {tapFilter(w.dp,mut g,mut pipe.far,su,sv)} else {tapPoint(w.dp,mut g,pipe.far,su,sv)})}
     if (film&2)!=0 {src[2]=xFilm(w.dp,src[2])}
+    if lateTexel {
+     // The last cycle sees the first texture of the pixel that follows.
+     let nu=tu+turn*wide[4]
+     let nv=tv+turn*wide[5]
+     let lu=nu>>16
+     let lv=nv>>16
+     if !v.straight {let nw=xPart((cur[6]+(n+turn)*wide[6])>>16);lu=xPlace(lu,nw);lv=xPlace(lv,nw)}
+     let t=if pipe.raw {tRaw(ram,w.dp,((lu>>5)&4095).to_u64(),((lv>>5)&4095).to_u64())} else if pipe.filter {tapFilter(w.dp,mut g,mut pipe.near,lu,lv)} else {tapPoint(w.dp,mut g,pipe.near,lu,lv)}
+     late=xSpread(t)
+     if (film&1)!=0 {late=xFilm(w.dp,late)}
+     if !pipe.cycles {src[2]=late;src[10]=xAll(late&511)}
+    }
     if (used&0x600)!=0 {src[9]=xAll(src[1]&511);src[10]=xAll(src[2]&511)}
    }
    let shade:u64=0
@@ -523,6 +557,7 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
       let t=src[1];src[1]=src[2];src[2]=t
       let k=src[9];src[9]=src[10];src[10]=k
      }
+     if lateTexel {src[2]=late;src[10]=xAll(late&511)}
     }
     xCycle(src,pipe.two)
    }
@@ -536,11 +571,14 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
     color=(src[pipe.two.a]&0x01ff01ff01ff0000)|least
    }
    color=xClamp(color)
+   // With two cycles the first one's alpha is compared (Accu64, 2671).
+   let judged=if !none && pipe.cycles {xHold(src[0]&511)} else {color&255}
    // Coverage and alpha can stand in for each other.
    let alpha=color&255
    let cover=count
    if m.times {
-    alpha=(alpha+(alpha>>7))*count
+    if alpha==255 {alpha=256}
+    alpha=alpha*count
     alpha=(alpha+4)>>3
     cover=alpha>>5
     if alpha>255 {alpha=255}
@@ -555,29 +593,35 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
    }
    if m.limit {
     if m.noise {
-     if (color&255)<((dice>>48)&255) {continue}
-    } else if (color&255)<m.least {continue}
+     if judged<((dice>>48)&255) {continue}
+    } else if judged<m.least {continue}
    }
-   if cover==0 {continue}
+   // Without smoothing the first sample has decided already.
+   if cover==0 && m.aa {continue}
    let at=row+x
    let under:u64=0
    let kept:u64=7
    if !m.direct {
     let have=w.c[at].to_u64()
-    if m.size==2 {
-     under=((have&0x3e000)<<38)|((have&0x1f00)<<27)|((have&0xf8)<<16)
-     under|=(under>>5)&0x0007000700070000
-     if m.reads {kept=have&7}
-    } else if m.size==3 {
-     under=xSpread(have)&0x00ff00ff00ff0000
-     if m.reads {kept=(have>>5)&7}
-    } else {under=xSpread(have*0x01010100)}
+    under=xUnder(have,m.size)
+    if m.reads {if m.size==2 {kept=have&7} else if m.size==3 {kept=(have>>5)&7}}
    }
    let over=((cover+kept)&8)!=0
+   // The first cycle of the blender still has the colour from the memory of
+   // the pixel before, the second the alpha of the shade of the next one.
+   let early=under
+   if lateUnder {
+    let at=if turn>0 {xx-1} else {xx+1}
+    if at>=from && at<to {
+     let have=if turn>0 {before} else {w.c[row+at.to_u64()].to_u64()}
+     early=xUnder(have,m.size)
+    }
+   }
+   let veiled=if lateShade {uTint(cur[3]+(n+turn)*wide[3])} else {shade&255}
    if m.zTest && m.kind<2 && over && !front {continue}
    if m.two {
-    let p=if m.p1==1 {under} else if m.p1==2 {m.blend} else if m.p1==3 {m.fog} else {color}
-    let q=if m.m1==1 {under} else if m.m1==2 {m.blend} else if m.m1==3 {m.fog} else {color}
+    let p=if m.p1==1 {early} else if m.p1==2 {m.blend} else if m.p1==3 {m.fog} else {color}
+    let q=if m.m1==1 {early} else if m.m1==2 {m.blend} else if m.m1==3 {m.fog} else {color}
     let a=if m.a1==1 {(m.fog&255)>>3} else if m.a1==2 {(shade&255)>>3} else if m.a1==3 {0} else {alpha>>3}
     let b=if m.b1==1 {kept<<2} else if m.b1==2 {31} else if m.b1==3 {0} else {31-a}
     // A colour mixed with itself stays as it is.
@@ -590,12 +634,12 @@ priv fn xDraw(ram:Vec<u32>,hidden:Vec<u8>,mut w:XWork,mut g:UDraw,shape:XShape) 
     let q=if m.m2==1 {under} else if m.m2==2 {m.blend} else if m.m2==3 {m.fog} else {color}
     if m.onCover && !over {final=q}
     else if !(m.b2==0 && m.a2==0 && alpha==255) {
-     let a=if m.a2==1 {(m.fog&255)>>3} else if m.a2==2 {(shade&255)>>3} else if m.a2==3 {0} else {alpha>>3}
+     let a=if m.a2==1 {(m.fog&255)>>3} else if m.a2==2 {veiled>>3} else if m.a2==3 {0} else {alpha>>3}
      let b=if m.b2==1 {kept<<2} else if m.b2==2 {31} else if m.b2==3 {0} else {31-a}
      final=if m.force {xWeigh(p,a,q,b+1)} else {xShare(p,a,q,b+1)}
     }
    }
-   let left=if m.dest==0 {if mixes || parted {if over {7} else {(cover+kept)&7}} else {cover-1}} else if m.dest==1 {(cover+kept)&7} else if m.dest==2 {7} else {kept}
+   let left=if m.dest==0 {if mixes || parted {if over {7} else {(cover+kept)&7}} else {(cover+7)&7}} else if m.dest==1 {(cover+kept)&7} else if m.dest==2 {7} else {kept}
    if m.size==2 {
     let red=(final>>48)&255
     let green=(final>>32)&255

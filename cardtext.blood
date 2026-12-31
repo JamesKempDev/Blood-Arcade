@@ -25,6 +25,7 @@ int64_t wide(uint o) {return int64_t(int(J[at+o]));}
 uint64_t whole(uint o) {return uint64_t(J[at+o+1u])<<32|uint64_t(J[at+o]);}
 int64_t both(uint o) {return int64_t(whole(o));}
 bool is(int n) {return (fl>>n&1u)!=0u;}
+int pace(int d) {return d<0?-d-1:d;}
 ivec4 apart(uint v) {return ivec4(v>>24,(v>>16)&255u,(v>>8)&255u,v&255u);}
 int side(int v) {v&=511;return v>=384?v-512:v;}
 int factor(int v) {v&=511;return v>=256?v-512:v;}
@@ -213,6 +214,7 @@ void main() {
   if (count==8) {offX=0;offY=0;}
   bool block=(ty>>4&1u)!=0u&&scale>1,textured=(ty>>2&1u)!=0u,shaded=(ty>>1&1u)!=0u;
   uint levels=ty>>8&15u;
+  int turn=(ty&1u)!=0u?1:-1;
   bool lod=textured&&kind!=2u&&is(18)&&levels>0u;
   bool filters=textured&&kind!=2u&&is(17);
   int from=max(least>>3,word(60u));
@@ -277,8 +279,8 @@ void main() {
     su=place(su,w);sv=place(sv,w);
     if (lod) {
      ivec2 nw=part(int((tw+ww)>>16)),dw=part(int((tw+wide(48u))>>16));
-     int a=max(abs(place(int((tu+wu)>>16),nw)-su),abs(place(int((tv+wv)>>16),nw)-sv));
-     int b=max(abs(place(int((tu+wide(46u))>>16),dw)-su),abs(place(int((tv+wide(47u))>>16),dw)-sv));
+     int a=max(pace(turn*(place(int((tu+wu)>>16),nw)-su)),pace(turn*(place(int((tv+wv)>>16),nw)-sv)));
+     int b=max(pace(place(int((tu+wide(46u))>>16),dw)-su),pace(place(int((tv+wide(47u))>>16),dw)-sv));
      uint size=uint(max(a,b)),level=0u,share=0u,finest=J[st+3u]>>8;
      bool close=size<32u;
      if (close) {
@@ -331,9 +333,9 @@ void main() {
    color=ivec4(src[J[st+22u]&31u].rgb,least);
   }
   color=ivec4(hold(color.r),hold(color.g),hold(color.b),hold(color.a));
-  int alpha=color.a,cover=count;
+  int alpha=color.a,cover=count,judged=!is(13)&&is(14)?hold(src[0].a):color.a;
   if (is(7)) {
-   alpha=((alpha+(alpha>>7))*count+4)>>3;
+   alpha=((alpha==255?256:alpha)*count+4)>>3;
    cover=alpha>>5;
    alpha=min(alpha,255);
   }
@@ -350,10 +352,10 @@ void main() {
    alpha=min(alpha+(veil==1u?7-d:d),255);
   }
   if (is(9)) {
-   if (is(10)) {if (color.a<(int(dice>>48)&255)) continue;}
-   else if (color.a<int(J[st+3u]&255u)) continue;
+   if (is(10)) {if (judged<(int(dice>>48)&255)) continue;}
+   else if (judged<int(J[st+3u]&255u)) continue;
   }
-  if (cover==0) continue;
+  if (cover==0&&is(3)) continue;
   ivec3 under=ivec3(have>>24,have>>16&255u,have>>8&255u);
   int kept=is(5)?int(have>>5&7u):7;
   bool over=((cover+kept)&8)!=0;
@@ -382,7 +384,7 @@ void main() {
    }
   }
   uint dest=modes>>2&3u;
-  int left=dest==0u?(mixes||parted?(over?7:(cover+kept)&7):cover-1):dest==1u?(cover+kept)&7:dest==2u?7:kept;
+  int left=dest==0u?(mixes||parted?(over?7:(cover+kept)&7):(cover+7)&7):dest==1u?(cover+kept)&7:dest==2u?7:kept;
   have=uint(final.r)<<24|uint(final.g)<<16|uint(final.b)<<8|uint(left)<<5;
   if (is(1)) deepHave=depthPack(uint(deep))<<4|J[at+56u];
  }

@@ -341,7 +341,7 @@ priv fn ultraFrame(mut s:Ultra) {
  let f=uBegin(mut s)
  while ultraSome(mut s,mut f) {xFlush(mut s)}
  xFlush(mut s)
- uGive(mut s,f.fetch)
+ uGive(mut s,f.fetch);s.time.over=f.fetch.k;s.time.queue=f.fetch.queue
  ultraVideo(mut s)
  uFinish(mut s)
 }
@@ -369,12 +369,14 @@ priv fn uRunCrew(mut s:Ultra) needs {std.tasks.Tasks} {
  let f=uBegin(mut s)
  while ultraSome(mut s,mut f) {xFlushCrew(mut s)}
  xFlushCrew(mut s)
- uGive(mut s,f.fetch)
+ uGive(mut s,f.fetch);s.time.over=f.fetch.k;s.time.queue=f.fetch.queue
 }
 priv struct UPlace {fetch:UFetch,line:u64=0,done:u64=0}
 priv fn uBegin(mut s:Ultra)->UPlace {
  s.transfers=0;s.drawWork=0;s.taskCount=0
- UPlace{fetch:uTake(s)}
+ let f=uTake(s)
+ f.timed=true;f.k=s.time.over;f.queue=s.time.queue
+ UPlace{fetch:f}
 }
 // Runs until the picture is complete, or until a list has to be drawn.
 priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
@@ -423,8 +425,9 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
     }
    }
    ultraCause(mut s)
-   let steps=n
-   if s.pace!=4 {let all=n*s.pace+s.spare;s.spare=all&3;steps=all>>2}
+   // Two cycles of the processor to a tick.
+   let steps=2*n
+   if s.pace!=4 {let all=2*n*s.pace+s.spare;s.spare=all&3;steps=all>>2}
    uRun(mut s,mut f.fetch,steps)
    if pi>=0x100000000 {piElapsed(mut s,n)}
    if si {siElapsed(mut s,n)}
