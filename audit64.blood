@@ -1,0 +1,118 @@
+namespace orbit
+
+// Read-only observer for the two published Accu64 result layouts. All addresses
+// come from the matching debug symbols. No changes to the guest or its inputs.
+// Inspect KSEG0 through the CPU's cache without filling or spilling a line.
+priv fn auditWord(s:Ultra,a:u64)->u64 {
+ let line=(a>>4)&511
+ if s.cache.dtag.len()==512 && (s.cache.dtag[line].to_u64()&0xfffff001)==((a&0x7ff000)|1) {
+  return s.cache.data[(a>>2)&2047].to_u64()
+ }
+ uram(s,a)
+}
+priv fn auditByte(s:Ultra,a:u64)->u64 {(auditWord(s,a)>>((3-(a&3))*8))&255}
+
+priv fn auditSkip(v:u64,flags:u64)->bool {
+ match v {
+  0x8000000 | 0x20000 | 0x40000 | 0x80000 | 0x1000000 | 0x2000000 | 0x10000000=>true,
+  0x100000=>(flags&0xff0000)!=0,
+  0x200000=>(flags&0xff00)!=0,
+  _=>v>>4==64 || v>>4==128
+ }
+}
+priv fn auditOutside(v:u64,lo:u64,hi:u64)->bool {
+ let n=signedU(ux(v))
+ n<signedU(ux(lo)) || n>signedU(ux(hi))
+}
+priv fn auditRows(s:Ultra,old:bool)->str {
+ let n=auditWord(s,if old {0x31ce8} else {0x8c768})
+ let base=if old {0x80077a50u64} else {auditWord(s,0x8c778)}
+ if n==0 || n>4096 || base<0x80000000 || base+20*n>0x80800000 || base%4!=0 {return "Invalid table $base $n"}
+ let rows="id,kind,value,lower,upper,missing,status\n"
+ let counts=Vec.filled<u64>(11,0)
+ let seen=Vec.filled<u8>(65536,0)
+ let passed:u64=0
+ let failed:u64=0
+ let out:u64=0
+ let missing:u64=0
+ let defaults:u64=0
+ for i in 0..n {
+  let p=base+20*i
+  let t=auditWord(s,p)
+  let k=auditWord(s,p+4)
+  if t<0x80000000 || t+16>0x80800000 || t%4!=0 || k>10 {return "Invalid result $i $t $k"}
+  let id=auditWord(s,t)>>16
+  if seen[id]!=0 {return "Duplicate ID $id"}
+  seen[id]=1
+  let flags=auditWord(s,t+12)
+  let v=auditWord(s,p+8)
+  let lo=auditWord(s,p+12)
+  let hi=auditWord(s,p+16)
+  let timed=k==3 || k==8 || k==10
+  let outside=timed && auditOutside(v,lo,hi)
+  if outside {out+=1}
+  counts[k]+=1
+  let expected=k==5 && auditSkip(v,flags)
+  let absent=flags>>24!=0 && k!=4 && !expected && !(k==5 && v==65536)
+  if absent {missing+=1}
+  let status=if k==0 {"pending"} else if expected {defaults+=1;"default"}
+   else if k==2 || k==5 || k==6 || outside || absent {failed+=1;"fail"}
+   else {passed+=1;"pass"}
+  rows.push("$id,$k,$v,$lo,$hi,$absent,$status\n")
+ }
+ let exact=counts[1]+counts[8]+counts[9]+counts[10]
+ let inside=counts[3]+counts[8]+counts[10]-out
+ "rows $n passed $passed failed $failed pending ${counts[0]} default $defaults\nexact $exact different ${counts[2]} inside $inside outside $out observed ${counts[4]} missing $missing expected faults ${counts[7]+counts[9]+counts[10]} other faults ${counts[6]} skipped ${counts[5]}\n$rows"
+}
+priv fn accuracy64(args:Vec<str>) needs {std.sys.Fs} fails {std.sys.IoError} {
+ std.sys.Fs.make_dir_all("Regression")?
+ let latest="Regression/accuracy-latest.txt"
+ writeRun(latest,"Incomplete")?
+ let data=if args.len()==2 {cartridgeAt(args[1])} else {Loaded{}}
+ let old=data.data.len()==2101248
+ if !(old || data.data.len()==16781312) || uSum(data.data,0,data.data.len())!=if old {2493689697u64} else {2045385679} {
+  writeRun(latest,"Use --accuracy64 with the published 8a194410 or 62972f5 cartridge.")?
+  return
+ }
+ let rev=if old {"8a194410"} else {"62972f5"}
+ let path="Regression/accuracy-$rev.txt"
+ writeRun(latest,"See $path")?
+ writeRun(path,"Starting $rev")?
+ let s=Ultra{}
+ if !loadUltra(mut s,data.data) {writeRun(path,"Boot failed")?;return}
+ s.exact=true
+ let flag=if old {0x31cd8u64} else {0x8cd70}
+ for i in 1..=36000 {
+  ultraFrame(mut s)
+  if s.bad {writeRun(path,"Fault at $i")?;return}
+  if i>300 && auditByte(s,flag)==1 {
+   writeRun(path,"0.21.7.21 $rev frame $i exact 1x\n${auditRows(s,old)}")?
+   return
+  }
+  if i%600==0 {writeRun(path,"Running $rev frame $i")?}
+ }
+ writeRun(path,"Timeout after 36000 frames")?
+}
+
+test "audit reads dirty data without altering RAM and compares signed timing bounds" {
+ let s=Ultra{ram:[4],cache:uCaches()}
+ s.cache.dtag[0]=3;s.cache.data[0]=0xabcdef12
+ assert auditByte(s,0x80000001)==0xcd && s.ram[0]==4
+ assert !auditOutside(0xffffffff,0xfffffffe,1) && auditOutside(0xfffffffd,0xfffffffe,1)
+ assert auditSkip(0x100000,0x10000) && !auditSkip(0x100000,0)
+}
+
+test "audit counts a dual timing failure and a missing observation only once each" {
+ let s=Ultra{ram:Vec.filled<u32>(0x90000/4,0)}
+ upoke(mut s,0x8c768,3);upoke(mut s,0x8c778,0x80001000)
+ for i in 0..3 {
+  upoke(mut s,0x1000+i*20,0x80002000+i*32)
+  upoke(mut s,0x2000+i*32,(i+1)<<16)
+ }
+ upoke(mut s,0x1004,8);upoke(mut s,0x1008,4)
+ upoke(mut s,0x1018,2);upoke(mut s,0x202c,0x1000000)
+ upoke(mut s,0x102c,5);upoke(mut s,0x1030,0x100000);upoke(mut s,0x204c,0x10000)
+ let report=auditRows(s,false)
+ assert report.contains("passed 0 failed 2 pending 0 default 1")
+ assert report.contains("exact 1 different 1 inside 0 outside 1 observed 0 missing 1")
+}
