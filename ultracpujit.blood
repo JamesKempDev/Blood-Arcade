@@ -10,7 +10,7 @@ namespace orbit
 // non-KSEG0 access, exception, or rare opcode exits cleanly before modifying
 // state so uRun / uCachedStep handles it with bit-exact timing.
 
-priv const CPU_SLAB:u64=67108864
+priv const CPU_SLAB:u64=268435456
 priv const CPU_DISP_BYTES:u64=16777216
 priv const CPU_MAX_OPS:u64=48
 

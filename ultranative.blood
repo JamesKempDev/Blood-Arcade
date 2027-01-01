@@ -530,12 +530,26 @@ priv fn nativeLoad(mut j:NativeJob,op:u64,p:NativeAt)->bool {
  let kind=(op>>11)&31
  let elem=(op>>7)&15
  let reg=((op>>16)&31)*32
- if kind==0 || kind==1 {
-  nativePlace(mut j.b,op,1u64<<kind)
-  if kind==1 {ox(mut j.b,0xa801,2);outIf(mut j,0x85,p,1)}
+ if kind==0 {
+  nativePlace(mut j.b,op,1)
   nativeWindow(mut j.b,3,6)
   vi(mut j.b,2,1,1,0x58,0,0,2,0,0)
-  nativeMerge(mut j.b,reg,G_LOAD+(kind*16+elem)*256)
+  nativeMerge(mut j.b,reg,G_LOAD+elem*256)
+  return true
+ }
+ if kind==1 {
+  nativePlace(mut j.b,op,2)
+  ox(mut j.b,0xa801,2);let odd=skip8(mut j.b,0x75)
+  nativeWindow(mut j.b,3,6)
+  vi(mut j.b,2,1,1,0x58,0,0,2,0,0)
+  nativeMerge(mut j.b,reg,G_LOAD+(16+elem)*256)
+  let done=skip8(mut j.b,0xeb)
+  land8(mut j.b,odd)
+  emit8(mut j.b,0x3d);emit32(mut j.b,4083);outIf(mut j,0x87,p,1)
+  nativeWindow(mut j.b,3,6)
+  vi(mut j.b,2,1,1,0x5a,0,0,2,0,0)
+  nativeMerge(mut j.b,reg,G_LOAD+(16+elem)*256)
+  land8(mut j.b,done)
   return true
  }
  if kind==2 || kind==3 {
@@ -604,11 +618,25 @@ priv fn nativeStore(mut j:NativeJob,op:u64,p:NativeAt)->bool {
   ox(mut j.b,0x83f003880c02,6)
   return true
  }
- if kind==1 && (elem&1)==0 {
+ if kind==1 {
   nativePlace(mut j.b,op,2)
-  ox(mut j.b,0xa801,2);outIf(mut j,0x85,p,1)
-  ox(mut j.b,0x410fb788,4);emit32(mut j.b,reg+elem*2)
-  ox(mut j.b,0x83f00266890c02,7)
+  if (elem&1)==0 {
+   ox(mut j.b,0xa801,2);let odd=skip8(mut j.b,0x75)
+   ox(mut j.b,0x410fb788,4);emit32(mut j.b,reg+elem*2)
+   ox(mut j.b,0x83f00266890c02,7)
+   let done=skip8(mut j.b,0xeb)
+   land8(mut j.b,odd)
+   emit8(mut j.b,0x3d);emit32(mut j.b,4083);outIf(mut j,0x87,p,1)
+   vTake(mut j.b,0,8,reg)
+   nativeWindow(mut j.b,3,6)
+   nativeBlend(mut j.b,G_STORE+(16+elem)*256)
+   land8(mut j.b,done)
+  } else {
+   emit8(mut j.b,0x3d);emit32(mut j.b,4083);outIf(mut j,0x87,p,1)
+   vTake(mut j.b,0,8,reg)
+   nativeWindow(mut j.b,3,6)
+   nativeBlend(mut j.b,G_STORE+(16+elem)*256)
+  }
   return true
  }
  if kind==2 || kind==3 || kind==6 || kind==7 {
@@ -765,11 +793,11 @@ priv fn nativeJump(mut j:NativeJob,mem:Vec<u32>,plan:Vec<u16>,pc:u64,op:u64,kind
  spend64(mut j,nativeGap(plan,pc),NativeAt{pc:slot})
 }
 
-// One program: 1024 places and 1024 times, the way in, the code, the ways out.
+// One program: 1024 places, 1024 times, 1024 delay-slot places, the way in, the code, the ways out.
 @overflow(wrap)
 priv fn nativeBuild(mem:Vec<u32>,plan:Vec<u16>)->Vec<u8> {
  let j=NativeJob{}
- j.b=Vec.filled<u8>(8192,0)
+ j.b=Vec.filled<u8>(12288,0)
  // rcx registers, rdx memory, r8 vectors, r9 state, accumulator on the stack.
  ox(mut j.b,0x53565741554156,7)
  ox(mut j.b,0x4881ec,3);emit32(mut j.b,160)
@@ -798,7 +826,17 @@ priv fn nativeBuild(mem:Vec<u32>,plan:Vec<u16>)->Vec<u8> {
   vAnd(mut j.b,RC+i,RC+i,0);vSame(mut j.b,RC+i,RC+i,0)
  }
  ox(mut j.b,0x418b41,3);emit8(mut j.b,N_PC)
+ // Check if slice starts on a branch delay slot (next != (pc+4)&4092).
+ ox(mut j.b,0x8d4804,3) // lea ecx, [rax+4]
+ ox(mut j.b,0x81e1fc0f0000,6) // and ecx, 4092
+ ox(mut j.b,0x413b49,3);emit8(mut j.b,N_NEXT) // cmp ecx, [r9+N_NEXT]
+ let delayEntry=skip8(mut j.b,0x75)
  ox(mut j.b,0x418b4c0500,5);ox(mut j.b,0x4c01e9ffe1,5)
+ land8(mut j.b,delayEntry)
+ ox(mut j.b,0x418b8c05,4);emit32(mut j.b,8192) // mov ecx, [r13+rax+8192]
+ ox(mut j.b,0x85c9,2) // test ecx, ecx
+ outIf(mut j,0x84,NativeAt{pc:4096,next:8192},1)
+ ox(mut j.b,0x4c01e9ffe1,5)
  for i in 0..1024 {
   let pc=4*i
   nt32(mut j.b,pc,j.b.len());nt32(mut j.b,4096+pc,nativeGap(plan,pc).to_u64())
@@ -810,6 +848,28 @@ priv fn nativeBuild(mem:Vec<u32>,plan:Vec<u16>)->Vec<u8> {
   else {spend64(mut j,nativeGap(plan,pc),NativeAt{pc:(pc+4)&4095})}
  }
  goTo(mut j,0)
+ // Delay-slot entry stubs so slices starting in a branch delay slot run natively in AVX2.
+ for i in 0..1024 {
+  let prev=(i+1023)&1023
+  if jitBranchOk(plan[prev].to_u64()&255) {
+   let slot=4*i
+   let op=mem[1024+i].to_u64()
+   let kind=plan[i].to_u64()&255
+   if kind!=0 && !jitBranchOk(kind) {
+    let at=j.b.len()
+    let p=NativeAt{pc:slot,next:8192}
+    if nativeOne(mut j,op,kind,p) {
+     nt32(mut j.b,8192+slot,at)
+     let gap=nativeGap(plan,slot)
+     if gap!=0 {ox(mut j.b,0x4881ef,3);emit32(mut j.b,gap.to_u64())}
+     ox(mut j.b,0x498b41,3);emit8(mut j.b,N_NEXT)
+     ox(mut j.b,0x4885ff,3)
+     outIf(mut j,0x8e,NativeAt{pc:4096},0)
+     ox(mut j.b,0x418b4c0500,5);ox(mut j.b,0x4c01e9ffe1,5)
+    }
+   }
+  }
+ }
  // Ways out: eax the place, ecx the reason.
  let ends=Vec.new<u64>()
  for o in j.outs {
@@ -901,7 +961,7 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
  }
  let code=j.images[j.now].addr
  if code==0 {j.plain+=1;return spRun(mut s,n)}
- code+=8192
+ code+=12288
  let used:i64=0
  let port=false
  j.state[14]=0
@@ -927,31 +987,22 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
  j.state[4]=0xff7f
  while used<all && !port {
   let pc=s.rsp.pc&4092
-  let line=(s.rsp.next&4092)==((pc+4)&4092)
-  let why:i64=1
-  if line {
-   j.state[0]=all-used;j.state[1]=j.slab.to_i64();j.state[2]=pc.to_i64()
-   j.state[5]=s.rsp.carry.to_i64();j.state[6]=s.rsp.cond.to_i64();j.state[7]=s.rsp.extra.to_i64();j.state[8]=s.rsp.bus.to_i64()
-   j.state[9]=s.rsp.div.to_i64();j.state[10]=s.rsp.high.to_i64();j.state[11]=if s.rsp.long {1} else {0}
-   j.state[12]=s.time.spMem.to_i64();j.state[13]=s.time.spRam.to_i64()
-   used=all-Jit.call(code,mut s.rsp.r,mut s.sp,mut s.rsp.v,mut j.state,mut s.rsp.acc)
-   j.calls+=1
-   why=j.state[1];s.rsp.pc=j.state[2].to_u64();s.rsp.next=j.state[3].to_u64()
-   s.rsp.carry=j.state[5].to_u64();s.rsp.cond=j.state[6].to_u64();s.rsp.extra=j.state[7].to_u64();s.rsp.bus=j.state[8].to_u64()
-   s.rsp.div=j.state[9].to_u64();s.rsp.high=j.state[10].to_u64();s.rsp.long=j.state[11]!=0
-   s.time.spMem=j.state[12].to_u64();s.time.spRam=j.state[13].to_u64()
-   if why==0 {continue}
-   pc=s.rsp.pc
-  }
-  let op=s.sp[1024+(pc>>2)].to_u64()
-  if !line && op==0 {
-   used+=nativeGap(s.plan,pc)
-   s.rsp.pc=s.rsp.next;s.rsp.next=(s.rsp.next+4)&4095
-   continue
-  }
+  j.state[0]=all-used;j.state[1]=j.slab.to_i64();j.state[2]=pc.to_i64();j.state[3]=(s.rsp.next&4092).to_i64()
+  j.state[5]=s.rsp.carry.to_i64();j.state[6]=s.rsp.cond.to_i64();j.state[7]=s.rsp.extra.to_i64();j.state[8]=s.rsp.bus.to_i64()
+  j.state[9]=s.rsp.div.to_i64();j.state[10]=s.rsp.high.to_i64();j.state[11]=if s.rsp.long {1} else {0}
+  j.state[12]=s.time.spMem.to_i64();j.state[13]=s.time.spRam.to_i64()
+  used=all-Jit.call(code,mut s.rsp.r,mut s.sp,mut s.rsp.v,mut j.state,mut s.rsp.acc)
+  j.calls+=1
+  let why=j.state[1];s.rsp.pc=j.state[2].to_u64();s.rsp.next=j.state[3].to_u64()
+  s.rsp.carry=j.state[5].to_u64();s.rsp.cond=j.state[6].to_u64();s.rsp.extra=j.state[7].to_u64();s.rsp.bus=j.state[8].to_u64()
+  s.rsp.div=j.state[9].to_u64();s.rsp.high=j.state[10].to_u64();s.rsp.long=j.state[11]!=0
+  s.time.spMem=j.state[12].to_u64();s.time.spRam=j.state[13].to_u64()
+  if why==0 {continue}
+  pc=s.rsp.pc
   let pk=s.plan[pc>>2]&255
   if pk==43 {
    // Ports stand still during a slice, apart from the clock (already pre-populated!).
+   let op=s.sp[1024+(pc>>2)].to_u64()
    let d=(op>>11)&31
    let z:u64=if d==12 {(j.state[28].to_u64()+used.to_u64()/3)&0xffffff}
    else if ((j.state[4].to_u64()>>d)&1)!=0 {j.state[16+d].to_u64()}
@@ -963,13 +1014,6 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
    }
    let t=(op>>16)&31
    if t!=0 {s.rsp.r[t]=z&0xffffffff}
-   used+=nativeGap(s.plan,pc)
-   s.rsp.pc=s.rsp.next;s.rsp.next=(s.rsp.next+4)&4095
-   continue
-  }
-  if !line && pk==45 {
-   let y=s.rsp.r[(op>>16)&31]
-   if ((op>>11)&1)==0 {s.time.spMem=y&8191} else {s.time.spRam=y&0xffffff}
    used+=nativeGap(s.plan,pc)
    s.rsp.pc=s.rsp.next;s.rsp.next=(s.rsp.next+4)&4095
    continue
