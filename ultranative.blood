@@ -935,7 +935,6 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
   j.slow+=1
   used+=r.used
   port=r.port
-  if !port {j.state[4]=0}
  }
  if !port {s.time.skew=all-used;return n}
  let ran:i64=(used-skew+pace-1)/pace

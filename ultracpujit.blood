@@ -52,7 +52,8 @@ priv struct CpuNative {
  enabled:bool=true,slab:u64=0,disp:u64=0,used:u64=0,
  trampAddr:u64=0,exitAddr:u64=0,dispAddr:u64=0,
  executed:u64=0,blocks:u64=0,lastFrame:u64=0xffffffffffffffff,
- state:Vec<u64> = [],touched:Vec<CpuBlockInfo> = [],zeroLine:Vec<u8> = []
+ state:Vec<u64> = [],touched:Vec<CpuBlockInfo> = [],zeroLine:Vec<u8> = [],
+ lineHash:Vec<u32> = []
 }
 
 priv fn cpuDrop(mut j:CpuNative) needs {Jit} {
@@ -249,15 +250,20 @@ priv fn cpuClearDisp(mut j:CpuNative) needs {Jit} {
  if j.disp==0 {return}
  for info in j.touched {
   let _=Jit.copy(j.disp+info.p.to_u64()*2,j.zeroLine,8)
+  let l0=info.p.to_u64()>>5
+  let l1=(info.p.to_u64()+info.len.to_u64()*4-4)>>5
+  for l in l0..=l1 {j.lineHash[l&262143]=0}
  }
  j.touched.clear()
  j.used=4096
 }
 
-priv fn cpuClearLine(mut j:CpuNative,pAligned:u64) needs {Jit} {
- if j.disp==0 {return}
- // 8 instructions * 8 bytes = 64 bytes at j.disp + (pAligned & 0x7fffe0) * 2
- let _=Jit.copy(j.disp+(pAligned&0x7fffe0)*2,j.zeroLine,64)
+@overflow(wrap)
+priv fn cpuLineHash8(s:Ultra,lineIdx:u64)->u32 {
+ let h:u64=2166136261
+ let base=(lineIdx&262143)*8
+ for i in 0..8 {h=(h^s.ram[base+i].to_u64())*16777619}
+ ((h&0xffffffff)|1).to_u32()
 }
 
 @overflow(wrap)
@@ -268,8 +274,7 @@ priv fn cpuHashRam(s:Ultra,p:u64,len:u64)->u64 {
  h
 }
 
-// Revalidates all compiled blocks against s.ram on large osInvalICache flushes.
-// Only blocks whose words in RDRAM actually changed are invalidated!
+// Revalidates all compiled blocks against s.ram when actual SMC/overlay changes occur.
 priv fn cpuRevalidate(mut j:CpuNative,s:Ultra) needs {Jit} {
  let kept=Vec.with_capacity<CpuBlockInfo>(j.touched.len())
  for info in j.touched {
@@ -277,6 +282,9 @@ priv fn cpuRevalidate(mut j:CpuNative,s:Ultra) needs {Jit} {
    kept.push(info)
   } else {
    let _=Jit.copy(j.disp+info.p.to_u64()*2,j.zeroLine,8)
+   let l0=info.p.to_u64()>>5
+   let l1=(info.p.to_u64()+info.len.to_u64()*4-4)>>5
+   for l in l0..=l1 {j.lineHash[l&262143]=0}
   }
  }
  j.touched=move kept
@@ -291,32 +299,40 @@ priv fn cpuEnsure(mut j:CpuNative)->bool needs {Jit} {
  j.state=Vec.filled<u64>(CS_LEN,0)
  j.touched=Vec.new<CpuBlockInfo>()
  j.zeroLine=Vec.filled<u8>(64,0)
+ j.lineHash=Vec.filled<u32>(262144,0)
  j.used=0;j.blocks=0;j.lastFrame=0xffffffffffffffff
  if !cpuBuildStubs(mut j) {cpuDrop(mut j);return false}
  true
 }
 
 // Writes one codeAddr entry into the flat 8MB RDRAM dispatch table at j.disp + p*2.
-priv fn cpuSetDisp(mut j:CpuNative,pc:u64,addr:u64,len:u64,hash:u64) needs {Jit} {
+priv fn cpuSetDisp(mut j:CpuNative,s:Ultra,pc:u64,addr:u64,len:u64,hash:u64) needs {Jit} {
  let p=pc&0x7ffffc
  let entry=Vec.new<u8>()
  emit64(mut entry,addr)
  let _=Jit.copy(j.disp+p*2,entry,8)
  j.touched.push(CpuBlockInfo{p:p.to_u32(),len:len.to_u8(),hash})
+ let l0=p>>5
+ let l1=(p+len*4-4)>>5
+ for l in l0..=l1 {j.lineHash[l&262143]=cpuLineHash8(s,l)}
 }
 
-// Targeted O(1) invalidation: clears only lines that changed on small CACHE ops,
-// and revalidates against s.ram (preserving unchanged blocks!) on large flushes.
+// Targeted O(1) invalidation: checks 8-word RDRAM line hashes first so unchanged
+// osInvalICache ranges invalidate 0 blocks; only revalidates when RDRAM changed.
 priv fn cpuSyncCode(mut j:CpuNative,s:Ultra,mut c:UFetch) needs {Jit} {
  if j.lastFrame!=0xffffffffffffffff && s.frame!=j.lastFrame && s.frame!=j.lastFrame+1 {
   cpuClearDisp(mut j)
   c.invalCount=0
  } else if c.invalCount>0 {
-  if c.invalCount>64 {
-   cpuRevalidate(mut j,s)
-  } else {
-   for i in 0..c.invalCount {cpuClearLine(mut j,c.invalLines[i].to_u64())}
+  let dirty=c.invalCount>64
+  if !dirty {
+   for i in 0..c.invalCount {
+    let l=(c.invalLines[i].to_u64()>>5)&262143
+    let prev=j.lineHash[l]
+    if prev!=0 && cpuLineHash8(s,l)!=prev {dirty=true;break}
+   }
   }
+  if dirty {cpuRevalidate(mut j,s)}
   c.invalCount=0
  }
  j.lastFrame=s.frame
@@ -1292,7 +1308,7 @@ priv fn emitStoreOverlap(mut b:Vec<u8>,op:u64) {
 
 // --- Basic block compiler ---
 @overflow(wrap)
-priv fn cpuCompileBlock(mut j:CpuNative,c:UFetch,startPc:u64,flags:u64)->u64 needs {Jit} {
+priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)->u64 needs {Jit} {
  if (startPc>>23)!=0x1ffffffff00 || (startPc&3)!=0 {return 0}
  let fr=(flags&2)!=0
  // 1. Scan instructions from I-cache (may span multiple resident I-cache lines).
@@ -1665,7 +1681,7 @@ priv fn cpuCompileBlock(mut j:CpuNative,c:UFetch,startPc:u64,flags:u64)->u64 nee
  let totalOps=ops.len()
  if hasBranch {h=(h^delayOp)*1099511628211;totalOps+=1}
  j.blocks+=1
- cpuSetDisp(mut j,startPc,blockAddr,totalOps,h)
+ cpuSetDisp(mut j,s,startPc,blockAddr,totalOps,h)
  blockAddr
 }
 
@@ -1700,7 +1716,7 @@ priv fn cpuRunJit(mut s:Ultra,mut c:UFetch,mut j:CpuNative,steps:u64)->bool need
   let reason=Jit.runCpu(j.trampAddr,mut s.r,mut s.fp,mut c.dtag,mut c.data,mut c.itag,mut st)
   if reason==CPU_UNCOMPILED {
    let pc=st[CS_PC/8]
-   entry=cpuCompileBlock(mut j,c,pc,flags)
+   entry=cpuCompileBlock(mut j,s,c,pc,flags)
    if entry==0 {break}
    continue
   }
