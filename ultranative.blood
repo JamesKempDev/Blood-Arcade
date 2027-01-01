@@ -257,13 +257,39 @@ priv fn nativeOne(mut j:NativeJob,op:u64,kind:u64,p:NativeAt)->bool {
  let imm=op&65535
  let wide=((imm<<48).to_i64()>>48).to_u64()&0xffffffff
  if kind==34 || kind==37 || kind==39 {
-  // Half words at even places.
+  // Half words: fast path at even places, inline byte pair at odd places (no spGo bounce).
   if kind!=39 && rt==0 {return true}
   emitDmemAddr(mut j.b,(op>>21)&31,wide)
-  ox(mut j.b,0xa801,2);outIf(mut j,0x85,p,1)
+  ox(mut j.b,0xa801,2);let odd=skip8(mut j.b,0x75)
   ox(mut j.b,0x83f002,3)
   if kind==39 {emitLoadEcx(mut j.b,rt);ox(mut j.b,0x66890c02,4)}
   else {ox(mut j.b,if kind==34 {0x0fbf0402} else {0x0fb70402},4);emitStoreEax(mut j.b,rt)}
+  let done=skip8(mut j.b,0xeb)
+  land8(mut j.b,odd)
+  // Odd DMEM address in eax: hi at (a^3), lo at (((a+1)&4095)^3).
+  if kind==39 {
+   // r10d = (a+1)&4095^3, eax = a^3, ecx = r[rt]
+   ox(mut j.b,0x448d5001,4) // lea r10d, [rax+1]
+   ox(mut j.b,0x4181e2,3);emit32(mut j.b,4095) // and r10d, 4095
+   ox(mut j.b,0x4183f203,4) // xor r10d, 3
+   ox(mut j.b,0x83f003,3) // xor eax, 3
+   emitLoadEcx(mut j.b,rt)
+   ox(mut j.b,0x42880c12,4) // mov [rdx + r10], cl (lo byte)
+   ox(mut j.b,0xc1e908,3) // shr ecx, 8
+   ox(mut j.b,0x880c02,3) // mov [rdx + rax], cl (hi byte)
+  } else {
+   ox(mut j.b,0x448d5001,4) // lea r10d, [rax+1]
+   ox(mut j.b,0x4181e2,3);emit32(mut j.b,4095) // and r10d, 4095
+   ox(mut j.b,0x4183f203,4) // xor r10d, 3
+   ox(mut j.b,0x83f003,3) // xor eax, 3
+   ox(mut j.b,0x0fb60402,4) // movzx eax, byte [rdx + rax] (hi)
+   ox(mut j.b,0xc1e008,3) // shl eax, 8
+   ox(mut j.b,0x420fb60c12,5) // movzx ecx, byte [rdx + r10] (lo)
+   ox(mut j.b,0x09c8,2) // or eax, ecx
+   if kind==34 {ox(mut j.b,0x0fbfc0,3)} // movsx eax, ax
+   emitStoreEax(mut j.b,rt)
+  }
+  land8(mut j.b,done)
   return true
  }
  if jitScalarOk(kind) {return emitScalar(mut j.b,op,kind)}
@@ -918,15 +944,32 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
    pc=s.rsp.pc
   }
   let op=s.sp[1024+(pc>>2)].to_u64()
-  if (s.plan[pc>>2]&255)==43 {
-   // Ports stand still during a slice, apart from the clock.
+  if !line && op==0 {
+   used+=nativeGap(s.plan,pc)
+   s.rsp.pc=s.rsp.next;s.rsp.next=(s.rsp.next+4)&4095
+   continue
+  }
+  let pk=s.plan[pc>>2]&255
+  if pk==43 {
+   // Ports stand still during a slice, apart from the clock (already pre-populated!).
    let d=(op>>11)&31
-   let z=uread(s,if d<8 {0x4040000+4*d} else {0x4100000+4*(d-8)})
-   j.ports+=1
-   if d==12 {z=(z+used.to_u64()/3)&0xffffff}
-   else {j.state[4]|=(1<<d).to_i64();j.state[16+d]=z.to_i64()}
+   let z:u64=if d==12 {(j.state[28].to_u64()+used.to_u64()/3)&0xffffff}
+   else if ((j.state[4].to_u64()>>d)&1)!=0 {j.state[16+d].to_u64()}
+   else {
+    j.ports+=1
+    let v=uread(s,if d<8 {0x4040000+4*d} else {0x4100000+4*(d-8)})
+    j.state[4]|=(1<<d).to_i64();j.state[16+d]=v.to_i64()
+    v
+   }
    let t=(op>>16)&31
    if t!=0 {s.rsp.r[t]=z&0xffffffff}
+   used+=nativeGap(s.plan,pc)
+   s.rsp.pc=s.rsp.next;s.rsp.next=(s.rsp.next+4)&4095
+   continue
+  }
+  if !line && pk==45 {
+   let y=s.rsp.r[(op>>16)&31]
+   if ((op>>11)&1)==0 {s.time.spMem=y&8191} else {s.time.spRam=y&0xffffff}
    used+=nativeGap(s.plan,pc)
    s.rsp.pc=s.rsp.next;s.rsp.next=(s.rsp.next+4)&4095
    continue

@@ -15,6 +15,7 @@ priv extern service Paint {
  @indirect fn bind(f:u64,kind:u32,n:u32)
  @indirect fn base(f:u64,kind:u32,place:u32,n:u32)
  @indirect fn fill(f:u64,kind:u32,size:i64,@ptr data:[u32],use:u32)
+ @indirect fn sub(f:u64,kind:u32,from:i64,size:i64,@ptr data:[u32])
  @indirect fn room(f:u64,kind:u32,size:i64,none:u64,use:u32)
  @indirect fn read(f:u64,kind:u32,from:i64,size:i64,@ptr mut out:[u32])
  @indirect fn copy(f:u64,a:u32,b:u32,from:i64,to:i64,size:i64)
@@ -28,7 +29,7 @@ priv extern service PaintText {fn place(@ptr mut text:[u8],more:std.ffi.CStr)->u
 @derive(Copy)
 priv struct PPlane {name:u32=0,wide:u64=0,tall:u64=0}
 priv struct Painter {
- tried:bool=false,able:bool=false,calls:Vec<u64> = [],programs:Vec<u32> = [],uploads:Vec<u32> = [],slot:u64=0,screen:u32=0,room:u64=0,
+ tried:bool=false,able:bool=false,calls:Vec<u64> = [],programs:Vec<u32> = [],uploads:Vec<u32> = [],caps:Vec<u64> = [],slot:u64=0,screen:u32=0,room:u64=0,
  source:u64=0,display:Vec<u32> = [],reused:u64=0,
  planes:Vec<PPlane> = [],slow:u64=0,trouble:str="",turns:u64=0,weary:bool=false,game:str="",
  // Clocks of the last turns, read once the card is done with them.
@@ -68,7 +69,7 @@ priv fn openPainter(mut g:Glass)->bool needs {Gl,Paint,PaintText} {
   Gl.find(c"glCreateProgram"),Gl.find(c"glAttachShader"),Gl.find(c"glLinkProgram"),Gl.find(c"glGetProgramiv"),Gl.find(c"glUseProgram"),
   Gl.find(c"glGenBuffers"),Gl.find(c"glDeleteBuffers"),Gl.find(c"glBindBuffer"),Gl.find(c"glBindBufferBase"),Gl.find(c"glBufferData"),
   Gl.find(c"glGetBufferSubData"),Gl.find(c"glCopyBufferSubData"),Gl.find(c"glDispatchCompute"),Gl.find(c"glMemoryBarrier"),
-  Gl.find(c"glGenQueries"),Gl.find(c"glBeginQuery"),Gl.find(c"glEndQuery"),Gl.find(c"glGetQueryObjectuiv")]}
+  Gl.find(c"glGenQueries"),Gl.find(c"glBeginQuery"),Gl.find(c"glEndQuery"),Gl.find(c"glGetQueryObjectuiv"),Gl.find(c"glBufferSubData")]}
  let all=true
  for f in p.calls {if f<8 || f==0xffffffffffffffff {all=false}}
  let _=Gl.error()
@@ -81,6 +82,7 @@ priv fn openPainter(mut g:Glass)->bool needs {Gl,Paint,PaintText} {
  } else {p.trouble="This card has no OpenGL 4.3"}
  if all {
   p.uploads=Vec.filled<u32>(17,0)
+  p.caps=Vec.filled<u64>(16,0)
   Paint.names(p.calls[10],17,mut p.uploads)
   p.screen=p.uploads[16]
   p.clocks=Vec.filled<u32>(8,0);p.asked=Vec.filled<bool>(8,false)
@@ -179,12 +181,20 @@ priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint} {
   let c=g.painter.calls
   let plane=g.painter.planes[k.a]
   Paint.one(c[9],g.painter.programs[k.kind-1])
-  // Rotate upload buffers so a new dispatch need not reuse the previous one.
-  let upload=g.painter.uploads[g.painter.slot]
-  g.painter.slot=(g.painter.slot+1)&15
+  // Rotate pre-allocated upload buffers and reuse storage via glBufferSubData
+  // to avoid per-dispatch GPU driver buffer reallocation.
+  let slot=g.painter.slot
+  let upload=g.painter.uploads[slot]
+  g.painter.slot=(slot+1)&15
   Paint.bind(c[12],STORE,upload)
   if k.kind==1 {data.push(plane.wide.to_u32())}
-  Paint.fill(c[14],STORE,(4*data.len()).to_i64(),data,0x88e0)
+  let bytes=4*data.len()
+  if bytes>g.painter.caps[slot] {
+   Paint.fill(c[14],STORE,bytes.to_i64(),data,0x88e0)
+   g.painter.caps[slot]=bytes
+  } else {
+   Paint.sub(c[23],STORE,0,bytes.to_i64(),data)
+  }
   Paint.base(c[13],STORE,0,upload)
   Paint.base(c[13],STORE,1,plane.name)
   Paint.base(c[13],STORE,2,if k.kind==2 {g.painter.planes[k.b].name} else {plane.name})
@@ -198,7 +208,7 @@ priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint} {
    Paint.base(c[13],STORE,3,g.painter.screen)
   } else {Paint.base(c[13],STORE,3,0)}
   Paint.go(c[17],k.x.to_u32(),k.y.to_u32(),1)
-  Paint.wait(c[18],0x2280)
+  Paint.wait(c[18],if k.kind==3 {0x2280} else {0x2000})
   if k.kind==3 && s.wide.len()==k.wide*k.tall {
    paintKeep(mut g,k.wide.to_i32(),k.tall.to_i32())
    s.card.there=true;s.card.stale=true
@@ -206,8 +216,10 @@ priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint} {
  }
  if clocked {Paint.timed(g.painter.calls[21],0x88bf);g.painter.asked[g.painter.clock]=true;g.painter.clock=(g.painter.clock+1)%8}
  Paint.one(g.painter.calls[9],0)
- let wrong=Gl.error()
- if wrong!=0 {g.painter.able=false;g.painter.trouble="The card refused a drawing ($wrong)"}
+ if g.painter.turns<4 {
+  let wrong=Gl.error()
+  if wrong!=0 {g.painter.able=false;g.painter.trouble="The card refused a drawing ($wrong)"}
+ }
 }
 // One heavy game says nothing about the next, which gets the card again.
 priv fn paintGame(mut p:Painter,name:str) {
