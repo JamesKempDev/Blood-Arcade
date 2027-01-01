@@ -44,13 +44,18 @@ priv const CS_QQ:u64=152
 priv const CS_EXEC:u64=160
 priv const CS_TMP:u64=168
 priv const CS_WAIT_SET:u64=176
-priv const CS_LEN:u64=24
+priv const CS_RTAG:u64=184
+priv const CS_RBASE:u64=192
+priv const CS_WTAG:u64=200
+priv const CS_WBASE:u64=208
+priv const CS_LEN:u64=28
 
 @derive(Copy)
 priv struct CpuBlockInfo {p:u32=0,len:u8=0,hash:u64=0}
 priv struct CpuNative {
  enabled:bool=true,slab:u64=0,disp:u64=0,used:u64=0,
  trampAddr:u64=0,exitAddr:u64=0,dispAddr:u64=0,
+ tlbReadAddr:u64=0,tlbWriteAddr:u64=0,
  executed:u64=0,blocks:u64=0,clears:u64=0,revals:u64=0,evicted:u64=0,slabFull:u64=0,
  lastFrame:u64=0xffffffffffffffff,
  state:Vec<u64> = [],touched:Vec<CpuBlockInfo> = [],zeroLine:Vec<u8> = [],
@@ -154,7 +159,8 @@ priv fn cpuBuildStubs(mut j:CpuNative)->bool needs {Jit} {
  emit8(mut b,0x53);emit8(mut b,0x55);emit8(mut b,0x57);emit8(mut b,0x56) // push rbx,rbp,rdi,rsi
  emit8(mut b,0x41);emit8(mut b,0x54);emit8(mut b,0x41);emit8(mut b,0x55) // push r12,r13
  emit8(mut b,0x41);emit8(mut b,0x56);emit8(mut b,0x41);emit8(mut b,0x57) // push r14,r15
- // Stack shifted by 64 bytes: itag=[rsp+104], state=[rsp+112]
+ // Stack shifted by 64 bytes:
+ //   itag=[rsp+104], state=[rsp+112], rtag=[rsp+120], rbase=[rsp+128], wtag=[rsp+136], wbase=[rsp+144]
  emit8(mut b,0x48);emit8(mut b,0x89);emit8(mut b,0xce) // mov rsi, rcx
  emit8(mut b,0x48);emit8(mut b,0x89);emit8(mut b,0xd7) // mov rdi, rdx
  emit8(mut b,0x4d);emit8(mut b,0x89);emit8(mut b,0xc4) // mov r12, r8
@@ -162,6 +168,14 @@ priv fn cpuBuildStubs(mut j:CpuNative)->bool needs {Jit} {
  emit8(mut b,0x4c);emit8(mut b,0x8b);emit8(mut b,0x74);emit8(mut b,0x24);emit8(mut b,0x70) // mov r14, [rsp+0x70]
  emit8(mut b,0x48);emit8(mut b,0x8b);emit8(mut b,0x44);emit8(mut b,0x24);emit8(mut b,0x68) // mov rax, [rsp+0x68]
  emitStoreR14(mut b,CS_ITAG,0)
+ emit8(mut b,0x48);emit8(mut b,0x8b);emit8(mut b,0x44);emit8(mut b,0x24);emit8(mut b,0x78) // rtag
+ emitStoreR14(mut b,CS_RTAG,0)
+ emit8(mut b,0x48);emit8(mut b,0x8b);emit8(mut b,0x84);emit8(mut b,0x24);emit32(mut b,0x80) // rbase
+ emitStoreR14(mut b,CS_RBASE,0)
+ emit8(mut b,0x48);emit8(mut b,0x8b);emit8(mut b,0x84);emit8(mut b,0x24);emit32(mut b,0x88) // wtag
+ emitStoreR14(mut b,CS_WTAG,0)
+ emit8(mut b,0x48);emit8(mut b,0x8b);emit8(mut b,0x84);emit8(mut b,0x24);emit32(mut b,0x90) // wbase
+ emitStoreR14(mut b,CS_WBASE,0)
  emitLoadR14(mut b,15,CS_DISPATCH) // r15 = disp
  emitLoadR14(mut b,3,CS_K)         // rbx = k
  emitLoadR14(mut b,5,CS_STEPS)     // rbp = steps
@@ -179,26 +193,56 @@ priv fn cpuBuildStubs(mut j:CpuNative)->bool needs {Jit} {
  emit8(mut b,0x5e);emit8(mut b,0x5f);emit8(mut b,0x5d);emit8(mut b,0x5b) // pop rsi,rdi,rbp,rbx
  emit8(mut b,0xc3)
 
- // 3. Shared dynamic dispatch stub (rax = target 64-bit pc)
+ // 2b. Shared software-TLB lookup stubs (rax = virtual addr -> edx = physical p, CF=0 hit / CF=1 miss)
+ for isWrite in 0..2 {
+  while (b.len()&15)!=0 {emit8(mut b,0x90)}
+  if isWrite==0 {j.tlbReadAddr=base+b.len()} else {j.tlbWriteAddr=base+b.len()}
+  emit8(mut b,0x48);emit8(mut b,0x89);emit8(mut b,0xc1) // mov rcx, rax
+  emit8(mut b,0x48);emit8(mut b,0xc1);emit8(mut b,0xe9);emit8(mut b,12) // shr rcx, 12
+  emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xc8) // mov r8d, ecx
+  emit8(mut b,0x41);emit8(mut b,0x83);emit8(mut b,0xe0);emit8(mut b,63) // and r8d, 63
+  emit8(mut b,0x48);emit8(mut b,0x83);emit8(mut b,0xc1);emit8(mut b,1) // add rcx, 1
+  emitLoadR14(mut b,2,if isWrite==0 {CS_RTAG} else {CS_WTAG}) // rdx = tagTable
+  emit8(mut b,0x4a);emit8(mut b,0x39);emit8(mut b,0x0c);emit8(mut b,0xc2) // cmp [rdx + r8*8], rcx
+  emit8(mut b,0x75);let pM1=b.len();emit8(mut b,0)
+  emitLoadR14(mut b,2,if isWrite==0 {CS_RBASE} else {CS_WBASE}) // rdx = baseTable
+  emit8(mut b,0x4a);emit8(mut b,0x8b);emit8(mut b,0x14);emit8(mut b,0xc2) // mov rdx, [rdx + r8*8]
+  emit8(mut b,0x48);emit8(mut b,0x0f);emit8(mut b,0xba);emit8(mut b,0xe2);emit8(mut b,33) // bt rdx, 33 (U_HOT)
+  emit8(mut b,0x73);let pM2=b.len();emit8(mut b,0)
+  emit8(mut b,0x81);emit8(mut b,0xe2);emit32(mut b,0x7ff000) // and edx, 0x7ff000
+  emit8(mut b,0x89);emit8(mut b,0xc1) // mov ecx, eax
+  emit8(mut b,0x81);emit8(mut b,0xe1);emit32(mut b,4095) // and ecx, 4095
+  emit8(mut b,0x09);emit8(mut b,0xca) // or edx, ecx
+  emit8(mut b,0xf8);emit8(mut b,0xc3) // clc; ret
+  let atMiss=b.len()
+  b[pM1]=((atMiss-(pM1+1))&255).to_u8()
+  b[pM2]=((atMiss-(pM2+1))&255).to_u8()
+  emit8(mut b,0xf9);emit8(mut b,0xc3) // stc; ret
+ }
+
+ // 3. Shared dynamic dispatch stub (rax = target 64-bit virtual pc)
  while (b.len()&15)!=0 {emit8(mut b,0x90)}
  j.dispAddr=base+b.len()
  // Check budget: cmp rbx, rbp; jae exit_done
  emit8(mut b,0x48);emit8(mut b,0x39);emit8(mut b,0xeb)
  emit8(mut b,0x0f);emit8(mut b,0x83);let pDone=b.len();emit32(mut b,0)
- // Check KSEG0: rdx = rax - 0xffffffff80000000; cmp rdx, 0x800000; jae exit_fallback
+ // Check alignment: test al, 3; jnz exit_fallback
+ emit8(mut b,0xa8);emit8(mut b,0x03)
+ emit8(mut b,0x0f);emit8(mut b,0x85);let pFb2=b.len();emit32(mut b,0)
+ // Fast path: KSEG0 (rdx = rax - 0xffffffff80000000 < 0x800000), else software TLB lookup!
  emit8(mut b,0x48);emit8(mut b,0x89);emit8(mut b,0xc2) // mov rdx, rax
  emit8(mut b,0x48);emit8(mut b,0xc7);emit8(mut b,0xc1);emit32(mut b,0x80000000) // mov rcx, 0xffffffff80000000
  emit8(mut b,0x48);emit8(mut b,0x29);emit8(mut b,0xca) // sub rdx, rcx
  emit8(mut b,0x48);emit8(mut b,0x81);emit8(mut b,0xfa);emit32(mut b,0x800000) // cmp rdx, 0x800000
- emit8(mut b,0x0f);emit8(mut b,0x83);let pFb1=b.len();emit32(mut b,0)
- // Check alignment: test dl, 3; jnz exit_fallback
- emit8(mut b,0xf6);emit8(mut b,0xc2);emit8(mut b,0x03)
- emit8(mut b,0x0f);emit8(mut b,0x85);let pFb2=b.len();emit32(mut b,0)
- // Check I-cache hit: itag[(p>>5)&511] == ((p&0x7ff000)|1)
- emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xd0) // mov r8d, edx
+ emit8(mut b,0x72);let pHavePhys=b.len();emit8(mut b,0) // jb have_phys
+ emit8(mut b,0xe8);emitRel32(mut b,base,j.tlbReadAddr) // call tlbReadAddr
+ emit8(mut b,0x0f);emit8(mut b,0x82);let pFb1=b.len();emit32(mut b,0) // jc exit_fallback
+ b[pHavePhys]=((b.len()-(pHavePhys+1))&255).to_u8()
+ // Check I-cache hit: itag[(virtual_pc>>5)&511] == ((phys_p&0x7ff000)|1)
+ emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xc0) // mov r8d, eax (virtual pc!)
  emit8(mut b,0x41);emit8(mut b,0xc1);emit8(mut b,0xe8);emit8(mut b,5) // shr r8d, 5
  emit8(mut b,0x41);emit8(mut b,0x81);emit8(mut b,0xe0);emit32(mut b,511) // and r8d, 511
- emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xd1) // mov r9d, edx
+ emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xd1) // mov r9d, edx (phys p!)
  emit8(mut b,0x41);emit8(mut b,0x81);emit8(mut b,0xe1);emit32(mut b,0x7ff000) // and r9d, 0x7ff000
  emit8(mut b,0x41);emit8(mut b,0x83);emit8(mut b,0xc9);emit8(mut b,1) // or r9d, 1
  emitLoadR14(mut b,1,CS_ITAG) // mov rcx, [r14 + CS_ITAG]
@@ -310,8 +354,8 @@ priv fn cpuEnsure(mut j:CpuNative)->bool needs {Jit} {
 }
 
 // Writes one codeAddr entry into the flat 8MB RDRAM dispatch table at j.disp + p*2.
-priv fn cpuSetDisp(mut j:CpuNative,s:Ultra,pc:u64,addr:u64,len:u64,hash:u64) needs {Jit} {
- let p=pc&0x7ffffc
+priv fn cpuSetDisp(mut j:CpuNative,s:Ultra,physP:u64,addr:u64,len:u64,hash:u64) needs {Jit} {
+ let p=physP&0x7ffffc
  let entry=Vec.new<u8>()
  emit64(mut entry,addr)
  let _=Jit.copy(j.disp+p*2,entry,8)
@@ -462,12 +506,12 @@ priv fn emitFailJcc(mut b:Vec<u8>,cc:u64,mut fixes:Vec<CpuFixup>,fx:CpuFixup) {
  fixes.push(f)
 }
 
-// --- Fast KSEG0 D-cache address check ---
-// Computes a = r[rs] + sign_ext(imm), checks alignMask (0,1,3,7), checks KSEG0
-// [0xffffffff80000000..0xffffffff80800000), checks dtag[(p>>4)&511] hit.
-// On success: edx = p (physical 0..0x7fffff), r8d = (p>>4)&511 (line),
-// r9d = (p>>2)&2047 (word index in c.data).
-priv fn emitDcacheCheck(mut b:Vec<u8>,rs:u64,imm:u64,alignMask:u64,mut fixes:Vec<CpuFixup>,fx:CpuFixup) {
+// --- Fast KSEG0 + TLB-mapped KUSEG D-cache address check ---
+// Computes a = r[rs] + sign_ext(imm), checks alignMask (0,1,3,7), translates
+// KSEG0 inline or KUSEG via shared software-TLB stub, checks dtag[(a>>4)&511] hit.
+// On success: edx = p (physical 0..0x7fffff), r8d = (a>>4)&511 (virtual line),
+// r9d = (a>>2)&2047 (virtual word index in c.data).
+priv fn emitDcacheCheck(mut b:Vec<u8>,blockAddr:u64,tlbStub:u64,rs:u64,imm:u64,alignMask:u64,mut fixes:Vec<CpuFixup>,fx:CpuFixup) {
  emitLoadGpr(mut b,0,rs) // rax = r[rs]
  let sImm=((imm<<48).to_i64()>>48).to_u64()
  if sImm!=0 {
@@ -477,40 +521,42 @@ priv fn emitDcacheCheck(mut b:Vec<u8>,rs:u64,imm:u64,alignMask:u64,mut fixes:Vec
    emit8(mut b,0x48);emit8(mut b,0x05);emit32(mut b,sImm&0xffffffff)
   }
  }
- // rdx = rax - 0xffffffff80000000
+ if alignMask!=0 {
+  emit8(mut b,0xa8);emit8(mut b,alignMask) // test al, alignMask
+  emitFailJcc(mut b,0x85,mut fixes,fx) // jnz fallback
+ }
+ // Fast path: KSEG0 (rdx = rax - 0xffffffff80000000 < 0x800000), else software TLB stub!
  emit8(mut b,0x48);emit8(mut b,0x89);emit8(mut b,0xc2)
  emit8(mut b,0x48);emit8(mut b,0xc7);emit8(mut b,0xc1);emit32(mut b,0x80000000)
  emit8(mut b,0x48);emit8(mut b,0x29);emit8(mut b,0xca)
  emit8(mut b,0x48);emit8(mut b,0x81);emit8(mut b,0xfa);emit32(mut b,0x800000)
- emitFailJcc(mut b,0x83,mut fixes,fx) // jae fallback
- if alignMask!=0 {
-  emit8(mut b,0xf6);emit8(mut b,0xc2);emit8(mut b,alignMask) // test dl, alignMask
-  emitFailJcc(mut b,0x85,mut fixes,fx) // jnz fallback
- }
- // r8d = (edx >> 4) & 511
- emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xd0)
+ emit8(mut b,0x72);let pOk=b.len();emit8(mut b,0) // jb have_phys
+ emit8(mut b,0xe8);emitRel32(mut b,blockAddr,tlbStub) // call tlbRead/WriteAddr
+ emitFailJcc(mut b,0x82,mut fixes,fx) // jc fallback
+ b[pOk]=((b.len()-(pOk+1))&255).to_u8()
+ // r8d = (eax >> 4) & 511 (virtual D-cache line!)
+ emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xc0)
  emit8(mut b,0x41);emit8(mut b,0xc1);emit8(mut b,0xe8);emit8(mut b,4)
  emit8(mut b,0x41);emit8(mut b,0x81);emit8(mut b,0xe0);emit32(mut b,511)
- // ecx = (edx & 0x7ff000) | 1
+ // r9d = (eax >> 2) & 2047 (virtual D-cache word index!)
+ emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xc1)
+ emit8(mut b,0x41);emit8(mut b,0xc1);emit8(mut b,0xe9);emit8(mut b,2)
+ emit8(mut b,0x41);emit8(mut b,0x81);emit8(mut b,0xe1);emit32(mut b,2047)
+ // ecx = (edx & 0x7ff000) | 1 (physical tag!)
  emit8(mut b,0x89);emit8(mut b,0xd1)
  emit8(mut b,0x81);emit8(mut b,0xe1);emit32(mut b,0x7ff000)
  emit8(mut b,0x83);emit8(mut b,0xc9);emit8(mut b,1)
  // eax = dtag[r8d] = [r12 + r8*4]
- // REX: W=0, R=0(eax), X=1(r8), B=1(r12) -> 0x43; op 0x8b; ModRM 0x04; SIB 0x84
  emit8(mut b,0x43);emit8(mut b,0x8b);emit8(mut b,0x04);emit8(mut b,0x84)
  emit8(mut b,0x31);emit8(mut b,0xc8) // xor eax, ecx
  emit8(mut b,0xa9);emit32(mut b,0xfffff001) // test eax, 0xfffff001
  emitFailJcc(mut b,0x85,mut fixes,fx) // jnz fallback
- // r9d = (edx >> 2) & 2047
- emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xd1)
- emit8(mut b,0x41);emit8(mut b,0xc1);emit8(mut b,0xe9);emit8(mut b,2)
- emit8(mut b,0x41);emit8(mut b,0x81);emit8(mut b,0xe1);emit32(mut b,2047)
 }
 
 // --- Emit a single non-branch VR4300 instruction ---
-// Returns true if emitted. `fr` is the compiled CP0.Status FR bit.
+// `fr` is the compiled CP0.Status FR bit.
 @overflow(wrap)
-priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFixup) {
+priv fn emitCpuOp(mut b:Vec<u8>,blockAddr:u64,tlbR:u64,tlbW:u64,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFixup) {
  if op==0 {return}
  let k=op>>26
  let rs=(op>>21)&31
@@ -716,7 +762,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  // --- Memory loads (D-cache hit) ---
  if k==32 || k==36 {
   // LB / LBU
-  emitDcacheCheck(mut b,rs,imm,0,mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbR,rs,imm,0,mut fixes,fx)
   if rt==0 {return}
   // eax = data[r9d] = [r13 + r9*4]: REX 0x43, 0x8b, ModRM 0x44 (disp8=0), SIB 0x8d (scale=4, idx=r9, base=r13)
   emit8(mut b,0x43);emit8(mut b,0x8b);emit8(mut b,0x44);emit8(mut b,0x8d);emit8(mut b,0)
@@ -731,7 +777,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  }
  if k==33 || k==37 {
   // LH / LHU
-  emitDcacheCheck(mut b,rs,imm,1,mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbR,rs,imm,1,mut fixes,fx)
   if rt==0 {return}
   emit8(mut b,0x43);emit8(mut b,0x8b);emit8(mut b,0x44);emit8(mut b,0x8d);emit8(mut b,0)
   // ecx = ((edx ^ 2) & 2) * 8
@@ -745,7 +791,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  }
  if k==35 || k==39 {
   // LW / LWU
-  emitDcacheCheck(mut b,rs,imm,3,mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbR,rs,imm,3,mut fixes,fx)
   if rt==0 {return}
   if k==35 {
    // movsxd rax, dword [r13 + r9*4 + 0]: REX 0x4b, 0x63, 0x44, 0x8d, 0x00
@@ -758,7 +804,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  }
  if k==55 {
   // LD (64-bit aligned, both words in same 16-byte D-cache line!)
-  emitDcacheCheck(mut b,rs,imm,7,mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbR,rs,imm,7,mut fixes,fx)
   // eax = hi word [r13 + r9*4], ecx = lo word [r13 + r9*4 + 4]
   emit8(mut b,0x43);emit8(mut b,0x8b);emit8(mut b,0x44);emit8(mut b,0x8d);emit8(mut b,0)
   emit8(mut b,0x48);emit8(mut b,0xc1);emit8(mut b,0xe0);emit8(mut b,32) // shl rax, 32
@@ -773,7 +819,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  if k==40 || k==41 {
   // SB / SH
   let isByte=k==40
-  emitDcacheCheck(mut b,rs,imm,if isByte {0} else {1},mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbW,rs,imm,if isByte {0} else {1},mut fixes,fx)
   // Shift count into ecx: byte=((edx^3)&3)*8, half=((edx^2)&2)*8
   emit8(mut b,0x89);emit8(mut b,0xd1)
   emit8(mut b,0x83);emit8(mut b,0xf1);emit8(mut b,if isByte {3} else {2})
@@ -798,7 +844,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  }
  if k==43 {
   // SW
-  emitDcacheCheck(mut b,rs,imm,3,mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbW,rs,imm,3,mut fixes,fx)
   emitLoadGpr(mut b,0,rt)
   emit8(mut b,0x43);emit8(mut b,0x89);emit8(mut b,0x44);emit8(mut b,0x8d);emit8(mut b,0) // mov [r13+r9*4], eax
   emit8(mut b,0x43);emit8(mut b,0x83);emit8(mut b,0x0c);emit8(mut b,0x84);emit8(mut b,2) // or [r12+r8*4], 2
@@ -806,7 +852,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  }
  if k==63 {
   // SD
-  emitDcacheCheck(mut b,rs,imm,7,mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbW,rs,imm,7,mut fixes,fx)
   emitLoadGpr(mut b,0,rt)
   emit8(mut b,0x43);emit8(mut b,0x89);emit8(mut b,0x44);emit8(mut b,0x8d);emit8(mut b,4) // lo -> [r13+r9*4+4]
   emit8(mut b,0x48);emit8(mut b,0xc1);emit8(mut b,0xe8);emit8(mut b,32) // shr rax, 32
@@ -818,7 +864,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  // --- Phase 2: FPU loads/stores/moves/arithmetic (SSE2) ---
  if k==49 {
   // LWC1 ft, imm(rs)
-  emitDcacheCheck(mut b,rs,imm,3,mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbR,rs,imm,3,mut fixes,fx)
   emit8(mut b,0x43);emit8(mut b,0x8b);emit8(mut b,0x44);emit8(mut b,0x8d);emit8(mut b,0) // eax = data[r9d]
   let foff=if fr {rt*8} else {(rt&30)*8+(rt&1)*4}
   emit8(mut b,0x89);if foff<128 {emit8(mut b,0x47);emit8(mut b,foff)} else {emit8(mut b,0x87);emit32(mut b,foff)}
@@ -826,7 +872,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  }
  if k==53 {
   // LDC1 ft, imm(rs)
-  emitDcacheCheck(mut b,rs,imm,7,mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbR,rs,imm,7,mut fixes,fx)
   emit8(mut b,0x43);emit8(mut b,0x8b);emit8(mut b,0x44);emit8(mut b,0x8d);emit8(mut b,0)
   emit8(mut b,0x48);emit8(mut b,0xc1);emit8(mut b,0xe0);emit8(mut b,32)
   emit8(mut b,0x43);emit8(mut b,0x8b);emit8(mut b,0x4c);emit8(mut b,0x8d);emit8(mut b,4)
@@ -838,7 +884,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  }
  if k==57 {
   // SWC1 ft, imm(rs)
-  emitDcacheCheck(mut b,rs,imm,3,mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbW,rs,imm,3,mut fixes,fx)
   let foff=if fr {rt*8} else {(rt&30)*8+(rt&1)*4}
   emit8(mut b,0x8b);if foff<128 {emit8(mut b,0x47);emit8(mut b,foff)} else {emit8(mut b,0x87);emit32(mut b,foff)}
   emit8(mut b,0x43);emit8(mut b,0x89);emit8(mut b,0x44);emit8(mut b,0x8d);emit8(mut b,0)
@@ -847,7 +893,7 @@ priv fn emitCpuOp(mut b:Vec<u8>,op:u64,fr:bool,mut fixes:Vec<CpuFixup>,fx:CpuFix
  }
  if k==61 {
   // SDC1 ft, imm(rs)
-  emitDcacheCheck(mut b,rs,imm,7,mut fixes,fx)
+  emitDcacheCheck(mut b,blockAddr,tlbW,rs,imm,7,mut fixes,fx)
   let foff=(if fr {rt} else {rt&30})*8
   emit8(mut b,0x48);emit8(mut b,0x8b);if foff<128 {emit8(mut b,0x47);emit8(mut b,foff)} else {emit8(mut b,0x87);emit32(mut b,foff)}
   emit8(mut b,0x43);emit8(mut b,0x89);emit8(mut b,0x44);emit8(mut b,0x8d);emit8(mut b,4)
@@ -1310,29 +1356,35 @@ priv fn emitStoreOverlap(mut b:Vec<u8>,op:u64) {
  emitStoreR14(mut b,CS_OVERLAP,1)
 }
 
-// --- Basic block compiler ---
+// --- Basic block compiler (KSEG0 and TLB-mapped cached KUSEG) ---
 @overflow(wrap)
-priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)->u64 needs {Jit} {
- if (startPc>>23)!=0x1ffffffff00 || (startPc&3)!=0 {return 0}
+priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,startP:u64,flags:u64)->u64 needs {Jit} {
+ if (startPc&3)!=0 || startP>=8388608 {return 0}
+ let isKseg0=(startPc>>23)==0x1ffffffff00
  let fr=(flags&2)!=0
- // 1. Scan instructions from I-cache (may span multiple resident I-cache lines).
+ // 1. Scan instructions from I-cache. KSEG0 blocks may cross 4 KB pages;
+ // TLB-mapped KUSEG blocks stay within one 4 KB page so physical address is contiguous.
  let ops=Vec.new<u64>()
  let hasBranch=false
  let delayOp:u64=0
  let usesFp=false
  let cur=startPc
+ let curP=startP
  while ops.len()<CPU_MAX_OPS {
-  let p=cur&0x7ffffc
-  let line=(p>>5)&511
-  if c.itag[line].to_u64()!=((p&0xfffff000)|1) {break}
-  let op=c.code[(p>>2)&4095].to_u64()
+  if !isKseg0 && (cur>>12)!=(startPc>>12) {break}
+  if isKseg0 && (cur>>23)!=0x1ffffffff00 {break}
+  let line=(cur>>5)&511
+  if c.itag[line].to_u64()!=((curP&0xfffff000)|1) {break}
+  let op=c.code[(cur>>2)&4095].to_u64()
   if cpuIsBranch(op) {
-   // Ensure delay slot is in resident I-cache and compilable.
+   // Ensure delay slot is in resident I-cache, same page (if KUSEG), and compilable.
    let dpc=cur+4
-   let dp=dpc&0x7ffffc
-   let dline=(dp>>5)&511
-   if (dpc>>23)!=0x1ffffffff00 || c.itag[dline].to_u64()!=((dp&0xfffff000)|1) {break}
-   let dop=c.code[(dp>>2)&4095].to_u64()
+   let dp=curP+4
+   if !isKseg0 && (dpc>>12)!=(startPc>>12) {break}
+   if isKseg0 && (dpc>>23)!=0x1ffffffff00 {break}
+   let dline=(dpc>>5)&511
+   if c.itag[dline].to_u64()!=((dp&0xfffff000)|1) {break}
+   let dop=c.code[(dpc>>2)&4095].to_u64()
    if !cpuOpOk(dop) || cpuIsBranch(dop) {break}
    if cpuIsFp(op) || cpuIsFp(dop) {usesFp=true}
    ops.push(op)
@@ -1342,7 +1394,7 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
   if !cpuOpOk(op) {break}
   if cpuIsFp(op) {usesFp=true}
   ops.push(op)
-  cur+=4
+  cur+=4;curP+=4
  }
  if ops.is_empty() {return 0}
  // Require CU1 enabled if block uses any FP instruction.
@@ -1371,6 +1423,21 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
  let blockAddr=j.slab+j.used
  let b=Vec.new<u8>()
  let fixes=Vec.new<CpuFixup>()
+
+ // Entry guard 0 (KUSEG only): verify incoming virtual PC in rax matches compiled startPc
+ // in case a physical RDRAM page was remapped to a different virtual address.
+ if !isKseg0 {
+  emit8(mut b,0x48);emit8(mut b,0xb9);emit64(mut b,startPc) // mov rcx, startPc
+  emit8(mut b,0x48);emit8(mut b,0x39);emit8(mut b,0xc8) // cmp rax, rcx
+  emit8(mut b,0x74);let pVpcOk=b.len();emit8(mut b,0)
+  emitStoreR14(mut b,CS_PC,0)
+  emit8(mut b,0x48);emit8(mut b,0x83);emit8(mut b,0xc0);emit8(mut b,4)
+  emitStoreR14(mut b,CS_NEXT,0)
+  emitStoreR14Imm(mut b,CS_DELAY,0)
+  emitStoreR14Imm(mut b,CS_REASON,CPU_FALLBACK)
+  emitJmpAbs(mut b,blockAddr,j.exitAddr)
+  b[pVpcOk]=((b.len()-(pVpcOk+1))&255).to_u8()
+ }
 
  // Entry guard 1: budget check (if rbx + maxCycles > rbp -> fallback to uRun)
  let entryFx=CpuFixup{pc:startPc,next:startPc+4,keepHeld:true,reason:CPU_FALLBACK.to_u8()}
@@ -1401,8 +1468,8 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
   let m=uMark(op)
   // Check I-cache tag on cache-line crossings after instruction 0
   if i>0 && (pc&31)==0 {
-   let p=pc&0x7ffffc
-   let line=(p>>5)&511
+   let p=startP+4*i
+   let line=(pc>>5)&511
    let tag=((p&0x7ff000)|1)
    emitLoadR14(mut b,1,CS_ITAG)
    // cmp dword [rcx + line*4], tag
@@ -1433,7 +1500,7 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
    }
   }
   // Emit the instruction itself
-  emitCpuOp(mut b,op,fr,mut fixes,fx)
+  emitCpuOp(mut b,blockAddr,j.tlbReadAddr,j.tlbWriteAddr,op,fr,mut fixes,fx)
   // Charge cycles AFTER fallback check succeeded
   let baseCost:u64=1+(if i>0 && prevHeld!=0 && uMarked(m,prevHeld) {1} else {0})
   let extraFixed:u64=if (op>>26)==0 && ((op&63)==24 || (op&63)==25) {4} else {0}
@@ -1473,8 +1540,8 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
 
   // Check I-cache line crossing for branch instruction
   if bi>0 && (bpc&31)==0 {
-   let p=bpc&0x7ffffc
-   let line=(p>>5)&511
+   let p=startP+4*bi
+   let line=(bpc>>5)&511
    let tag=((p&0x7ff000)|1)
    emitLoadR14(mut b,1,CS_ITAG)
    let loff=line*4
@@ -1486,8 +1553,8 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
   }
   // Check I-cache line crossing for delay slot BEFORE committing the branch!
   if (dpc&31)==0 {
-   let dp=dpc&0x7ffffc
-   let dline=(dp>>5)&511
+   let dp=startP+4*(bi+1)
+   let dline=(dpc>>5)&511
    let dtag=((dp&0x7ff000)|1)
    emitLoadR14(mut b,1,CS_ITAG)
    let loff=dline*4
@@ -1541,10 +1608,10 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
     // Only emit dynamic delay-slot fallback if delayOp can fail.
     let dfx=CpuFixup{pc:dpc,next:0,delay:1,held:0,branch:bpc,writeBranch:true,prevOp:bop.to_u32(),writeOp:true,execDone:(bi+1).to_u8(),reason:CPU_FALLBACK.to_u8()}
     // Special sentinel: next==0 && delay==1 means load CS_NEXT from CS_TMP!
-    emitCpuOp(mut b,delayOp,fr,mut fixes,dfx)
+    emitCpuOp(mut b,blockAddr,j.tlbReadAddr,j.tlbWriteAddr,delayOp,fr,mut fixes,dfx)
    } else {
     let dfx=CpuFixup{pc:dpc,next:targetPc,delay:1,held:0,branch:bpc,writeBranch:true,prevOp:bop.to_u32(),writeOp:true,execDone:(bi+1).to_u8(),reason:CPU_FALLBACK.to_u8()}
-    emitCpuOp(mut b,delayOp,fr,mut fixes,dfx)
+    emitCpuOp(mut b,blockAddr,j.tlbReadAddr,j.tlbWriteAddr,delayOp,fr,mut fixes,dfx)
    }
    emitAddRbx(mut b,delayFixedCost)
    emitAddExec(mut b,bi+2)
@@ -1582,7 +1649,7 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
    }
    // --- TAKEN PATH ---
    let dfxT=CpuFixup{pc:dpc,next:targetPc,delay:1,held:0,branch:bpc,writeBranch:true,prevOp:bop.to_u32(),writeOp:true,execDone:(bi+1).to_u8(),reason:CPU_FALLBACK.to_u8()}
-   emitCpuOp(mut b,delayOp,fr,mut fixes,dfxT)
+   emitCpuOp(mut b,blockAddr,j.tlbReadAddr,j.tlbWriteAddr,delayOp,fr,mut fixes,dfxT)
    emitAddRbx(mut b,delayFixedCost)
    emitAddExec(mut b,bi+2)
    emitStoreR14U64(mut b,CS_BRANCH,bpc)
@@ -1638,7 +1705,7 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
     emitStoreR14Imm(mut b,CS_OVERLAP,0)
    } else {
     let dfxN=CpuFixup{pc:dpc,next:fallPc,delay:1,held:0,branch:bpc,writeBranch:true,prevOp:bop.to_u32(),writeOp:true,execDone:(bi+1).to_u8(),reason:CPU_FALLBACK.to_u8()}
-    emitCpuOp(mut b,delayOp,fr,mut fixes,dfxN)
+    emitCpuOp(mut b,blockAddr,j.tlbReadAddr,j.tlbWriteAddr,delayOp,fr,mut fixes,dfxN)
     emitAddRbx(mut b,delayFixedCost)
     emitAddExec(mut b,bi+2)
     emitStoreR14U64(mut b,CS_BRANCH,bpc)
@@ -1686,21 +1753,23 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
  let totalOps=ops.len()
  if hasBranch {h=(h^delayOp)*1099511628211;totalOps+=1}
  j.blocks+=1
- cpuSetDisp(mut j,s,startPc,blockAddr,totalOps,h)
+ cpuSetDisp(mut j,s,startP,blockAddr,totalOps,h)
  blockAddr
 }
 
 // --- Slice execution driver ---
-// Runs KSEG0 cached code natively until the slice completes, hits a cache miss /
-// MMIO / rare op, or runs out of budget for the next block. Returns true if the
-// whole slice finished (so uRun can be skipped completely).
+// Runs KSEG0 and TLB-mapped cached KUSEG code natively until the slice completes,
+// hits a cache/TLB miss / MMIO / rare op, or runs out of budget for the next block.
+// Returns true if the whole slice finished (so uRun can be skipped completely).
 @overflow(wrap)
 priv fn cpuRunJit(mut s:Ultra,mut c:UFetch,mut j:CpuNative,steps:u64)->bool needs {Jit} {
  if !j.enabled || !c.timed || s.delay || c.k+16>steps || s.r.len()<32 || s.fp.len()<32 || s.r[0]!=0 {return false}
  if c.wait==s.pc && s.next==s.pc+4 {return false}
- if (s.pc>>23)!=0x1ffffffff00 || (s.pc&3)!=0 || s.next!=s.pc+4 {return false}
+ if (s.pc&3)!=0 || s.next!=s.pc+4 {return false}
  uKeep(s,mut c)
  if (c.mode&62)!=0 {return false}
+ let firstTo=uReach(s,mut c,s.pc,false)
+ if firstTo<U_HOT || (firstTo&0xffffffff)>=8388608 {return false}
  if !cpuEnsure(mut j) {return false}
  cpuSyncCode(mut j,s,mut c)
 
@@ -1718,10 +1787,12 @@ priv fn cpuRunJit(mut s:Ultra,mut c:UFetch,mut j:CpuNative,steps:u64)->bool need
  while st[CS_K/8]<steps {
   st[CS_ENTRY/8]=entry
   st[CS_REASON/8]=CPU_FALLBACK
-  let reason=Jit.runCpu(j.trampAddr,mut s.r,mut s.fp,mut c.dtag,mut c.data,mut c.itag,mut st)
+  let reason=Jit.runCpu(j.trampAddr,mut s.r,mut s.fp,mut c.dtag,mut c.data,mut c.itag,mut st,c.readTag,c.readBase,c.writeTag,c.writeBase)
   if reason==CPU_UNCOMPILED {
    let pc=st[CS_PC/8]
-   entry=cpuCompileBlock(mut j,s,c,pc,flags)
+   let to=uReach(s,mut c,pc,false)
+   if to<U_HOT || (to&0xffffffff)>=8388608 {break}
+   entry=cpuCompileBlock(mut j,s,c,pc,to&0x7ffffc,flags)
    if entry==0 {break}
    continue
   }
@@ -1947,5 +2018,54 @@ test "VR4300 JIT Phase 2: COP1 conversions (CVT.S.W/TRUNC.W.S/CVT.W.S/CVT.D.S/MO
   for i in 0..prog.len() {upoke(mut a,0x4000+4*i,prog[i])}
   let ran=cpuParityCheck(a,[192,192,192,192,192,192,192,192])
   assert ran>=150
+ }}
+}
+
+test "VR4300 JIT supports TLB-mapped cached KUSEG code, loads, stores, and FPU bit-for-bit" {
+ provide {std.Unsafe} {provide {Jit} {
+  let a=costCpu([])
+  a.cp[12]|=0x20000000 // Enable CU1
+  // Map virtual 0x10000000..0x10001fff -> physical 0x4000..0x5fff (cached, dirty, valid, global)
+  a.tlb[0]=0;a.tlb[1]=0x10000000
+  a.tlb[2]=((0x4000>>12)<<6)|(3<<3)|7
+  a.tlb[3]=((0x5000>>12)<<6)|(3<<3)|7
+  // Map virtual 0x10010000..0x10011fff -> physical 0x10000..0x11fff (data page)
+  a.tlb[4]=0;a.tlb[5]=0x10010000
+  a.tlb[6]=((0x10000>>12)<<6)|(3<<3)|7
+  a.tlb[7]=((0x11000>>12)<<6)|(3<<3)|7
+  // Code at physical 0x4000 (executed at virtual 0x10000000!):
+  //   LUI r1, 0x1001        ; r1 = 0x10010000 (TLB-mapped KUSEG data!)
+  //   ADDIU r2, r0, 20      ; loop counter
+  //   ADDIU r3, r0, 5
+  // loop (0x1000000c):
+  //   SW r3, 0(r1)
+  //   LW r4, 0(r1)
+  //   ADDU r3, r4, r2
+  //   LWC1 f2, 4(r1)
+  //   ADD.S f4, f2, f2
+  //   SWC1 f4, 4(r1)
+  //   ADDIU r2, r2, -1
+  //   BNE r2, r0, loop      ; back to 0x1000000c (-8 -> 0xfff8)
+  //   NOP
+  //   JAL 0x10001000        ; cross-page TLB call (0x0c000400 -> 0x10001000)!
+  //   ADDIU r5, r0, 7
+  //   BEQ r0, r0, -1
+  //   NOP
+  let prog:Vec<u64> = [
+   0x3c011001,0x24020014,0x24030005,
+   0xac230000,0x8c240000,0x00821821,
+   0xc4220004,0x46021100,0xe4240004,
+   0x2442ffff,0x1440fff8,0,
+   0x0c000400,0x24050007,0x1000ffff,0
+  ]
+  for i in 0..prog.len() {upoke(mut a,0x4000+4*i,prog[i])}
+  // Subroutine at physical 0x5000 (virtual 0x10001000): ADDU r3, r3, r5; JR r31; NOP
+  upoke(mut a,0x5000,0x00651821)
+  upoke(mut a,0x5004,0x03e00008)
+  upoke(mut a,0x5008,0)
+  upoke(mut a,0x10004,0x3f800000) // 1.0f
+  a.pc=0x10000000;a.next=0x10000004
+  let ran=cpuParityCheck(a,[192,192,192,192,192,192,192,192])
+  assert ran>=120
  }}
 }
