@@ -160,14 +160,25 @@ priv fn uCacheAt(mut s:Ultra,mut c:UFetch,t:u64,at:u64,to:u64) {
  let tag=if which==0 {c.itag[line].to_u64()} else {c.dtag[line].to_u64()}
  uPay(mut c,uCacheCost(t,to>=U_HOT && ((tag^(to|1))&0xfffff001)==0,(tag&2)!=0))
  if act==0 {
-  if which==0 {c.itag[line]=(tag&0xfffffffc).to_u32();c.invalCount=33}
+  if which==0 {
+   c.itag[line]=(tag&0xfffffffc).to_u32()
+   if (tag&1)!=0 {
+    let oldP=(tag&0x7ff000)|((line&127)<<5)
+    let from=oldP>>2
+    let diff=for w in 0..8 {if c.code[line*8+w]!=s.ram[from+w] {break true}} else {false}
+    if diff {
+     if c.invalCount<64 {c.invalLines[c.invalCount]=oldP.to_u32()}
+     c.invalCount+=1
+    }
+   }
+  }
   else {if uSpill(mut s,mut c,line) {uPayBack(mut c,uTagged(tag,line))};c.dtag[line]=(tag&0xfffffffe).to_u32()}
   return
  }
  if act==1 {s.cp[28]=((tag>>12)<<8)|(if (tag&1)==0 {0} else if which==0 {128} else {192});s.cp[29]=0;return}
  if act==2 {
   let v=(((s.cp[28]>>8)&0xfffff)<<12)|((s.cp[28]>>7)&1)
-  if which==0 {c.itag[line]=v.to_u32();c.invalCount=33} else {c.dtag[line]=(v|(tag&2)).to_u32()}
+  if which==0 {c.itag[line]=v.to_u32();c.invalCount=65} else {c.dtag[line]=(v|(tag&2)).to_u32()}
   return
  }
  let p=to&0xffffffff
@@ -175,15 +186,29 @@ priv fn uCacheAt(mut s:Ultra,mut c:UFetch,t:u64,at:u64,to:u64) {
  let want=(p&0xfffff000)|1
  let hit=((tag^want)&0xfffff001)==0
  if which==0 {
-  if act==4 && hit {
-   c.itag[line]=(tag&0xfffffffc).to_u32()
-   if c.invalCount<32 {c.invalLines[c.invalCount]=(p&0x7fffe0).to_u32()}
-   c.invalCount+=1
+  if act==4 {
+   let aligned=p&0x7fffe0
+   if hit {
+    c.itag[line]=(tag&0xfffffffc).to_u32()
+    let from=aligned>>2
+    let diff=for w in 0..8 {if c.code[line*8+w]!=s.ram[from+w] {break true}} else {false}
+    if diff {
+     if c.invalCount<64 {c.invalLines[c.invalCount]=aligned.to_u32()}
+     c.invalCount+=1
+    }
+   } else {
+    if c.invalCount<64 {c.invalLines[c.invalCount]=aligned.to_u32()}
+    c.invalCount+=1
+   }
   }
   else if act==5 {
+   let aligned=p&0x7fffe0
+   let diff=!hit || (for w in 0..8 {if c.code[line*8+w]!=s.ram[(aligned>>2)+w] {break true}} else {false})
    uFillCode(mut s,mut c,line,p)
-   if c.invalCount<32 {c.invalLines[c.invalCount]=(p&0x7fffe0).to_u32()}
-   c.invalCount+=1
+   if diff {
+    if c.invalCount<64 {c.invalLines[c.invalCount]=aligned.to_u32()}
+    c.invalCount+=1
+   }
   }
   else if act==6 && hit {for i in 0..8 {s.ram[((p&0x7fffe0)>>2)+i]=c.code[line*8+i]}}
  } else if act==3 {

@@ -40,6 +40,7 @@ priv const N_LONG:u64=88
 priv const N_MEM:u64=96
 priv const N_RAM:u64=104
 priv const N_TURNED:u64=112
+priv const N_ALL:u64=120
 priv const N_PORTS:u64=128
 priv const N_SEEN:u64=256
 
@@ -277,7 +278,18 @@ priv fn nativeOne(mut j:NativeJob,op:u64,kind:u64,p:NativeAt)->bool {
   return true
  }
  if kind==43 {
-  if rd==12 {outNow(mut j,p,2);return true}
+  if rd==12 {
+   // DPC_CLOCK advances by used/3 = (all - rdi)/3 without leaving AVX2!
+   ox(mut j.b,0x418b41,3);emit8(mut j.b,N_ALL) // mov eax, [r9 + N_ALL]
+   ox(mut j.b,0x29f8,2) // sub eax, edi
+   emit8(mut j.b,0xb9);emit32(mut j.b,0xaaaaaaab) // mov ecx, 0xaaaaaaab
+   ox(mut j.b,0x480fafc1,4) // imul rax, rcx
+   ox(mut j.b,0x48c1e821,4) // shr rax, 33
+   ox(mut j.b,0x410381,3);emit32(mut j.b,N_PORTS+96) // add eax, [r9 + N_PORTS + 96]
+   emit8(mut j.b,0x25);emit32(mut j.b,0xffffff)
+   emitStoreEax(mut j.b,rt)
+   return true
+  }
   ox(mut j.b,0x490fba61,4);emit8(mut j.b,N_VALID);emit8(mut j.b,rd)
   outIf(mut j,0x83,p,2)
   ox(mut j.b,0x418b81,3);emit32(mut j.b,N_PORTS+8*rd)
@@ -638,7 +650,6 @@ priv fn nativeTaken(mut j:NativeJob,mem:Vec<u32>,plan:Vec<u16>,pc:u64,to:u64) {
  let op=mem[1024+(slot>>2)].to_u64()
  let kind=plan[slot>>2].to_u64()&255
  if jitBranchOk(kind) || !nativeOne(mut j,op,kind,p) {outNow(mut j,p,1);return}
- if kind==43 && ((op>>11)&31)==12 {return}
  spend64(mut j,gap,NativeAt{pc:to})
  if plan[pc>>2]>=0x8000 {
   // If a whole round changed nothing, leave out all that still fit.
@@ -699,7 +710,6 @@ priv fn nativeJump(mut j:NativeJob,mem:Vec<u32>,plan:Vec<u16>,pc:u64,op:u64,kind
   let next=mem[1024+(slot>>2)].to_u64()
   let what=plan[slot>>2].to_u64()&255
   if jitBranchOk(what) || !nativeOne(mut j,next,what,p) {outNow(mut j,p,1);return}
-  if what==43 && ((next>>11)&31)==12 {return}
   // The way out from here goes through the place that was noted.
   ox(mut j.b,0x4881ef,3);emit32(mut j.b,nativeGap(plan,slot).to_u64())
   ox(mut j.b,0x498b41,3);emit8(mut j.b,N_NEXT)
@@ -771,7 +781,7 @@ priv fn nativeBuild(mem:Vec<u32>,plan:Vec<u16>)->Vec<u8> {
   let p=NativeAt{pc:pc}
   if jitBranchOk(kind) {nativeJump(mut j,mem,plan,pc,op,kind)}
   else if kind==0 || !nativeOne(mut j,op,kind,p) {outNow(mut j,p,1)}
-  else if kind!=43 || ((op>>11)&31)!=12 {spend64(mut j,nativeGap(plan,pc),NativeAt{pc:(pc+4)&4095})}
+  else {spend64(mut j,nativeGap(plan,pc),NativeAt{pc:(pc+4)&4095})}
  }
  goTo(mut j,0)
  // Ways out: eax the place, ecx the reason.
@@ -869,9 +879,14 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
  let used:i64=0
  let port=false
  j.state[14]=0
- // Pre-populate side-effect-free SP/DP status & address ports (4,5,6,8,9,10,11)
- // that stand still for the slice so MFC0 stays inside AVX2 instead of bouncing
- // to Blood on every slice.
+ // Pre-populate all side-effect-free SP/DP ports (0..6, 8..15) that stand still
+ // for the slice (plus DPC_CLOCK base in slot 28 & slice budget in slot 15) so
+ // MFC0 stays 100% inside AVX2 instead of bouncing to Blood.
+ j.state[15]=all
+ j.state[16]=spCursor(s,0).to_i64()
+ j.state[17]=spCursor(s,1).to_i64()
+ j.state[18]=spCursor(s,2).to_i64()
+ j.state[19]=j.state[18]
  j.state[20]=s.io[4].to_i64()
  j.state[21]=s.io[5].to_i64()
  j.state[22]=s.io[6].to_i64()
@@ -879,7 +894,11 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
  j.state[25]=s.io[33].to_i64()
  j.state[26]=dpCurrent(s).to_i64()
  j.state[27]=dpStatus(s).to_i64()
- j.state[4]=0x0f70
+ j.state[28]=dpCounter(s,0).to_i64()
+ j.state[29]=dpCounter(s,1).to_i64()
+ j.state[30]=dpCounter(s,2).to_i64()
+ j.state[31]=dpCounter(s,3).to_i64()
+ j.state[4]=0xff7f
  while used<all && !port {
   let pc=s.rsp.pc&4092
   let line=(s.rsp.next&4092)==((pc+4)&4092)

@@ -10,9 +10,8 @@ namespace orbit
 // non-KSEG0 access, exception, or rare opcode exits cleanly before modifying
 // state so uRun / uCachedStep handles it with bit-exact timing.
 
-priv const CPU_SLAB:u64=8388608
-priv const CPU_DISP_SLOTS:u64=16384
-priv const CPU_DISP_BYTES:u64=262144
+priv const CPU_SLAB:u64=16777216
+priv const CPU_DISP_BYTES:u64=16777216
 priv const CPU_MAX_OPS:u64=48
 
 // Exit reasons returned from native code in state[CS_REASON/8].
@@ -47,13 +46,13 @@ priv const CS_TMP:u64=168
 priv const CS_WAIT_SET:u64=176
 priv const CS_LEN:u64=24
 
+@derive(Copy)
+priv struct CpuBlockInfo {p:u32=0,len:u8=0,hash:u64=0}
 priv struct CpuNative {
  enabled:bool=true,slab:u64=0,disp:u64=0,used:u64=0,
  trampAddr:u64=0,exitAddr:u64=0,dispAddr:u64=0,
  executed:u64=0,blocks:u64=0,lastFrame:u64=0xffffffffffffffff,
- state:Vec<u64> = [],
- dispPc:Vec<u64> = [],dispCode:Vec<u64> = [],dispWord:Vec<u32> = [],
- zeroLine:Vec<u8> = []
+ state:Vec<u64> = [],touched:Vec<CpuBlockInfo> = [],zeroLine:Vec<u8> = []
 }
 
 priv fn cpuDrop(mut j:CpuNative) needs {Jit} {
@@ -164,6 +163,7 @@ priv fn cpuBuildStubs(mut j:CpuNative)->bool needs {Jit} {
  emitLoadR14(mut b,15,CS_DISPATCH) // r15 = disp
  emitLoadR14(mut b,3,CS_K)         // rbx = k
  emitLoadR14(mut b,5,CS_STEPS)     // rbp = steps
+ emitLoadR14(mut b,0,CS_PC)        // rax = pc (for direct entry into dispAddr!)
  // jmp qword [r14 + CS_ENTRY]
  emit8(mut b,0x41);emit8(mut b,0xff);emit8(mut b,0xa6);emit32(mut b,CS_ENTRY)
 
@@ -202,14 +202,11 @@ priv fn cpuBuildStubs(mut j:CpuNative)->bool needs {Jit} {
  emitLoadR14(mut b,1,CS_ITAG) // mov rcx, [r14 + CS_ITAG]
  emit8(mut b,0x46);emit8(mut b,0x39);emit8(mut b,0x0c);emit8(mut b,0x81) // cmp [rcx + r8*4], r9d
  emit8(mut b,0x0f);emit8(mut b,0x85);let pImiss=b.len();emit32(mut b,0)
- // Lookup 16384-slot dispatch table at r15: slot = ((p>>2)&16383)*16
- emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xd0) // mov r8d, edx
- emit8(mut b,0x41);emit8(mut b,0xc1);emit8(mut b,0xe8);emit8(mut b,2) // shr r8d, 2
- emit8(mut b,0x41);emit8(mut b,0x81);emit8(mut b,0xe0);emit32(mut b,16383) // and r8d, 16383
- emit8(mut b,0x41);emit8(mut b,0xc1);emit8(mut b,0xe0);emit8(mut b,4) // shl r8d, 4
- emit8(mut b,0x4b);emit8(mut b,0x39);emit8(mut b,0x04);emit8(mut b,0x07) // cmp [r15 + r8], rax
- emit8(mut b,0x0f);emit8(mut b,0x85);let pUnc=b.len();emit32(mut b,0)
- emit8(mut b,0x43);emit8(mut b,0xff);emit8(mut b,0x64);emit8(mut b,0x07);emit8(mut b,8) // jmp [r15 + r8 + 8]
+ // Flat collision-free 8MB RDRAM dispatch table at r15: entry = [r15 + rdx*2]
+ emit8(mut b,0x4d);emit8(mut b,0x8b);emit8(mut b,0x04);emit8(mut b,0x57) // mov r8, [r15 + rdx*2]
+ emit8(mut b,0x4d);emit8(mut b,0x85);emit8(mut b,0xc0) // test r8, r8
+ emit8(mut b,0x0f);emit8(mut b,0x84);let pUnc=b.len();emit32(mut b,0) // jz exit_uncompiled
+ emit8(mut b,0x41);emit8(mut b,0xff);emit8(mut b,0xe0) // jmp r8
 
  // Exit helpers for dispatch stub
  let atDone=b.len()
@@ -250,29 +247,39 @@ priv fn cpuBuildStubs(mut j:CpuNative)->bool needs {Jit} {
 
 priv fn cpuClearDisp(mut j:CpuNative) needs {Jit} {
  if j.disp==0 {return}
- let zeros=Vec.filled<u8>(4096,0)
- let off:u64=0
- while off<CPU_DISP_BYTES {
-  let _=Jit.copy(j.disp+off,zeros,4096)
-  off+=4096
+ for info in j.touched {
+  let _=Jit.copy(j.disp+info.p.to_u64()*2,j.zeroLine,8)
  }
- for i in 0..j.dispPc.len() {j.dispPc[i]=0;j.dispCode[i]=0;j.dispWord[i]=0}
+ j.touched.clear()
+ j.used=4096
 }
 
 priv fn cpuClearLine(mut j:CpuNative,pAligned:u64) needs {Jit} {
- let baseIdx=(pAligned>>2)&(CPU_DISP_SLOTS-1)
- for i in 0..8 {
-  let idx=(baseIdx+i)&(CPU_DISP_SLOTS-1)
-  j.dispPc[idx]=0;j.dispCode[idx]=0;j.dispWord[idx]=0
- }
- if baseIdx+8<=CPU_DISP_SLOTS {
-  let _=Jit.copy(j.disp+baseIdx*16,j.zeroLine,128)
- } else {
-  for i in 0..8 {
-   let idx=(baseIdx+i)&(CPU_DISP_SLOTS-1)
-   let _=Jit.copy(j.disp+idx*16,j.zeroLine,16)
+ if j.disp==0 {return}
+ // 8 instructions * 8 bytes = 64 bytes at j.disp + (pAligned & 0x7fffe0) * 2
+ let _=Jit.copy(j.disp+(pAligned&0x7fffe0)*2,j.zeroLine,64)
+}
+
+@overflow(wrap)
+priv fn cpuHashRam(s:Ultra,p:u64,len:u64)->u64 {
+ let h:u64=14695981039346656037
+ let base=p>>2
+ for i in 0..len {h=(h^s.ram[(base+i)&0x1fffff].to_u64())*1099511628211}
+ h
+}
+
+// Revalidates all compiled blocks against s.ram on large osInvalICache flushes.
+// Only blocks whose words in RDRAM actually changed are invalidated!
+priv fn cpuRevalidate(mut j:CpuNative,s:Ultra) needs {Jit} {
+ let kept=Vec.with_capacity<CpuBlockInfo>(j.touched.len())
+ for info in j.touched {
+  if cpuHashRam(s,info.p.to_u64(),info.len.to_u64())==info.hash {
+   kept.push(info)
+  } else {
+   let _=Jit.copy(j.disp+info.p.to_u64()*2,j.zeroLine,8)
   }
  }
+ j.touched=move kept
 }
 
 priv fn cpuEnsure(mut j:CpuNative)->bool needs {Jit} {
@@ -282,44 +289,31 @@ priv fn cpuEnsure(mut j:CpuNative)->bool needs {Jit} {
  j.disp=Jit.alloc(0,CPU_DISP_BYTES,0x3000,0x04)
  if j.slab==0 || j.disp==0 {cpuDrop(mut j);return false}
  j.state=Vec.filled<u64>(CS_LEN,0)
- j.dispPc=Vec.filled<u64>(CPU_DISP_SLOTS,0)
- j.dispCode=Vec.filled<u64>(CPU_DISP_SLOTS,0)
- j.dispWord=Vec.filled<u32>(CPU_DISP_SLOTS,0)
- j.zeroLine=Vec.filled<u8>(128,0)
+ j.touched=Vec.new<CpuBlockInfo>()
+ j.zeroLine=Vec.filled<u8>(64,0)
  j.used=0;j.blocks=0;j.lastFrame=0xffffffffffffffff
  if !cpuBuildStubs(mut j) {cpuDrop(mut j);return false}
  true
 }
 
-// Writes one (pc, codeAddr) entry into both the RW dispatch table and Blood mirror.
-priv fn cpuSetDisp(mut j:CpuNative,pc:u64,addr:u64,firstWord:u32) needs {Jit} {
- let idx=(pc>>2)&(CPU_DISP_SLOTS-1)
- j.dispPc[idx]=pc;j.dispCode[idx]=addr;j.dispWord[idx]=firstWord
+// Writes one codeAddr entry into the flat 8MB RDRAM dispatch table at j.disp + p*2.
+priv fn cpuSetDisp(mut j:CpuNative,pc:u64,addr:u64,len:u64,hash:u64) needs {Jit} {
+ let p=pc&0x7ffffc
  let entry=Vec.new<u8>()
- emit64(mut entry,pc)
  emit64(mut entry,addr)
- let _=Jit.copy(j.disp+idx*16,entry,16)
+ let _=Jit.copy(j.disp+p*2,entry,8)
+ j.touched.push(CpuBlockInfo{p:p.to_u32(),len:len.to_u8(),hash})
 }
 
-priv fn cpuLookupOrCompile(mut j:CpuNative,c:UFetch,pc:u64,flags:u64)->u64 needs {Jit} {
- let idx=(pc>>2)&(CPU_DISP_SLOTS-1)
- let w=c.code[(pc>>2)&4095]
- if j.dispPc[idx]==pc && j.dispCode[idx]!=0 {
-  if j.dispWord[idx]==w {return j.dispCode[idx]}
-  cpuClearDisp(mut j)
- }
- cpuCompileBlock(mut j,c,pc,flags)
-}
-
-// Targeted O(1) invalidation: clears only the specific 32-byte lines hit by
-// CACHE Hit-Invalidate-I / Fill-I, or full table on Index-Invalidate / snapshot load.
+// Targeted O(1) invalidation: clears only lines that changed on small CACHE ops,
+// and revalidates against s.ram (preserving unchanged blocks!) on large flushes.
 priv fn cpuSyncCode(mut j:CpuNative,s:Ultra,mut c:UFetch) needs {Jit} {
  if j.lastFrame!=0xffffffffffffffff && s.frame!=j.lastFrame && s.frame!=j.lastFrame+1 {
   cpuClearDisp(mut j)
   c.invalCount=0
  } else if c.invalCount>0 {
-  if c.invalCount>32 {
-   cpuClearDisp(mut j)
+  if c.invalCount>64 {
+   cpuRevalidate(mut j,s)
   } else {
    for i in 0..c.invalCount {cpuClearLine(mut j,c.invalLines[i].to_u64())}
   }
@@ -1666,8 +1660,12 @@ priv fn cpuCompileBlock(mut j:CpuNative,c:UFetch,startPc:u64,flags:u64)->u64 nee
  }
  let _=Jit.copy(blockAddr,b,b.len())
  j.used=(j.used+b.len()+15)&0xfffffffffffffff0
+ let h:u64=14695981039346656037
+ for op in ops {h=(h^op)*1099511628211}
+ let totalOps=ops.len()
+ if hasBranch {h=(h^delayOp)*1099511628211;totalOps+=1}
  j.blocks+=1
- cpuSetDisp(mut j,startPc,blockAddr,ops[0].to_u32())
+ cpuSetDisp(mut j,startPc,blockAddr,totalOps,h)
  blockAddr
 }
 
@@ -1695,25 +1693,22 @@ priv fn cpuRunJit(mut s:Ultra,mut c:UFetch,mut j:CpuNative,steps:u64)->bool need
  st[CS_LATCH/8]=s.latch;st[CS_FLAGS/8]=flags;st[CS_QQ/8]=qq
  st[CS_EXEC/8]=0;st[CS_WAIT_SET/8]=0
 
- let ranAny=false
+ let entry=j.dispAddr
  while st[CS_K/8]<steps {
-  let pc=st[CS_PC/8]
-  if (pc>>23)!=0x1ffffffff00 || (pc&3)!=0 {break}
-  let p=pc&0x7ffffc
-  let line=(p>>5)&511
-  if c.itag[line].to_u64()!=((p&0xfffff000)|1) {break}
-  let entry=if ranAny {cpuCompileBlock(mut j,c,pc,flags)} else {cpuLookupOrCompile(mut j,c,pc,flags)}
-  if entry==0 {break}
   st[CS_ENTRY/8]=entry
   st[CS_REASON/8]=CPU_FALLBACK
   let reason=Jit.runCpu(j.trampAddr,mut s.r,mut s.fp,mut c.dtag,mut c.data,mut c.itag,mut st)
-  ranAny=true
-  if reason==CPU_UNCOMPILED {continue}
+  if reason==CPU_UNCOMPILED {
+   let pc=st[CS_PC/8]
+   entry=cpuCompileBlock(mut j,c,pc,flags)
+   if entry==0 {break}
+   continue
+  }
   break
  }
 
  j.executed+=st[CS_EXEC/8]
- if !ranAny {j.state=move st;return false}
+ if st[CS_EXEC/8]==0 && st[CS_K/8]==c.k {j.state=move st;return false}
 
  s.pc=st[CS_PC/8];s.next=st[CS_NEXT/8];s.delay=st[CS_DELAY/8]!=0
  s.hi=st[CS_HI/8];s.lo=st[CS_LO/8];s.fcr=st[CS_FCR/8]
@@ -1866,8 +1861,9 @@ test "VR4300 JIT rejects stale code after I-cache replacement" {
   a.pc=0xffffffff80004000;a.next=0xffffffff80004004;c.wait=1
   let _=cpuRunJit(mut a,mut c,mut j,192)
   assert a.r[2]==11
-  // Overwrite RAM & refill I-cache with ADDIU r2, r0, 77
+  // Overwrite RAM & invalidate I-cache via CACHE Hit-Invalidate-I (t=16), then refill
   upoke(mut a,0x4000,0x2402004d)
+  uCacheAt(mut a,mut c,16,0xffffffff80004000,0x4000|U_HOT)
   uFillCode(mut a,mut c,0,0x4000)
   a.pc=0xffffffff80004000;a.next=0xffffffff80004004;c.wait=1;c.k=0
   let _=cpuRunJit(mut a,mut c,mut j,192)
