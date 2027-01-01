@@ -30,7 +30,7 @@ priv struct PPlane {name:u32=0,wide:u64=0,tall:u64=0}
 priv struct Painter {
  tried:bool=false,able:bool=false,calls:Vec<u64> = [],programs:Vec<u32> = [],uploads:Vec<u32> = [],slot:u64=0,screen:u32=0,room:u64=0,
  source:u64=0,display:Vec<u32> = [],reused:u64=0,
- planes:Vec<PPlane> = [],slow:u64=0,trouble:str="",turns:u64=0,
+ planes:Vec<PPlane> = [],slow:u64=0,trouble:str="",turns:u64=0,weary:bool=false,game:str="",
  // Clocks of the last turns, read once the card is done with them.
  clocks:Vec<u32> = [],asked:Vec<bool> = [],clock:u64=0
 }
@@ -129,7 +129,7 @@ priv fn paintElapsed(mut p:Painter,mut c:LCard,took:u64) {
  // Allow startup compilation and transient bursts. Only switch to software
  // after sustained device time above a full PAL frame.
  if p.turns>60 && c.took>PAINT_SLOW {p.slow+=1} else {p.slow=0}
- if p.slow>=120 {p.able=false;p.trouble="Card too slow"}
+ if p.slow>=120 {p.able=false;p.slow=0;p.weary=true;p.trouble="Card too slow, ${c.took/1000} ms"}
 }
 // The picture goes from the drawing straight into the texture of the window.
 priv fn paintKeep(mut g:Glass,w:i32,h:i32) needs {Gl,Paint} {
@@ -209,8 +209,16 @@ priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint} {
  let wrong=Gl.error()
  if wrong!=0 {g.painter.able=false;g.painter.trouble="The card refused a drawing ($wrong)"}
 }
+// One heavy game says nothing about the next, which gets the card again.
+priv fn paintGame(mut p:Painter,name:str) {
+ if p.game==name {return}
+ p.game=name.clone()
+ p.turns=0;p.slow=0
+ if p.weary {p.weary=false;p.able=true;p.trouble=""}
+}
 // Decides who draws the larger picture. A change starts it anew.
 priv fn choosePainter(mut g:Glass,mut u:Ultra,playing:bool) needs {Gl,Paint,PaintText} {
+ if playing {paintGame(mut g.painter,u.name)}
  let want=playing && u.fine>1 && u.exact && !u.card.off && g.ready && openPainter(mut g)
  if want==u.card.on {
   if !want && u.fine>1 && u.card.name.is_empty() {u.card.name=if g.painter.trouble.is_empty() {"processor"} else {"processor (${g.painter.trouble})"}}

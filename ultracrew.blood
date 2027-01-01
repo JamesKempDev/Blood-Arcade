@@ -94,6 +94,9 @@ priv fn xSize(dp:UltraDp,q:Vec<u32>,at:u64)->u64 {
 priv struct XPart {from:u64=0,to:u64=0,tall:u64=0,pixels:u64=0,dp:UltraDp=UltraDp{},image:u64=0,width:u64=0,size:u64=0,zbuf:u64=0,scale:u64=1,atC:u64=0,atZ:u64=0}
 priv fn xParts(s:Ultra)->Vec<XPart> {
  let out:Vec<XPart> = []
+ // Whether this stretch may have written to the depth. Games without depth
+ // leave its address anywhere, often right among their textures.
+ let deep=false
  let dp=s.queueDp.clone()
  let now=XPart{dp:dp.clone()}
  let at:u64=0
@@ -113,18 +116,20 @@ priv fn xParts(s:Ultra)->Vec<XPart> {
     let lines=if op==52 {((b>>2)&1023)+1} else {1}
     let end=start+((lines*dp.pitch*4)<<size)/8+4096
     let area=dp.width*now.tall
-    cut=start<dp.image+((area*4)<<dp.size)/8 && end>dp.image || start<dp.zbuf+2*area && end>dp.zbuf
+    cut=start<dp.image+((area*4)<<dp.size)/8 && end>dp.image || deep && start<dp.zbuf+2*area && end>dp.zbuf
    }
   }
   if cut {
    now.to=at
    out.push(move now)
    now=XPart{from:at,dp:dp.clone()}
+   deep=false
   }
   if xDraws(op) {
    if now.pixels==0 {now.image=dp.image;now.width=dp.width;now.size=dp.size;now.zbuf=dp.zbuf}
    now.pixels+=xSize(dp,s.queue,at)+16
    if dp.y1>now.tall {now.tall=dp.y1}
+   if (dp.mode&32)!=0 && ((dp.other>>21)&1)==0 {deep=true}
   } else {dpSet(mut dp,op,a,b)}
   at+=xLength(op)/4
  }

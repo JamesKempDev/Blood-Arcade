@@ -48,6 +48,7 @@ priv fn window64(args:Vec<str>) needs {Win,Gl,Card,Paint,PaintText,Jit,std.tasks
  let r=WindowRun{fastGpu:args[1]=="fast",rewind:args[1]!="no-rewind"}
  let b=Bench64{mode:args[1].clone(),pace:8,hz:if m.ultra.pal {50} else {60},workers:std.tasks.Tasks.width()}
  m.history=Timeline<Point>{stride:60,capacity:if r.rewind {20} else {0},fps:b.hz}
+ m.ultra.store.large=uBigSave(m.ultra.rom)
  m.ultra.exact=true;m.ultra.pace=8;m.ultra.fine=4;m.ultra.fastGpu=r.fastGpu
  let freq=[0u64]
  if Win.frequency(mut freq)==0 || freq[0]==0 {return}
@@ -63,6 +64,7 @@ priv fn window64(args:Vec<str>) needs {Win,Gl,Card,Paint,PaintText,Jit,std.tasks
  let cpu=processWork()
  for i in 0..n {
   while Win.peek(mut msg,0,0,0,1)!=0 {let _=Win.dispatch(msg)}
+  m.ultra.pace=uPaced(8,m.ultra.frame)
   choosePainter(mut g,mut m.ultra,true)
   if !m.ultra.card.on {b.status="GPU disabled at frame $i";break}
   let t=PlayerTimes{}
@@ -204,6 +206,22 @@ test "N64 sustained GPU slowdown excludes startup and short bursts" {
  for _ in 0..30 {paintElapsed(mut p,mut c,1000)}
  assert p.able && p.slow==0
  for _ in 0..180 {paintElapsed(mut p,mut c,40000)}
+ assert !p.able
+}
+
+test "N64 a game too heavy for the card leaves it to the next one" {
+ let p=Painter{able:true}
+ let c=LCard{}
+ paintGame(mut p,"one")
+ for _ in 0..240 {paintElapsed(mut p,mut c,40000)}
+ assert !p.able && p.trouble.starts_with("Card too slow, 3")
+ paintGame(mut p,"one")
+ assert !p.able
+ paintGame(mut p,"two")
+ assert p.able && p.trouble.is_empty() && p.turns==0
+ // A card that refuses to draw stays out.
+ p.able=false;p.trouble="The card refused a drawing"
+ paintGame(mut p,"three")
  assert !p.able
 }
 

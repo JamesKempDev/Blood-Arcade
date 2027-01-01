@@ -64,7 +64,7 @@ priv fn xClamp(v:u64)->u64 {
 // written there since. Its own writes repeat the lowest bit.
 @inline
 @overflow(wrap)
-priv fn xSum(v:u64)->u64 {((v*40503)>>10)&63}
+priv fn xSum(v:u64)->u64 {let n=((v*40503)>>10)&63;if n==0 {1} else {n}}
 @inline
 priv fn xExtra(s:Ultra,at:u64,v:u64)->u64 {xBits(s.hidden,at,v)}
 @inline

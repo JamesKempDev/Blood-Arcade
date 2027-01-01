@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.8 for Windows x64
+# Blood Arcade 0.21.8.1 for Windows x64
 
 If Rogue Squadron stopped during startup on 0.21.7.30, choose **Details → Restart**. A resume or quick save taken during the stall can restore the same waiting state. Keep your existing saves.
 
@@ -169,6 +169,8 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 2. Start with the defaults. Arrows control the D-pad, WASD the stick, X and Z the A and B buttons, Shift the Z trigger, Enter Start and Q / E the shoulders. The number keys 1–4 are C Up, Down, Left and Right. **F6** remaps them. On a controller use the left stick or D-pad, A, B, Start and the left trigger for Z.
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. The EEPROM size is chosen for you, but can be changed. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
+
+**0.21.8.1 faster waiting, and a Fast GPU that always acts**. Nintendo 64 games that wait for the next picture in a loop, such as FIFA 64, no longer spend your processor's time on it. Games without depth are handed to the graphics card in one piece, and **Fast GPU** now also works in games that draw in every frame. If one game is too heavy for the card, the next one gets it again. **Console speed** above 100% begins about two seconds after a game starts, because some games never get going otherwise.
 
 **0.21.8 cleaner sound**. Nintendo 64 games played with a faint tick wherever one piece of sound joined the next, and with a short gap now and then. The player now reads every sample at the moment the console would play it and turns it into 48,000 samples a second with a proper filter, so the joins are gone and nothing runs short in between. A gap that is left is one the game makes itself, for example while it loads. **F12** counts those as **Game had no sound ready**. The last step before the sound card is smoother too, for every system. Saves of older versions still load.
 

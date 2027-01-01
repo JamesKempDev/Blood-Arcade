@@ -394,7 +394,7 @@ priv fn ultraFrameCrew(mut s:Ultra) needs {std.tasks.Tasks} {
   let cardOn=s.card.on
   let jobs=std.mem.replace(mut s.jobs,[])
   let back=std.sync.Mutex.new(std.mem.replace(mut s.back,LBack{}))
-  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{}))
+  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{on:cardOn}))
   let carded=cardOn
   scope {
    let t=fork {back.with {mut b => if carded {card.with {mut c => cardPack(mut c,mut b,jobs)}} else {largeWorkCrew(mut b,jobs)}}}
@@ -423,7 +423,7 @@ priv fn ultraFrameCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks}
   let cardOn=s.card.on
   let jobs=std.mem.replace(mut s.jobs,[])
   let back=std.sync.Mutex.new(std.mem.replace(mut s.back,LBack{}))
-  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{}))
+  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{on:cardOn}))
   let carded=cardOn
   scope {
    let t=fork {back.with {mut b => if carded {card.with {mut c => cardPack(mut c,mut b,jobs)}} else {largeWorkCrew(mut b,jobs)}}}
@@ -442,6 +442,7 @@ priv fn uRunCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks} {
  let f=uBegin(mut s)
  let _=nativeAble(mut jit.native)
  jit.flush=0
+ jit.spin.live=false
  loop {
   let again=ultraSomeCrewJit(mut s,mut f,mut jit)
   let at=if jit.timing {jitStamp()} else {0}
@@ -493,8 +494,8 @@ priv fn ultraSliceJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit,todo:u64) needs {Ji
  f.fetch.dpBusy=if s.time.dp>0 && !s.time.frozen {2*s.time.dp} else {0}
  f.fetch.cuts=s.pace==4 && (s.io[4]&1)!=0 && s.dpDelay==0 && drawn==0
  let draws=s.time.dp>0 || !f.fetch.cuts
- if jit.cpu.enabled {cpuPrefix(mut s,mut f.fetch,mut jit.cpu,steps)}
- uRun(mut s,mut f.fetch,steps)
+ if jit.cpu.enabled && !jit.spin.live {cpuPrefix(mut s,mut f.fetch,mut jit.cpu,steps)}
+ uRunSpin(mut s,mut f.fetch,mut jit.spin,steps)
  if f.fetch.cuts && f.fetch.ran<steps {n=f.fetch.ran/2;if sp>n {sp=n}}
  s.time.cut=false
  if pi>=0x100000000 {piElapsed(mut s,n)}
@@ -527,7 +528,7 @@ priv fn ultraSomeCrewJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit)->bool needs {Ji
   let todo=(y+1)*cycles/lines-y*cycles/lines
   while f.done<todo && !s.bad {
    if s.queueDue {return true}
-   let span=ultraParSpan(s,f,todo)
+   let span=if jit.spin.live {0} else {ultraParSpan(s,f,todo)}
    // A speculative worker can rebuild the plan even if the CPU rolls back.
    // Preserve the IMEM invalidation before it consumes that signal.
    if span>0 {if jit.native.able {if s.plan.len()!=1024 {jit.native.ready=false}} else {jitBeforeSpan(mut jit,s)}}

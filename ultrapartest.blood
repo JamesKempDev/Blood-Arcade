@@ -425,3 +425,32 @@ test "N64 sessions that stopped before the first picture start anew" {
   assert !ultraStuck(a)
  }
 }
+
+test "N64 textures beside an unused depth do not cut a picture into pieces" {
+ for deep in 0..2 {
+  let list:Vec<u64> = [0xff10013f,0x100000,0xfe000000,0x200000,0xed000000,(320<<14)|(240<<2),0xef000000,if deep==1 {0x24} else {0},0xfc121824,0xff33ffff]
+  for i in 0..6 {
+   // The textures lie where the depth would be.
+   list.push(0xfd100000);list.push(0x200100+i*0x200)
+   list.push(0xf5100400);list.push(0x07000000)
+   list.push(0xf3000000);list.push(0x0707f000)
+   list.push(0xf6000000|((60+i*20)<<14)|((60+i*20)<<2));list.push(((20+i*20)<<14)|((20+i*20)<<2))
+  }
+  list.push(0xe9000000);list.push(0)
+  let s=largeTest(list,4)
+  assert xParts(s).len()==(if deep==1 {6u64} else {1})
+  xFlush(mut s)
+  assert s.jobs.len()==(if deep==1 {6u64} else {1})
+ }
+}
+test "N64 memory gives back the two extra bits beside every value" {
+ let s=Ultra{ram:Vec.filled<u32>(2097152,0),hidden:Vec.filled<u8>(4194304,0)}
+ let lost:u64=0
+ for v in 0..65536 {
+  for extra in 0..4 {
+   xKeep(mut s,0x1000,v,extra)
+   if xExtra(s,0x1000,v)!=extra {lost+=1}
+  }
+ }
+ assert lost==0
+}
