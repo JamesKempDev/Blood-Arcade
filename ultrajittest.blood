@@ -96,3 +96,35 @@ test "RSP native x64 JIT preserves JR target across r10-using memory delay slots
   assert ranJit==ranRef && jitState.rsp.r[2]==ref.rsp.r[2] && jitState.rsp.r[3]==0 && jitState.rsp.r[4]==0x1234
  } }
 }
+
+test "RSP task change survives speculative plan recall with identical first words" {
+ provide {std.Unsafe} {provide {Jit} {
+  let j=SpJit{}
+  defer jitDrop(mut j)
+  let s=rawTest()
+  s.sp[1024]=0;s.sp[1026]=13
+  for value in 1..3 {
+   s.sp[1025]=(0x24010000+value).to_u32()
+   s.plan.clear();s.rsp.pc=0;s.rsp.next=4;s.time.skew=0;s.io[4]=0
+   jitBeforeSpan(mut j,s)
+   spRecall(mut s)
+   let _=spRunJit(mut s,mut j,100)
+   assert j.entry[0]>1 && s.rsp.r[1]==value
+  }
+ }}
+}
+
+test "RSP native countdown loop respects short slices and branch issue costs" {
+ provide {std.Unsafe} {provide {Jit} {
+  let j=SpJit{}
+  defer jitDrop(mut j)
+  let s=rawTest()
+  s.io[4]=0;s.rsp.r[1]=5
+  s.sp[1024]=0x2421ffff;s.sp[1025]=0x1420fffe;s.sp[1026]=0x24420001;s.sp[1027]=13
+  for n in 1..40 {
+   let a=s.clone();let b=s.clone()
+   assert spRun(mut a,n)==spRunJit(mut b,mut j,n)
+   assert a.rsp.r==b.rsp.r && a.rsp.pc==b.rsp.pc && a.rsp.next==b.rsp.next && a.time.skew==b.time.skew
+  }
+ }}
+}

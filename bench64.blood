@@ -4,7 +4,8 @@ namespace orbit
 // storage, host audio or display. Timing excludes loading and output hashes.
 @derive(std.Json)
 priv struct Bench64 {
- version:str="0.21.7.30",mode:str="",status:str="Boot failed",workers:u64=1,
+ nativeCpuOps:u64=0,pace:u64=4,
+ version:str="0.21.7.31",mode:str="",status:str="Boot failed",workers:u64=1,
  warmup:u64=0,frames:u64=0,hz:u64=60,meanUs:u64=0,p50Us:u64=0,p95Us:u64=0,p99Us:u64=0,
  worstUs:u64=0,overBudget:u64=0,fps:u64=0,slowestPercentFps:u64=0,
  processUs:u64=0,wallUs:u64=0,peakWorkingSetKiB:u64=0,
@@ -61,14 +62,15 @@ priv fn benchParts(mut s:Ultra,mut p:BenchParts) needs {Win} {
 priv fn benchNs(t:u64,freq:u64)->u64 {
  t/freq*1000000000+t%freq*1000000000/freq
 }
-priv fn benchRun(data:Vec<u8>,mode:str,n:u64,warm:u64)->Bench64 needs {Win,Jit,std.tasks.Tasks} {
+priv fn benchRun(data:Vec<u8>,mode:str,n:u64,warm:u64,pace:u64)->Bench64 needs {Win,Jit,std.tasks.Tasks} {
  let b=Bench64{mode:mode.clone(),warmup:warm}
  let s=Ultra{}
  if !loadUltra(mut s,data) {return b}
- s.exact=mode!="quick"
+ s.exact=mode!="quick";s.pace=pace;b.pace=pace
  if s.pal {b.hz=50}
- if mode=="crew" || mode=="jit" {b.workers=std.tasks.Tasks.width();if b.workers>6 {b.workers=6}}
+ if mode=="crew" || mode=="jit" || mode=="cpujit" {b.workers=std.tasks.Tasks.width();if b.workers>6 {b.workers=6}}
  let jit=SpJit{}
+ jit.cpu.enabled=mode=="cpujit"
  defer jitDrop(mut jit)
  let frequency=[0u64]
  if Win.frequency(mut frequency)==0 || frequency[0]==0 {b.status="No timer";return b}
@@ -82,7 +84,7 @@ priv fn benchRun(data:Vec<u8>,mode:str,n:u64,warm:u64)->Bench64 needs {Win,Jit,s
  for i in 0..warm+n {
   if i==warm {parts=BenchParts{};before=s.metrics;cpu=processWork();begin=preciseTime()}
   let start=preciseTime()
-  if mode=="jit" {ultraFrameCrewJit(mut s,mut jit)}
+  if mode=="jit" || mode=="cpujit" {ultraFrameCrewJit(mut s,mut jit)}
   else if mode=="crew" {ultraFrameCrew(mut s)}
   else if mode=="parts" {benchParts(mut s,mut parts)}
   else {ultraFrame(mut s)}
@@ -101,6 +103,7 @@ priv fn benchRun(data:Vec<u8>,mode:str,n:u64,warm:u64)->Bench64 needs {Win,Jit,s
  if Win.benchMemory(Win.process(),mut memory,80)!=0 {b.peakWorkingSetKiB=memory[1]/1024}
  b.shortFrames=s.metrics.shortFrames-before.shortFrames;b.skipped=s.metrics.skipped-before.skipped
  b.trims=s.metrics.overruns-before.overruns;b.reserved=s.metrics.reserved-before.reserved
+ b.nativeCpuOps=jit.cpu.executed
  benchStats(mut b,mut ns)
  if b.frames>0 && mode=="parts" {
   b.coreUs=benchNs(parts.core,freq)/b.frames/1000;b.flushUs=benchNs(parts.flush,freq)/b.frames/1000
@@ -115,12 +118,13 @@ priv fn bench64(args:Vec<str>) needs {Win,Jit,std.sys.Fs,std.tasks.Tasks} fails 
  let mode=if args.len()>1 {args[1].clone()} else {"exact"}
  let n=if args.len()>2 {args[2].parse_u64() ?? 0} else {600u64}
  let warm=if args.len()>3 {args[3].parse_u64() ?? 36001} else {60u64}
- if n<1 || n>36000 || warm>36000 || args.len()>5 || !(mode=="quick" || mode=="exact" || mode=="parts" || mode=="crew" || mode=="jit") {
-  writeRun(path,"{\"status\":\"Use --bench64 quick|exact|crew|jit|parts frames warmup [cartridge]\"}")?
+ let pace=if args.len()==6 {args[5].parse_u64() ?? 0} else {4u64}
+ if n<1 || n>36000 || warm>36000 || args.len()>6 || (pace!=4 && pace!=8) || !(mode=="quick" || mode=="exact" || mode=="parts" || mode=="crew" || mode=="jit" || mode=="cpujit") {
+  writeRun(path,"{\"status\":\"Use --bench64 quick|exact|crew|jit|cpujit|parts frames warmup [cartridge [4|8]]\"}")?
   return
  }
- let data=if args.len()==5 {cartridgeAt(args[4]).data} else {ultraDemo()}
- writeRun(path,std.json.encode(benchRun(data,mode,n,warm)))?
+ let data=if args.len()>=5 {cartridgeAt(args[4]).data} else {ultraDemo()}
+ writeRun(path,std.json.encode(benchRun(data,mode,n,warm,pace)))?
 }
 test "bench64 uses nearest ranks and the slowest one percent mean" {
  let b=Bench64{}
@@ -147,8 +151,8 @@ test "bench64 stage timers preserve the exact frame and sound" {
 
 test "bench64 warmup contributes to checksums but not phase times" {
  provide {std.Unsafe} {provide {Win,Jit,std.tasks.PoolTasks} {
-  let b=benchRun(ultraDemo(),"parts",2,20)
-  let a=benchRun(ultraDemo(),"exact",22,0)
+  let b=benchRun(ultraDemo(),"parts",2,20,4)
+  let a=benchRun(ultraDemo(),"exact",22,0,4)
   assert b.status=="Complete" && b.frames==2 && a.frames==22
   assert b.video==a.video && b.audio==a.audio
   assert b.coreUs+b.flushUs+b.videoUs+b.finishUs<=b.meanUs

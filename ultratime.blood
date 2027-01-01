@@ -434,3 +434,29 @@ priv fn uaudio(mut s:Ultra,n:u64) {
  if s.time.ai==0 {s.time.ai=ticks;s.time.aiSize=bytes;s.irq|=4}
  else {s.time.aiMore=ticks;s.time.aiNext=bytes}
 }
+
+// SI deposits each 64-bit read burst in RDRAM. Its row stays open and
+// a following CPU memory request must wait for the write to finish.
+priv fn siBusElapsed(mut s:Ultra,mut c:UFetch,n:u64) {
+ let done=s.time.siDone
+ let read=s.time.siRead
+ siElapsed(mut s,n)
+ if read && done<8 && (s.time.siDone>done || !s.time.siRead) {
+  let _=uOpen(mut c,(s.time.siRam&0x7ffff8)+8*done)
+  if c.quiet<U_BACK {c.quiet=U_BACK}
+ }
+}
+
+test "N64 SI read occupies RDRAM only when a burst lands and respects outstanding writes" {
+ let s=rawTest()
+ let c=uTake(s)
+ s.time.siRead=true;s.time.siRam=0x102000;s.time.si=1600
+ let prior=c.rows[1]
+ siBusElapsed(mut s,mut c,19)
+ assert c.quiet==0 && c.rows[1]==prior
+ siBusElapsed(mut s,mut c,1)
+ assert c.quiet==U_BACK && uOpen(mut c,0x102000)
+ c.quiet=50
+ siBusElapsed(mut s,mut c,220)
+ assert c.quiet==50 && s.time.siDone==2
+}

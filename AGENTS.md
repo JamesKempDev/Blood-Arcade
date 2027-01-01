@@ -2,7 +2,10 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7.30, 1 January 2027)
+## Where things stand (0.21.7.31, 1 January 2027)
+
+- 0.21.7.31 on perf/n64-0.21.7.31 follows 2e9a8ed. Use Details → Restart for a stalled Rogue Squadron session. Preserve jitBeforeSpan before speculative RSP plan recall. The first IMEM word can match across different tasks. See CLAUDE.md for tests, startup limits and silent audio. The VR4300 compiler is benchmark-only. Keep serial execution authoritative.
+- Windows check and lint clean, 442 release tests passed, 16/16 demos matched .30, GPU comparison had zero differing dots. Accu64 8a194410 passed 260/260 and 62972f5 passed 1,157/1,544. Test actual gameplay and sound next. Ask again before using private cartridges.
 
 - Blood Arcade is a retro game library and player for Windows x64. It covers sixteen systems: Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64.
 - The user requested tracking the release executable at `Downloads/Blood Arcade.exe` (via `!/Downloads/*.exe` in `.gitignore`) going forward so anyone can play from the public repo.

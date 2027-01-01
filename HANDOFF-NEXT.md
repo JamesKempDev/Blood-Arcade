@@ -1,4 +1,12 @@
-# Blood Arcade — Technical Handoff (0.21.7.30, 1 January 2027)
+# Blood Arcade — Technical Handoff (0.21.7.31, 1 January 2027)
+
+Current branch perf/n64-0.21.7.31 starts at 2e9a8ed. See the .31 sections of CLAUDE.md and N64-ROADMAP.md first. All 442 tests passed and all 16 demos matched. Accu64 is 260/260 and 1,157/1,544. The .30 investigation below is historical.
+
+- A cold trace located the Rogue Squadron stall in stale native IMEM after speculative plan recall. Restart cold. Verify audible output next.
+- The RSP now compiles six logical and six aligned transfer instructions. The VR4300 prefix compiler is opt-in through --bench64 cpujit. Continue profiling before enabling it.
+- Case 775 now passes with signed-zero ADD.S timing and SI burst contention preserves 997. Case 777 includes integer multiply and divide tests. Inspect its detailed report before changing DIV.S.
+
+## Historical handoff for 0.21.7.30
 
 Use this document alongside `CLAUDE.md`, `AGENTS.md`, and `N64-ROADMAP.md` to pick up directly from `origin/main` at `336d05f` (**0.21.7.30**).
 

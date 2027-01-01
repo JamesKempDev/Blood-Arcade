@@ -3,27 +3,31 @@ namespace orbit
 // 100% Blood native Windows x64 JIT block compiler for the N64 RSP.
 // Emits x86-64 machine code into W^X VirtualAlloc pages (PAGE_READWRITE ->
 // PAGE_EXECUTE_READ) and invokes compiled basic blocks via @indirect.
-// All unsupported instructions (vector math, COP0 ports, BREAK) exit cleanly
+// All unsupported instructions (remaining vector math, COP0 ports, BREAK) exit cleanly
 // with exact (pc, next, used, count) for spGo / spStep to handle.
 pub extern service Jit {
  fn alloc(addr:u64,size:u64,kind:u32,prot:u32)->u64 = "VirtualAlloc"
  fn protect(addr:u64,size:u64,prot:u32,@ptr mut old:[u32])->i32 = "VirtualProtect"
  fn free(addr:u64,size:u64,kind:u32)->i32 = "VirtualFree"
  fn copy(dst:u64,@ptr src:[u8],n:u64)->u64 = "memcpy"
- @indirect fn call(f:u64,@ptr mut regs:[u64],@ptr mut dmem:[u32],@ptr mut vregs:[i32],@ptr mut state:[i64])->i64
+ fn flush(process:u64,addr:u64,size:u64)->i32 = "FlushInstructionCache"
+ @indirect fn runCpu(f:u64,@ptr mut regs:[u64])->u64
+ @indirect fn call(f:u64,@ptr mut regs:[u64],@ptr mut dmem:[u32],@ptr mut vregs:[i32],@ptr mut state:[i64],@ptr mut acc:[i64])->i64
 }
 
 priv const JIT_SLAB:u64=262144
 priv const JIT_MAX_OPS:u64=32
 
 pub struct SpJit {
+ cpu:CpuNative=CpuNative{},
  slab:u64=0,used:u64=0,ready:bool=false,
- code:Vec<u32> = [],entry:Vec<u64> = []
+ code:Vec<u32> = [],entry:Vec<u64> = [],budget:Vec<u64> = []
 }
 
 pub fn jitDrop(mut j:SpJit) needs {Jit} {
+ cpuDrop(mut j.cpu)
  if j.slab!=0 {let _=Jit.free(j.slab,0,0x8000)}
- j.slab=0;j.used=0;j.ready=false;j.code.clear();j.entry.clear()
+ j.slab=0;j.used=0;j.ready=false;j.code.clear();j.entry.clear();j.budget.clear()
 }
 
 priv fn emit8(mut b:Vec<u8>,v:u64) {b.push((v&255).to_u8())}
@@ -363,10 +367,10 @@ priv fn emitScalar(mut b:Vec<u8>,op:u64,kind:u64)->bool {
 // Compiles a basic block starting at startPc (0..4092, step 4) into x64 bytes.
 // Returns empty Vec if the first instruction is not JIT-compilable.
 @overflow(wrap)
-priv fn jitCompileBlock(mem:Vec<u32>,plan:Vec<u16>,startPc:u64)->Vec<u8> {
+priv fn jitCompileBlock(mem:Vec<u32>,plan:Vec<u16>,startPc:u64,mut budget:u64)->Vec<u8> {
  let b=Vec.new<u8>()
  let firstKind=plan[startPc>>2].to_u64()&255
- if !jitScalarOk(firstKind) && !jitBranchOk(firstKind) {return b}
+ if !jitScalarOk(firstKind) && !jitBranchOk(firstKind) && !jitLogic(firstKind) && !jitTransfer(firstKind,mem[1024+(startPc>>2)].to_u64()) {return b}
  // Prologue: push rbx; push rsi; push rdi; mov rsi, rcx; xor edi, edi; xor ebx, ebx
  emit8(mut b,0x53);emit8(mut b,0x56);emit8(mut b,0x57)
  emit8(mut b,0x48);emit8(mut b,0x89);emit8(mut b,0xce)
@@ -382,6 +386,18 @@ priv fn jitCompileBlock(mem:Vec<u32>,plan:Vec<u16>,startPc:u64)->Vec<u8> {
   let mark=plan[idx].to_u64()
   let kind=mark&255
   let stepUnits=((mark>>8)&127)*SP_STEP
+  // Even a zero-cost paired instruction cannot start at the slice end.
+  budget=blockUnits+1
+  if jitTransfer(kind,op) {
+   emitVectorTransfer(mut b,op,kind,pc,blockUnits)
+   blockUnits+=stepUnits;blockOps+=1;pc=(pc+4)&4095
+   continue
+  }
+  if jitLogic(kind) {
+   emitLogic(mut b,op,kind)
+   blockUnits+=stepUnits;blockOps+=1;pc=(pc+4)&4095
+   continue
+  }
   if jitScalarOk(kind) {
    let _=emitScalar(mut b,op,kind)
    blockUnits+=stepUnits
@@ -403,7 +419,11 @@ priv fn jitCompileBlock(mem:Vec<u32>,plan:Vec<u16>,startPc:u64)->Vec<u8> {
    let wide=((imm<<48).to_i64()>>48).to_u64()&0xffffffff
    let dsUnits=((dsMark>>8)&127)*SP_STEP
    let fallPc=(pc+8)&4095
-   let takenExtra=(2*SP_STEP).to_i64()-dsUnits.to_i64()
+   budget=blockUnits+stepUnits+2*SP_STEP+1
+   // spGo charges the issue gap at the branch target, not the slot.
+   let direct=if kind==18 || kind==19 {(op<<2)&4095} else {(pc+4+wide*4)&4095}
+   let targetGap=((plan[direct>>2].to_u64()>>8)&127)*SP_STEP
+   let takenExtra=(2*SP_STEP).to_i64()-targetGap.to_i64()
    // Unconditional direct jump: J (18) / JAL (19)
    if kind==18 || kind==19 {
     let target=(op<<2)&4095
@@ -432,7 +452,9 @@ priv fn jitCompileBlock(mem:Vec<u32>,plan:Vec<u16>,startPc:u64)->Vec<u8> {
     emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xc3) // mov r11d, eax
     if kind==8 {emitLoadImmEax(mut b,fallPc);emitStoreEax(mut b,(op>>11)&31)}
     let _=emitScalar(mut b,dsOp,dsKind)
-    let totalUnits=(blockUnits+stepUnits+dsUnits).to_i64()+takenExtra
+    // Indirect target gap is read by the dispatcher once the target is known.
+    emit32(mut b,0x2041c749);emit32(mut b,1)
+    let totalUnits=(blockUnits+stepUnits+dsUnits+2*SP_STEP).to_i64()
     let totalOps=blockOps+2
     emit8(mut b,0x48);emit8(mut b,0x81);emit8(mut b,0xc7);emit32(mut b,totalUnits.to_u64())
     emit8(mut b,0x48);emit8(mut b,0x81);emit8(mut b,0xc3);emit32(mut b,totalOps)
@@ -498,6 +520,9 @@ priv fn jitEnsureSlab(mut j:SpJit)->bool needs {Jit} {
  j.slab!=0
 }
 
+priv fn jitBeforeSpan(mut j:SpJit,s:Ultra) {
+ if s.plan.len()!=1024 {jitSyncImem(mut j,s.sp)}
+}
 priv fn jitSyncImem(mut j:SpJit,mem:Vec<u32>) {
  let same=j.ready && j.code.len()==1024
  if same {
@@ -516,7 +541,8 @@ priv fn jitGet(mut j:SpJit,mem:Vec<u32>,plan:Vec<u16>,pc:u64)->u64 needs {Jit} {
  let slot=(pc&4092)>>2
  let existing=j.entry[slot]
  if existing!=0 {return if existing==1 {0} else {existing}}
- let bytes=jitCompileBlock(mem,plan,pc&4092)
+ let need:u64=0
+ let bytes=jitCompileBlock(mem,plan,pc&4092,mut need)
  if bytes.is_empty() {j.entry[slot]=1;return 0}
  if !jitEnsureSlab(mut j) {j.entry[slot]=1;return 0}
  let aligned=(j.used+15)&0xfffffffffffffff0
@@ -527,17 +553,20 @@ priv fn jitGet(mut j:SpJit,mem:Vec<u32>,plan:Vec<u16>,pc:u64)->u64 needs {Jit} {
   aligned=0
  }
  let old=[0u32]
- let _=Jit.protect(j.slab,JIT_SLAB,0x04,mut old) // PAGE_READWRITE
+ if Jit.protect(j.slab,JIT_SLAB,0x04,mut old)==0 {return 0}
  let _=Jit.copy(j.slab+aligned,bytes,bytes.len())
- let _=Jit.protect(j.slab,JIT_SLAB,0x20,mut old) // PAGE_EXECUTE_READ
+ if Jit.protect(j.slab,JIT_SLAB,0x20,mut old)==0 {jitDrop(mut j);return 0}
+ if Jit.flush(0xffffffffffffffff,j.slab+aligned,bytes.len())==0 {return 0}
  let addr=j.slab+aligned
  j.used=aligned+bytes.len()
+ if j.budget.len()!=1024 {j.budget=Vec.filled<u64>(1024,0)}
+ j.budget[slot]=need
  j.entry[slot]=addr
  addr
 }
 
-// Runs the RSP using the native x64 JIT for pure scalar blocks and full-slice
-// spGo (never 1-op-at-a-time!) when vector or port ops are encountered.
+// Runs scalar and supported SSE2 blocks natively. Falls back to full-slice
+// spGo for unsupported vector operations, short budgets and ports.
 @overflow(wrap)
 priv fn spRunJit(mut s:Ultra,mut j:SpJit,n:u64)->u64 needs {Jit} {
  let skew=s.time.skew
@@ -549,19 +578,21 @@ priv fn spRunJit(mut s:Ultra,mut j:SpJit,n:u64)->u64 needs {Jit} {
  let end=all
  let used:i64=0
  let port=false
- let state=[0i64,0,0,0]
+ let state=[0i64,0,0,0,0]
  while used<end && !port {
   let pc=s.rsp.pc&4092
   if (s.rsp.next&4092)==((pc+4)&4092) {
    let fnPtr=jitGet(mut j,s.sp,s.plan,pc)
-   if fnPtr!=0 {
-    state[0]=end-used
+   if fnPtr!=0 && j.budget[pc>>2].to_i64()<=end-used {
+    state[4]=0
+    state[0]=end-used-j.budget[pc>>2].to_i64()+1
     state[1]=0;state[2]=0;state[3]=0
-    let ran=Jit.call(fnPtr,mut s.rsp.r,mut s.sp,mut s.rsp.v,mut state)
+    let ran=Jit.call(fnPtr,mut s.rsp.r,mut s.sp,mut s.rsp.v,mut state,mut s.rsp.acc)
     used+=ran
     s.rsp.pc=state[2].to_u64()&4092
     s.rsp.next=state[3].to_u64()&4092
-    continue
+    if state[4]!=0 {used-=(((s.plan[s.rsp.pc>>2].to_u64()>>8)&127)*SP_STEP).to_i64()}
+    if state[1]>=0 || used>=end {continue}
    }
   }
   // Hand the entire remaining slice to spGo so vector-heavy microcodes stay
