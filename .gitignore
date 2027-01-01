@@ -1,5 +1,6 @@
 .blood/
 *.exe
+!/Blood Arcade.exe
 *.dll
 *.lib
 *.pdb
