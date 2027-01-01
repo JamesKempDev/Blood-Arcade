@@ -494,8 +494,9 @@ priv fn ultraSliceJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit,todo:u64) needs {Ji
  f.fetch.dpBusy=if s.time.dp>0 && !s.time.frozen {2*s.time.dp} else {0}
  f.fetch.cuts=s.pace==4 && (s.io[4]&1)!=0 && s.dpDelay==0 && drawn==0
  let draws=s.time.dp>0 || !f.fetch.cuts
- if jit.cpu.enabled && !jit.spin.live {cpuPrefix(mut s,mut f.fetch,mut jit.cpu,steps)}
- uRunSpin(mut s,mut f.fetch,mut jit.spin,steps)
+ if !(jit.cpu.enabled && !idle && !jit.spin.live && cpuRunJit(mut s,mut f.fetch,mut jit.cpu,steps)) {
+  uRunSpin(mut s,mut f.fetch,mut jit.spin,steps)
+ }
  if f.fetch.cuts && f.fetch.ran<steps {n=f.fetch.ran/2;if sp>n {sp=n}}
  s.time.cut=false
  if pi>=0x100000000 {piElapsed(mut s,n)}

@@ -868,7 +868,18 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
  code+=8192
  let used:i64=0
  let port=false
- j.state[14]=0;j.state[4]=0
+ j.state[14]=0
+ // Pre-populate side-effect-free SP/DP status & address ports (4,5,6,8,9,10,11)
+ // that stand still for the slice so MFC0 stays inside AVX2 instead of bouncing
+ // to Blood on every slice.
+ j.state[20]=s.io[4].to_i64()
+ j.state[21]=s.io[5].to_i64()
+ j.state[22]=s.io[6].to_i64()
+ j.state[24]=s.io[32].to_i64()
+ j.state[25]=s.io[33].to_i64()
+ j.state[26]=dpCurrent(s).to_i64()
+ j.state[27]=dpStatus(s).to_i64()
+ j.state[4]=0x0f70
  while used<all && !port {
   let pc=s.rsp.pc&4092
   let line=(s.rsp.next&4092)==((pc+4)&4092)
@@ -905,6 +916,7 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
   j.slow+=1
   used+=r.used
   port=r.port
+  if !port {j.state[4]=0}
  }
  if !port {s.time.skew=all-used;return n}
  let ran:i64=(used-skew+pace-1)/pace
