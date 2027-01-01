@@ -5,7 +5,7 @@ namespace orbit
 @derive(std.Json)
 priv struct Bench64 {
  nativeCpuOps:u64=0,pace:u64=4,
- version:str="0.21.7.31",mode:str="",status:str="Boot failed",workers:u64=1,
+ version:str="0.21.7.34",mode:str="",status:str="Boot failed",workers:u64=1,
  warmup:u64=0,frames:u64=0,hz:u64=60,meanUs:u64=0,p50Us:u64=0,p95Us:u64=0,p99Us:u64=0,
  worstUs:u64=0,overBudget:u64=0,fps:u64=0,slowestPercentFps:u64=0,
  processUs:u64=0,wallUs:u64=0,peakWorkingSetKiB:u64=0,

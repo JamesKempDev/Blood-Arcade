@@ -28,13 +28,14 @@ priv extern service PaintText {fn place(@ptr mut text:[u8],more:std.ffi.CStr)->u
 @derive(Copy)
 priv struct PPlane {name:u32=0,wide:u64=0,tall:u64=0}
 priv struct Painter {
- tried:bool=false,able:bool=false,calls:Vec<u64> = [],programs:Vec<u32> = [],job:u32=0,screen:u32=0,room:u64=0,
- planes:Vec<PPlane> = [],trouble:str="",turns:u64=0,
+ tried:bool=false,able:bool=false,calls:Vec<u64> = [],programs:Vec<u32> = [],uploads:Vec<u32> = [],slot:u64=0,screen:u32=0,room:u64=0,
+ source:u64=0,display:Vec<u32> = [],reused:u64=0,
+ planes:Vec<PPlane> = [],slow:u64=0,trouble:str="",turns:u64=0,
  // Clocks of the last turns, read once the card is done with them.
  clocks:Vec<u32> = [],asked:Vec<bool> = [],clock:u64=0
 }
 const STORE:u32=0x90d2
-const PAINT_SLOW:u64=12000
+const PAINT_SLOW:u64=20000
 priv fn paintProgram(mut p:Painter,text:str)->u32 needs {Paint,PaintText} {
  let bytes=std.bytes.of_str("$text\0")
  let at=PaintText.place(mut bytes,c"")
@@ -79,9 +80,9 @@ priv fn openPainter(mut g:Glass)->bool needs {Gl,Paint,PaintText} {
   }
  } else {p.trouble="This card has no OpenGL 4.3"}
  if all {
-  let two=Vec.filled<u32>(2,0)
-  Paint.names(p.calls[10],2,mut two)
-  p.job=two[0];p.screen=two[1]
+  p.uploads=Vec.filled<u32>(17,0)
+  Paint.names(p.calls[10],17,mut p.uploads)
+  p.screen=p.uploads[16]
   p.clocks=Vec.filled<u32>(8,0);p.asked=Vec.filled<bool>(8,false)
   Paint.names(p.calls[19],8,mut p.clocks)
   p.able=Gl.error()==0
@@ -109,24 +110,26 @@ priv fn paintPlane(mut p:Painter,pack:LPack) needs {Paint} {
  }
  p.planes[pack.a]=PPlane{name:one[0],wide:pack.wide,tall:pack.tall}
 }
-// How long the card took, from the oldest of the clocks. A card that is not
-// done after so many turns is too slow in any case.
+// Read completed device timings without waiting for the driver.
 priv fn paintClock(mut p:Painter,mut c:LCard)->bool needs {Paint} {
  if !p.asked[p.clock] {return true}
  let v=Vec.filled<u32>(1,0)
  Paint.passed(p.calls[22],p.clocks[p.clock],0x8867,mut v)
- let took:u64=50000
- let done=v[0]!=0
- if done {
-  Paint.passed(p.calls[22],p.clocks[p.clock],0x8866,mut v)
-  took=v[0].to_u64()/1000
-  p.asked[p.clock]=false
- }
+ // An unavailable result is not an elapsed-time measurement. Leave it
+ // outstanding and poll again next frame without blocking the CPU.
+ if v[0]==0 {return false}
+ Paint.passed(p.calls[22],p.clocks[p.clock],0x8866,mut v)
+ p.asked[p.clock]=false
+ paintElapsed(mut p,mut c,v[0].to_u64()/1000)
+ true
+}
+priv fn paintElapsed(mut p:Painter,mut c:LCard,took:u64) {
  c.took=(c.took*15+(if took>50000 {50000} else {took}))/16
- // The first turns are left out, as many cards prepare their programs in them.
  p.turns+=1
- if p.turns>60 && c.took>PAINT_SLOW {p.able=false;p.trouble="Card too slow"}
- done
+ // Allow startup compilation and transient bursts. Only switch to software
+ // after sustained device time above a full PAL frame.
+ if p.turns>60 && c.took>PAINT_SLOW {p.slow+=1} else {p.slow=0}
+ if p.slow>=120 {p.able=false;p.trouble="Card too slow"}
 }
 // The picture goes from the drawing straight into the texture of the window.
 priv fn paintKeep(mut g:Glass,w:i32,h:i32) needs {Gl,Paint} {
@@ -144,6 +147,19 @@ priv fn paintFetch(mut g:Glass,mut s:Ultra) needs {Paint} {
  Paint.bind(g.painter.calls[12],STORE,g.painter.screen)
  Paint.read(g.painter.calls[15],STORE,0,(4*s.wide.len()).to_i64(),mut s.wide)
 }
+// Invalidate on any upload, allocation or drawing to the displayed plane.
+priv fn paintReuse(mut p:Painter,k:LPack,there:bool)->bool {
+ if k.kind!=3 {
+  if k.a==p.source || k.kind==2 && k.b==p.source {p.display.clear()}
+  return false
+ }
+ if there && !p.display.is_empty() && p.source==k.a && p.display==k.data {
+  p.reused+=1
+  return true
+ }
+ p.source=k.a;p.display=k.data.clone()
+ false
+}
 // Does what waits. The picture stays on the card. Without show, it is left out.
 priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint} {
  if s.card.packs.is_empty() {return}
@@ -153,18 +169,23 @@ priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint} {
  let clocked=paintClock(mut g.painter,mut s.card)
  if clocked {Paint.time(g.painter.calls[20],0x88bf,g.painter.clocks[g.painter.clock])}
  for i in 0..packs.len() {
+  if packs[i].kind!=3 {let _=paintReuse(mut g.painter,packs[i],false)}
   if packs[i].kind==0 {paintPlane(mut g.painter,packs[i]);continue}
   if packs[i].kind==3 && (!show || i!=last) {continue}
+  if packs[i].kind==3 && packs[i].a<g.painter.planes.len() && paintReuse(mut g.painter,packs[i],s.card.there) {continue}
   let data=std.mem.replace(mut packs[i].data,[])
   let k=packs[i]
   if k.a>=g.painter.planes.len() || k.kind==2 && k.b>=g.painter.planes.len() {continue}
   let c=g.painter.calls
   let plane=g.painter.planes[k.a]
   Paint.one(c[9],g.painter.programs[k.kind-1])
-  Paint.bind(c[12],STORE,g.painter.job)
+  // Rotate upload buffers so a new dispatch need not reuse the previous one.
+  let upload=g.painter.uploads[g.painter.slot]
+  g.painter.slot=(g.painter.slot+1)&15
+  Paint.bind(c[12],STORE,upload)
   if k.kind==1 {data.push(plane.wide.to_u32())}
   Paint.fill(c[14],STORE,(4*data.len()).to_i64(),data,0x88e0)
-  Paint.base(c[13],STORE,0,g.painter.job)
+  Paint.base(c[13],STORE,0,upload)
   Paint.base(c[13],STORE,1,plane.name)
   Paint.base(c[13],STORE,2,if k.kind==2 {g.painter.planes[k.b].name} else {plane.name})
   if k.kind==3 {

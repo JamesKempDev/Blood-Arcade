@@ -1,4 +1,8 @@
-# Blood Arcade — Technical Handoff (0.21.7.31, 1 January 2027)
+# Blood Arcade — Technical Handoff (0.21.7.34, 1 January 2027)
+
+0.21.7.33 follows 0.21.7.32 in the same pull request. See its section at the end of CLAUDE.md. Next: how Conker runs on the real PC, and whether World Driver Championship and Banjo-Tooie are right in 0.21.7.34.
+
+0.21.7.32 follows e31a49a. See its section at the end of CLAUDE.md. Next: time the profiled build with `--window64 standard 1200 CARTRIDGE` on the real card with nothing else running, then look at the late frames that spend their time in Core. The .31 notes follow.
 
 Current branch perf/n64-0.21.7.31 starts at 2e9a8ed. See the .31 sections of CLAUDE.md and N64-ROADMAP.md first. All 442 tests passed and all 16 demos matched. Accu64 is 260/260 and 1,157/1,544. The .30 investigation below is historical.
 

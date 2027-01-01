@@ -18,7 +18,7 @@ namespace orbit
 // that every worker draws right into its own.
 @derive(std.Json)
 pub struct ULarge {
- at:u64=0,wide:u64=0,size:u64=0,scale:u64=1,tall:u64=0,deep:bool=false,used:u64=0,was:Vec<u32> = []
+ at:u64=0,wide:u64=0,size:u64=0,scale:u64=1,tall:u64=0,deep:bool=false,used:u64=0,last:u64=0,was:Vec<u32> = []
 }
 @derive(std.Json)
 priv struct LPlane {wide:u64=0,dots:Vec<u32> = []}
@@ -55,12 +55,12 @@ priv fn largeColor(h:u64,extra:u64)->u32 {
 // place of the copy in the list.
 priv fn largeTake(mut v:ULarge,mut job:LJob,to:u64,ram:Vec<u32>,hidden:Vec<u8>,rows:u64) {
  let want=if rows>L_MOST {L_MOST} else {rows}
+ let prior=v.tall
  if v.tall<want {
   let more=want-v.tall
   job.fresh.push(LFresh{at:to,wide:v.wide*v.scale,lines:want*v.scale,keep:v.tall>0})
   v.was.append_move(Vec.filled<u32>(v.wide*more,0))
-  // Lines that are new hold nothing yet, whatever they seem to say.
-  for i in v.wide*v.tall..v.wide*want {v.was[i]=largeWord(ram,v,i)^1}
+  // Imported below unconditionally, even when the new RAM is zero.
   v.tall=want
  }
  for y in 0..want {
@@ -68,7 +68,7 @@ priv fn largeTake(mut v:ULarge,mut job:LJob,to:u64,ram:Vec<u32>,hidden:Vec<u8>,r
   let x:u64=0
   while x<v.wide {
    let end=if x+8<v.wide {x+8} else {v.wide}
-   let same=for i in row+x..row+end {if v.was[i]!=largeWord(ram,v,i) {break false}} else {true}
+   let same=y<prior && largeEqual(v,ram,row+x,end-x)
    if !same {
     job.takes.push((to|(v.scale<<8)|((end-x)<<16)).to_u32());job.takes.push(y.to_u32());job.takes.push(x.to_u32())
     for i in row+x..row+end {
@@ -84,6 +84,20 @@ priv fn largeTake(mut v:ULarge,mut job:LJob,to:u64,ram:Vec<u32>,hidden:Vec<u8>,r
    x=end
   }
  }
+}
+// Match aligned eight-dot runs two pixels per word. A stale marker must
+// remain distinguishable from all real halfwords, even when its low bits match.
+@inline
+priv fn largeEqual(v:ULarge,ram:Vec<u32>,i:u64,n:u64)->bool {
+ if v.size==2 && n==8 && ((v.at+2*i)&2)==0 {
+  for k in 0..4 {
+   let a=tWord(ram,v.at+2*i+4*k)
+   if v.was[i+2*k].to_u64()!=a>>16 || v.was[i+2*k+1].to_u64()!=(a&65535) {return false}
+  }
+ } else {
+  for k in i..i+n {if v.was[k]!=largeWord(ram,v,k) {return false}}
+ }
+ true
 }
 // The place of a copy in the list, made if there is none yet.
 priv fn largeFind(mut s:Ultra,at:u64,wide:u64,size:u64,deep:bool,spare:u64)->u64 {
@@ -115,6 +129,7 @@ priv fn largePart(mut s:Ultra,p:XPart,g:UDraw)->Option<XPart> {
  largeTake(mut s.large[out.atC],mut job,out.atC,s.ram,s.hidden,p.tall)
  out.atZ=largeFind(mut s,p.zbuf,p.width,2,true,out.atC)
  largeTake(mut s.large[out.atZ],mut job,out.atZ,s.ram,s.hidden,p.tall)
+ s.large[out.atC].last=p.tall;s.large[out.atZ].last=p.tall
  // The commands now start at 0, which only the noise can tell.
  out.from=0;out.to=job.q.len();out.dp.seed+=p.from
  job.p=out.clone()
@@ -122,6 +137,45 @@ priv fn largePart(mut s:Ultra,p:XPart,g:UDraw)->Option<XPart> {
  largeNeeds(s.ram,mut job)
  s.jobs.push(move job)
  .Some(move out)
+}
+// Copies only learn of each other through the memory. Without the usual
+// drawing (Fast GPU) the memory stays as it was, so a picture that shares a
+// piece of it with another one in use needs that drawing. One that has not
+// been drawn for a while is given up instead.
+const L_IDLE:u64=60
+priv fn largeAlone(mut s:Ultra,p:XPart)->bool {
+ let first=p.image
+ let end=first+((p.width*p.tall)<<(p.size-1))
+ for i in 0..s.large.len() {
+  if i==p.atC || i==p.atZ {continue}
+  let v=s.large[i]
+  if v.last==0 || v.at>=end || v.at+((v.wide*v.last)<<(v.size-1))<=first {continue}
+  if v.used+L_IDLE>=s.frame {return false}
+  s.large[i].at=L_GONE;s.large[i].tall=0;s.large[i].last=0;s.large[i].used=0
+ }
+ true
+}
+const L_GONE:u64=0xffffffffff
+// Clearing a picture is the one thing that is also done in the memory then.
+// Games clear the borders once and never draw there again, and the memory is
+// all that a save holds. Groups of eight: see xSkipPart.
+priv fn largeClear(mut s:Ultra,at:u64,fills:Vec<u64>) {
+ for i in 0..fills.len()/8 {
+  let k=8*i
+  let size=fills[k+2]
+  let wide=fills[k+1]
+  for y in fills[k+5]..fills[k+7] {
+   for x in fills[k+4]..fills[k+6] {
+    let to=fills[k]+((y*wide+x)<<(size-1))
+    if size==3 {upoke(mut s,to,fills[k+3])} else {uputHalf(mut s,to,fills[k+3]>>((1-(x&1))*16))}
+   }
+   // The copy has it already.
+   if y<s.large[at].tall && wide==s.large[at].wide {for x in fills[k+4]..uSooner(fills[k+6],wide) {
+    let v=largeWord(s.ram,s.large[at],y*wide+x)
+    s.large[at].was[y*wide+x]=v
+   }}
+  }
+ }
 }
 // Keeps the pages that the textures of a job are loaded from.
 @overflow(wrap)
@@ -316,6 +370,12 @@ priv struct LShow {
  at:u64=0,m:u64=2,w:u64=0,h:u64=0,top:u64=0,lines:u64=0,left:u64=0,dots:u64=0,
  x:u64=0,y:u64=0,dx:u64=0,dy:u64=0,show:VShow=VShow{}
 }
+// Several copies can hold a place, as games draw some pictures with room for
+// more lines than they have. The one that begins closest before it is meant,
+// unless it has not been drawn for a while.
+priv fn largeNearer(v:ULarge,w:ULarge)->bool {
+ if v.used+L_IDLE<w.used {false} else if w.used+L_IDLE<v.used {true} else if v.at==w.at {v.used>w.used} else {v.at>w.at}
+}
 // Looks for a copy of what the video output reads at the moment.
 priv fn largeOpen(mut s:Ultra,mut job:LJob)->Option<LShow> {
  let fmt=s.io[128]&3
@@ -343,7 +403,7 @@ priv fn largeOpen(mut s:Ultra,mut job:LJob)->Option<LShow> {
  for i in 0..s.large.len() {
   let v=s.large[i]
   if v.deep || v.size!=fmt || v.wide!=pitch || v.tall==0 {continue}
-  if base>=v.at && base<v.at+((v.wide*v.tall)<<(v.size-1)) && (found==99 || v.used>s.large[found].used) {found=i}
+  if base>=v.at && base<v.at+((v.wide*v.tall)<<(v.size-1)) && (found==99 || largeNearer(v,s.large[found])) {found=i}
  }
  if found==99 {return .None}
  let show=if plain {VShow{fmt,base,pitch,outW:640,outH:480,lines:240,dots:640}} else {vFrame(s,VShow{fmt,base,pitch,yscale,yoff,dots:hend-hstart})}

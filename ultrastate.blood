@@ -14,7 +14,10 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  let jobs=std.mem.replace(mut u.jobs,[])
  let back=std.mem.replace(mut u.back,LBack{})
  let card=std.mem.replace(mut u.card,LCard{})
+ // A scaled checkpoint replaces pixels with the downsampled GPU image.
+ let pixels=if u.wideW>0 {std.mem.replace(mut u.pixels,[])} else {[]}
  let state=u.clone()
+ if u.wideW>0 {u.pixels=move pixels}
  u.large=move large;u.jobs=move jobs;u.back=move back;u.card=move card
  if u.wideW>0 {
   // Saves hold the picture in the size that exact graphics have.
@@ -27,13 +30,18 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  u.texels=move texels
  u.hidden=move hidden
  u.rom=move rom;u.pcm=move audio
+ // Allocate exactly once for the nonempty pages, including their headers.
+ let pages=Vec.with_capacity<u32>(2048)
  for i in 0..2048 {
   let first=i*1024
   let used=for k in first..first+1024 {if ram[k]!=0 {break true}} else {false}
-  if used {
-   state.packed.push(i.to_u32())
-   for k in first..first+1024 {state.packed.push(ram[k])}
-  }
+  if used {pages.push(i.to_u32())}
+ }
+ state.packed=Vec.with_capacity<u32>(pages.len()*1025)
+ for page in pages {
+  let first=page.to_u64()*1024
+  state.packed.push(page)
+  for k in first..first+1024 {state.packed.push(ram[k])}
  }
  u.ram=move ram
  state
@@ -89,10 +97,19 @@ priv fn saveUltra(mut u:Ultra,ext:str) needs {std.sys.Fs} fails {std.sys.IoError
  let state=ultraPoint(mut u)
  std.sys.Fs.write_atomic("${u.name}.$ext",std.bytes.of_str(sealed(std.json.encode(state))))?
 }
+// A session that has run for seconds, never had anything drawn and shows a
+// single colour stopped while the game was starting, often under an older
+// version. Going on with it would show the same stop for ever, so the game
+// starts anew. Saves that the player made by hand are always loaded.
+priv fn ultraStuck(u:Ultra)->bool {
+ if u.frame<300 || u.graphics>0 || u.dp.commands>0 || u.pixels.is_empty() {return false}
+ for v in u.pixels {if v!=u.pixels[0] {return false}}
+ true
+}
 priv fn recallUltra(mut u:Ultra,ext:str)->bool needs {std.sys.Fs} {
  let raw=unsealed(std.sys.Fs.read_text("${u.name}.$ext") ?? "")
  let .Ok(state)=(try std.json.decode<Ultra>(raw)) else {return false}
- if !validUltra(u,state) {return false}
+ if !validUltra(u,state) || ext=="resume" && ultraStuck(state) {return false}
  installUltra(mut u,move state)
  true
 }

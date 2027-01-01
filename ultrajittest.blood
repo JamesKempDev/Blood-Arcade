@@ -128,3 +128,20 @@ test "RSP native countdown loop respects short slices and branch issue costs" {
   }
  }}
 }
+
+test "RSP native plans reuse full IMEM matches and expire on slab reuse" {
+ provide {std.Unsafe} {provide {Jit} {
+  let j=SpJit{}
+  defer jitDrop(mut j)
+  let s=rawTest()
+  s.sp[1024]=0;s.sp[1026]=13
+  for value in [1u64,2,1,3,2] {
+   s.sp[1025]=(0x24010000+value).to_u32()
+   s.plan.clear();s.rsp.pc=0;s.rsp.next=4;s.time.skew=0;s.io[4]=0
+   if value==3 {assert j.hits==1 && j.builds==2;j.used=RSP_SLAB}
+   let _=spRunJit(mut s,mut j,100)
+   assert s.rsp.r[1]==value
+  }
+  assert j.hits==1 && j.builds==4
+ }}
+}

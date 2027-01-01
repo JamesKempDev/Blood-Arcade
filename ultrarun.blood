@@ -184,8 +184,11 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
      if (s.cp[12]&0x20000000)==0 {slow=true}
      else if a>=16 {
       s.opcode=op
-      let more=if c.timed {fpCost(s,op)} else {0}
-      slow=ultraFp(mut s,op)
+      let more=fpQuick(mut s,op)
+      if more==FP_LONG {
+       more=if c.timed {fpCost(s,op)} else {0}
+       slow=ultraFp(mut s,op)
+      } else if !c.timed {more=0}
       if !slow {uPayExec(mut c,more);c.held=fpHeld(op)}
      }
      else if a==0 {r[t]=wide32(fpRead(s,(op>>11)&31,false));c.held=t}

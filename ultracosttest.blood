@@ -254,3 +254,37 @@ test "N64 posted writes distinguish DMEM, RDRAM word and RDRAM doubleword" {
  let sd=costOf([0xfc480000,0x8c490004],[])
  assert sd>=sw+1 && sd<=sw+2
 }
+@overflow(wrap)
+priv fn fpDice(mut seed:u64)->u64 {seed=seed*6364136223846793005+1442695040888963407;(seed^(seed>>29))*0x9e3779b97f4a7c15>>32}
+test "N64 quick floating point agrees with the full one" {
+ let s=rawTest()
+ let seed:u64=77
+ let quick:u64=0
+ for i in 0..200000 {
+  let wide=fpDice(mut seed)&1
+  s.cp[12]=0x20000000|(wide<<26)
+  // Sizes lie close together, so that digits cancel and zeros meet.
+  for k in 1..5 {
+   let v=fpDice(mut seed)
+   let kind=fpDice(mut seed)&31
+   s.fp[k]=if kind<16 {(v&0x807fffff)|(((120+(v>>23)%16)&255)<<23)} else if kind<20 {v&0x80000000} else if kind<23 {(v&0xff800000)} else if kind<25 {(v&0x80000003)|0x3f800000} else if kind<27 {(v&0x807fffff)|((60+(v>>23)%16)<<23)} else {v}
+  }
+  s.fcr=(fpDice(mut seed)&0xfff)|(fpDice(mut seed)&0x1830000)
+  if (fpDice(mut seed)&7)!=0 {s.fcr&=0xfffffffc}
+  let f=fpDice(mut seed)%19
+  let op=0x46000000|((1+fpDice(mut seed)%4)<<16)|((1+fpDice(mut seed)%4)<<11)|((1+fpDice(mut seed)%4)<<6)|if f<3 {f} else {45+f}
+  s.opcode=op
+  let before=s.fcr
+  let old=s.fp.clone()
+  let more=fpQuick(mut s,op)
+  let fcr=s.fcr
+  let fp=s.fp.clone()
+  if more==FP_LONG {assert fcr==before && fp==old;continue}
+  quick+=1
+  s.fcr=before;s.fp=old.clone()
+  assert more==fpCost(s,op)
+  let trapped=ultraFp(mut s,op)
+  assert !trapped && s.fcr==fcr && s.fp==fp
+ }
+ assert quick>60000
+}

@@ -19,7 +19,7 @@ pub struct LPack {
 pub struct LCard {on:bool=false,off:bool=false,name:str="",took:u64=0,there:bool=false,stale:bool=false,packs:Vec<LPack> = []}
 priv const C_STATE:u64=96
 priv const C_SHAPE:u64=64
-priv struct CPack {out:Vec<u32> = [],shapes:Vec<u32> = [],tiles:Vec<u32> = [],owners:Vec<u32> = [],state:u64=0,memory:u64=0,stale:bool=true,moved:bool=true}
+priv struct CPack {cols:u64=0,rows:u64=0,out:Vec<u32> = [],shapes:Vec<u32> = [],tiles:Vec<u32> = [],owners:Vec<u32> = [],state:u64=0,memory:u64=0,stale:bool=true,moved:bool=true}
 @inline
 @overflow(wrap)
 priv fn cWord(v:i64)->u32 {(if v<0 {(v+4294967296).to_u64()} else {v.to_u64()}&0xffffffff).to_u32()}
@@ -74,7 +74,10 @@ priv fn cState(mut k:CPack,w:XWork,g:UDraw) {
 @inline
 @overflow(wrap)
 priv fn cTouch(mut k:CPack,across:u64,row:u64,from:i64,to:i64,shape:u64) {
- for c in from.to_u64()>>4..((to-1).to_u64()>>4)+1 {k.tiles.push((row*across+c).to_u32());k.owners.push(shape.to_u32())}
+ let end=((to-1).to_u64()>>4)+1
+ if end>k.cols {k.cols=end}
+ if row>=k.rows {k.rows=row+1}
+ for c in from.to_u64()>>4..end {k.tiles.push((row*across+c).to_u32());k.owners.push(shape.to_u32())}
 }
 @overflow(wrap)
 priv fn cShape(mut k:CPack,mut w:XWork,g:UDraw,shape:XShape,across:u64) {
@@ -210,7 +213,7 @@ priv fn cardTakes(mut c:LCard,job:LJob) {
  let i:u64=0
  while i<n {
   let head=job.takes[11*i].to_u64()
-  let pack=LPack{kind:1,a:head&255}
+  let pack=LPack{kind:1,a:head&255,data:Vec.with_capacity<u32>(3+10*(n-i))}
   pack.data.push(((head>>8)&255).to_u32());pack.data.push(0)
   let first=i
   while i<n && (job.takes[11*i].to_u64()&255)==(head&255) {
@@ -235,7 +238,7 @@ priv fn cardPack(mut c:LCard,mut b:LBack,jobs:Vec<LJob>) {
   let g=rawDraw(job.raw)
   let w=XWork{dp:p.dp.clone(),wide:p.width*p.scale,tall:p.tall*p.scale,scale:p.scale}
   let across=(w.wide+15)>>4
-  let down=(w.tall+15)>>4
+  // Keep the original row pitch. No workgroups or indices after the last occupied row.
   let k=CPack{out:Vec.filled<u32>(16,0)}
   if !cardList(mut k,b.ram,job.q,p,mut w,mut g,across) {c.off=true;c.packs=[];return}
   if k.shapes.is_empty() {continue}
@@ -243,7 +246,7 @@ priv fn cardPack(mut c:LCard,mut b:LBack,jobs:Vec<LJob>) {
   k.out.append_move(std.mem.replace(mut k.shapes,[]))
   // Sorted by square, in the order of drawing.
   let begin=k.out.len()
-  let squares=across*down
+  let squares=across*k.rows
   let count=Vec.filled<u32>(squares+1,0)
   for t in k.tiles {count[t.to_u64()+1]+=1}
   for i in 0..squares {count[i+1]+=count[i]}
@@ -255,7 +258,7 @@ priv fn cardPack(mut c:LCard,mut b:LBack,jobs:Vec<LJob>) {
   k.out.append_move(move list)
   k.out[0]=w.wide.to_u32();k.out[1]=w.tall.to_u32();k.out[2]=w.scale.to_u32();k.out[3]=across.to_u32()
   k.out[4]=shapes.to_u32();k.out[5]=begin.to_u32();k.out[6]=lists.to_u32()
-  c.packs.push(LPack{kind:2,a:p.atC,b:p.atZ,wide:w.wide,tall:w.tall,x:across,y:down,data:std.mem.replace(mut k.out,[])})
+  c.packs.push(LPack{kind:2,a:p.atC,b:p.atZ,wide:w.wide,tall:w.tall,x:k.cols,y:k.rows,data:std.mem.replace(mut k.out,[])})
  }
 }
 // What the card needs to know to show a copy.
