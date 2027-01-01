@@ -16,7 +16,7 @@ pub struct UltraTimes {
  // and whether its clock runs since the last end of drawing.
  frozen:bool=false,owed:bool=false,held:bool=false,heldTo:u64=0,heldNext:bool=false,heldMore:u64=0,awake:bool=false,
  // The controller chip is written by the processor itself.
- siWord:bool=false,siFault:bool=false,
+ siWord:bool=false,siFault:bool=false,siRam:u64=0,siRead:bool=false,siWrite:bool=false,siDone:u64=0,
  sp:u64=0,more:bool=false,spMem:u64=0,spRam:u64=0,spLen:u64=0,spRead:bool=false,
  latched:bool=false,bus:u64=0,half:u64=0,odd:u64=0,wrote:u64=0,wiredAt:u64=0,wiredWas:u64=0,wiredAtWas:u64=0,spAll:u64=0,spTo:u64=0,spFrom:u64=0,spNow:u64=0,
  dp:u64=0,sync:bool=false,
@@ -42,11 +42,12 @@ pub struct UltraTimes {
 priv const U_LEAD:i64=610
 priv fn uSooner(n:u64,left:u64)->u64 {if left>0 && left<n {left} else {n}}
 priv fn uTimes(v:UltraTimes)->bool {
- v.skew>=0-1000 && v.skew<=1000 && v.si<=10000000 && v.dp<=3000000 && v.sp<=1000000 && v.ai<=1000000000 && v.aiMore<=1000000000 && v.aiSize<=0x3fff8 && v.aiNext<=0x3fff8 && v.lists.len()==v.ends.len() && v.lists.len()<=4096 && v.syncs.len()<=4096 && v.asked>=v.dp && v.place<=625 && v.rowOdd<2 && v.piLeft<=0x1000002 && v.piDone<=0x1000002 && v.piTo<=0xffffff && v.piFrom<=0xffffffff && v.piSkip<8 && v.piNow<=0xffffff && v.piRest<4 && v.piAt<=0xffffff && v.io<=0xffffff && v.ioWord<=0xffffffff
+ v.skew>=0-1000 && v.skew<=1000 && v.si<=10000000 && v.siRam<=0xffffff && v.siDone<=8 && v.dp<=3000000 && v.sp<=1000000 && v.ai<=1000000000 && v.aiMore<=1000000000 && v.aiSize<=0x3fff8 && v.aiNext<=0x3fff8 && v.lists.len()==v.ends.len() && v.lists.len()<=4096 && v.syncs.len()<=4096 && v.asked>=v.dp && v.place<=625 && v.rowOdd<2 && v.piLeft<=0x1000002 && v.piDone<=0x1000002 && v.piTo<=0xffffff && v.piFrom<=0xffffffff && v.piSkip<8 && v.piNow<=0xffffff && v.piRest<4 && v.piAt<=0xffffff && v.io<=0xffffff && v.ioWord<=0xffffffff
 }
 // The serial chip talks to the controllers at a quarter of a million bits a
 // second. Each command takes the bytes of both directions.
 priv fn joyTime(s:Ultra)->u64 {
+ if s.pif[0]==254 {return 6830}
  let total:u64=31500
  let pos:u64=0
  while pos<63 {
@@ -66,9 +67,33 @@ priv fn joyTime(s:Ultra)->u64 {
  total
 }
 priv fn siStart(mut s:Ultra,time:u64) {s.time.si=time}
+priv fn siNext(s:Ultra)->u64 {
+ if s.time.si==0 {return 0}
+ if s.time.siRead && s.time.siDone<8 {
+  let at=40+(7-s.time.siDone)*220
+  if s.time.si>at {return s.time.si-at}
+ }
+ s.time.si
+}
 priv fn siElapsed(mut s:Ultra,n:u64) {
  if s.time.si==0 {return}
- if s.time.si<=n {s.time.si=0;s.irq|=2} else {s.time.si-=n}
+ s.time.si=if s.time.si>n {s.time.si-n} else {0}
+ if s.time.siRead {
+  let p=s.time.siRam&0x7ffff8
+  while s.time.siDone<8 && s.time.si<=40+(7-s.time.siDone)*220 {
+   let off=s.time.siDone*8
+   for j in 0..8 {uput(mut s,p+off+j,s.pif[off+j].to_u64())}
+   s.io[224]=(p+off)&0xffffff
+   s.time.siDone+=1
+  }
+ }
+ if s.time.si==0 {
+  if s.time.siWrite {
+   s.io[224]=((s.time.siRam&0x7ffff8)+56)&0xffffff
+   s.time.siWrite=false
+  }
+  s.time.siRead=false;s.time.siDone=0;s.irq|=2
+ }
 }
 // Transfers of the signal processor: one runs, one more may wait.
 priv fn spMarks(mut s:Ultra) {

@@ -344,9 +344,15 @@ priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
   if s.time.si>0 {s.time.siFault=true;return}
   let p=s.io[224]&0x7ffff8
   let time:u64=1900
-  if a==0x4800010 {for j in 0..64 {s.pif[j]=ubyte(s,p+j).to_u8()};uAnswer(mut s)}
-  else {joyUltra(mut s);time=joyTime(s);for j in 0..64 {uput(mut s,p+j,s.pif[j].to_u64())}}
-  siStart(mut s,time);s.time.siWord=false;s.io[224]=(p+56)&0xffffff
+  s.time.siRam=p;s.time.siDone=0
+  if a==0x4800010 {
+   for j in 0..64 {s.pif[j]=ubyte(s,p+j).to_u8()};uAnswer(mut s)
+   s.time.siRead=false;s.time.siWrite=true
+  } else {
+   joyUltra(mut s);time=joyTime(s)
+   s.time.siRead=true;s.time.siWrite=false
+  }
+  siStart(mut s,time);s.time.siWord=false
  }
  else if a==0x4040010 {spStatus(mut s,old,v)}
  else if a==0x404001c {s.io[i]=0}
@@ -432,11 +438,11 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
    // the turn is, as the turn then ends with the interrupt.
    let idle=uWaits(s,f.fetch)
    let n=if todo-f.done>96 && !idle {96u64} else {todo-f.done}
-   if idle {n=uSooner(n,(s.cp[11]+4294967296-s.cp[9])&0xffffffff)}
+   n=uSooner(n,(s.cp[11]+4294967296-s.cp[9])&0xffffffff)
    if s.dpDelay>0 && s.dpDelay<n {n=s.dpDelay}
    let pi=s.io[196]
    if pi>0x100000000 && (pi&0xffffffff)<n {n=pi&0xffffffff}
-   n=uSooner(uSooner(uSooner(n,s.time.si),s.time.ai),s.time.io)
+   n=uSooner(uSooner(uSooner(n,siNext(s)),s.time.ai),s.time.io)
    let io=s.time.io>0
    if s.time.sync {n=uSooner(n,dpNext(s))}
    // The signal processor counts its own transfers while it runs.
