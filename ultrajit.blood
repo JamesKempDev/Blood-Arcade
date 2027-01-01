@@ -83,14 +83,14 @@ priv fn emitExitConst(mut b:Vec<u8>,pcOut:u64,nextOut:u64) {
  emit8(mut b,0x48);emit8(mut b,0x89);emit8(mut b,0xf8)
  emit8(mut b,0x5f);emit8(mut b,0x5e);emit8(mut b,0x5b);emit8(mut b,0xc3)
 }
-// Emits epilogue returning dynamic pc in r10d (next = (r10d + 4) & 4095).
+// Emits epilogue returning dynamic pc in r11d (next = (r11d + 4) & 4095).
 priv fn emitExitDyn(mut b:Vec<u8>) {
  // mov [r9+8], rbx
  emit8(mut b,0x49);emit8(mut b,0x89);emit8(mut b,0x59);emit8(mut b,0x08)
- // mov [r9+16], r10
- emit8(mut b,0x4d);emit8(mut b,0x89);emit8(mut b,0x51);emit8(mut b,0x10)
- // lea eax, [r10+4]; and eax, 4095; mov [r9+24], rax
- emit8(mut b,0x41);emit8(mut b,0x8d);emit8(mut b,0x42);emit8(mut b,0x04)
+ // mov [r9+16], r11
+ emit8(mut b,0x4d);emit8(mut b,0x89);emit8(mut b,0x59);emit8(mut b,0x10)
+ // lea eax, [r11+4]; and eax, 4095; mov [r9+24], rax
+ emit8(mut b,0x41);emit8(mut b,0x8d);emit8(mut b,0x43);emit8(mut b,0x04)
  emit8(mut b,0x25);emit32(mut b,4095)
  emit8(mut b,0x49);emit8(mut b,0x89);emit8(mut b,0x41);emit8(mut b,0x18)
  // mov rax, rdi; pop rdi; pop rsi; pop rbx; ret
@@ -426,10 +426,10 @@ priv fn jitCompileBlock(mem:Vec<u32>,plan:Vec<u16>,startPc:u64)->Vec<u8> {
    }
    // Indirect jump: JR (7) / JALR (8)
    if kind==7 || kind==8 {
-    // Save target (r[rs] & 4092) into r10d before delay slot!
+    // Save target (r[rs] & 4092) into r11d before delay slot (emitScalar never touches r11d).
     emitLoadEax(mut b,rs)
     emit8(mut b,0x25);emit32(mut b,4092)
-    emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xc2) // mov r10d, eax
+    emit8(mut b,0x41);emit8(mut b,0x89);emit8(mut b,0xc3) // mov r11d, eax
     if kind==8 {emitLoadImmEax(mut b,fallPc);emitStoreEax(mut b,(op>>11)&31)}
     let _=emitScalar(mut b,dsOp,dsKind)
     let totalUnits=(blockUnits+stepUnits+dsUnits).to_i64()+takenExtra
@@ -511,8 +511,8 @@ priv fn jitSyncImem(mut j:SpJit,mem:Vec<u32>) {
 }
 
 // Returns compiled native x64 entry pointer for pc, or 0 if not compilable.
+// Assumes jitSyncImem was already called for this slice.
 priv fn jitGet(mut j:SpJit,mem:Vec<u32>,plan:Vec<u16>,pc:u64)->u64 needs {Jit} {
- jitSyncImem(mut j,mem)
  let slot=(pc&4092)>>2
  let existing=j.entry[slot]
  if existing!=0 {return if existing==1 {0} else {existing}}
@@ -536,14 +536,16 @@ priv fn jitGet(mut j:SpJit,mem:Vec<u32>,plan:Vec<u16>,pc:u64)->u64 needs {Jit} {
  addr
 }
 
-// Runs the RSP using the native x64 JIT for scalar blocks and spGo for vector/port ops.
+// Runs the RSP using the native x64 JIT for pure scalar blocks and full-slice
+// spGo (never 1-op-at-a-time!) when vector or port ops are encountered.
 @overflow(wrap)
 priv fn spRunJit(mut s:Ultra,mut j:SpJit,n:u64)->u64 needs {Jit} {
  let skew=s.time.skew
  let pace=s.pace.to_i64()
  let all=n.to_i64()*pace+skew
  if all<=0 {s.time.skew=all;return n}
- if s.plan.len()!=1024 {spRecall(mut s)}
+ if s.plan.len()!=1024 {spRecall(mut s);jitSyncImem(mut j,s.sp)}
+ else if !j.ready || j.code.len()!=1024 || j.code[0]!=s.sp[1024] {jitSyncImem(mut j,s.sp)}
  let end=all
  let used:i64=0
  let port=false
@@ -562,7 +564,9 @@ priv fn spRunJit(mut s:Ultra,mut j:SpJit,n:u64)->u64 needs {Jit} {
     continue
    }
   }
-  let r=spGo(mut s,(end-used).to_u64(),1)
+  // Hand the entire remaining slice to spGo so vector-heavy microcodes stay
+  // inside spGo's hot SIMD loop without unpacking/repacking every single op!
+  let r=spGo(mut s,(end-used).to_u64(),0xffffffff)
   used+=r.used
   port=r.port
  }

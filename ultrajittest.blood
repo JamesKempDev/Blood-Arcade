@@ -66,3 +66,33 @@ test "RSP native x64 JIT compiles scalar ALU, shifts, DMEM loads/stores, and loo
   assert jitState.rsp.r[19]==45
  } }
 }
+
+test "RSP native x64 JIT preserves JR target across r10-using memory delay slots" {
+ provide {std.Unsafe} { provide {Jit} {
+  let base=Ultra{}
+  assert loadUltra(mut base,ultraDemo())
+  base.sp[0]=0x11223344
+  base.sp[1]=0x55667788
+  // r31 = 0x18 (6*4); jr r31 with unaligned LH in delay slot (clobbers r10d!)
+  let prog:Vec<u64> = [
+   0x241f0018, // addiu r31, r0, 0x18
+   0x03e00008, // jr r31
+   0x84020003, // lh r2, 3(r0) (unaligned LH in delay slot!)
+   0x2403dead, // addiu r3, r0, 0xdead (must be skipped!)
+   0x00000000,
+   0x00000000,
+   // 0x18:
+   0x24041234, // addiu r4, r0, 0x1234 (target!)
+   0x0000000d  // break
+  ]
+  for i in 0..prog.len() {base.sp[1024+i]=prog[i].to_u32()}
+  base.rsp.pc=0;base.rsp.next=4;base.io[4]=0
+  let ref=base.clone()
+  let ranRef=spRun(mut ref,200)
+  let jitState=base.clone()
+  let jit=SpJit{}
+  defer jitDrop(mut jit)
+  let ranJit=spRunJit(mut jitState,mut jit,200)
+  assert ranJit==ranRef && jitState.rsp.r[2]==ref.rsp.r[2] && jitState.rsp.r[3]==0 && jitState.rsp.r[4]==0x1234
+ } }
+}
