@@ -87,8 +87,10 @@ priv fn spKind(op:u64)->u64 {
   return 0
  }
  // Asking a port changes nothing, apart from the semaphore.
- if kind==16 && a==0 && ((op>>11)&31)!=7 && ((op>>11)&31)>1 && ((op>>11)&31)<16 {return 43}
- // The two addresses of a transfer are only noted.
+ if kind==16 && a==0 && ((op>>11)&31)==7 {return 46}
+ if kind==16 && a==0 && ((op>>11)&31)>1 && ((op>>11)&31)<16 {return 43}
+ // The two addresses of a transfer are only noted; semaphore clears s.io[7].
+ if kind==16 && a==4 && ((op>>11)&31)==7 {return 47}
  if kind==16 && a==4 && ((op>>11)&31)<2 {return 45}
  match kind {1 => 17,2 => 18,3 => 19,4 => 20,5 => 21,6 => 22,7 => 23,8 => 24,9 => 24,10 => 25,11 => 26,12 => 27,13 => 28,14 => 29,15 => 30,32 => 33,33 => 34,35 => 35,36 => 36,37 => 37,39 => 35,40 => 38,41 => 39,43 => 40,50 => 41,58 => 42,_ => 0}
 }
@@ -433,6 +435,8 @@ priv fn spGo(mut s:Ultra,units:u64,most:u64)->SpRan {
      if d==12 && used>0 {z=(z+used.to_u64()/3)&0xffffff}
     }
     45 => {if ((op>>11)&1)==0 {s.time.spMem=y&8191} else {s.time.spRam=y&0xffffff};dest=0}
+    46 => {z=s.io[7];s.io[7]=1}
+    47 => {s.io[7]=0;dest=0}
     44 => {
      let d=(op>>11)&3
      z=if d==0 {spBits(carry,differ)} else if d==1 {spBits(less,more)} else {s.rsp.extra}

@@ -48,7 +48,67 @@ priv struct NativeImage {code:Vec<u32> = [],addr:u64=0,seen:u64=0}
 pub struct SpNative {
  checked:bool=false,able:bool=false,slab:u64=0,used:u64=0,
  images:Vec<NativeImage> = [],now:u64=0,ready:bool=false,
- state:Vec<i64> = [],calls:u64=0,slow:u64=0,ports:u64=0,plain:u64=0,builds:u64=0
+ state:Vec<i64> = [],calls:u64=0,slow:u64=0,ports:u64=0,plain:u64=0,builds:u64=0,
+ slowHist:Vec<u64> = [],lastSlow:u32=0
+}
+priv fn spSlowBucket(op:u64)->u64 {
+ let k=op>>26
+ if k==50 {return (op>>11)&15} // LWC2: 0=LBV,1=LSV,2=LLV,3=LDV,4=LQV,5=LRV,6=LPV,7=LUV,8=LHV,9=LFV,10=LWV,11=LTV
+ if k==58 {return 16+((op>>11)&15)} // SWC2: 16=SBV..27=STV
+ if k==16 {
+  let a=(op>>21)&31
+  let d=(op>>11)&15
+  if a==0 {return 32+d} // MFC0 0..15
+  if a==4 {return 48+d} // MTC0 0..15
+  return 126
+ }
+ if k==18 {
+  let a=(op>>21)&31
+  if a==0 {return 64} // MFC2
+  if a==2 {return 65} // CFC2
+  if a==4 {return 66} // MTC2
+  if a==6 {return 67} // CTC2
+  if a>=16 {return 68+((op&63)%56)} // COP2 VOP
+  return 126
+ }
+ if k==0 && (op&63)==13 {return 124} // BREAK
+ if k==0 && ((op&63)==8 || (op&63)==9) || k==1 || k>=2 && k<=7 {return 125} // branch/jump
+ 126
+}
+priv fn spSlowName(b:u64)->str {
+ if b<12 {
+  return match b {0=>"LBV",1=>"LSV",2=>"LLV",3=>"LDV",4=>"LQV",5=>"LRV",6=>"LPV",7=>"LUV",8=>"LHV",9=>"LFV",10=>"LWV",_=>"LTV"}
+ }
+ if b>=16 && b<28 {
+  return match b-16 {0=>"SBV",1=>"SSV",2=>"SLV",3=>"SDV",4=>"SQV",5=>"SRV",6=>"SPV",7=>"SUV",8=>"SHV",9=>"SFV",10=>"SWV",_=>"STV"}
+ }
+ if b>=32 && b<48 {return "MFC0#${b-32}"}
+ if b>=48 && b<64 {return "MTC0#${b-48}"}
+ if b==64 {return "MFC2"}
+ if b==65 {return "CFC2"}
+ if b==66 {return "MTC2"}
+ if b==67 {return "CTC2"}
+ if b>=68 && b<124 {return "VOP#${b-68}"}
+ if b==124 {return "BREAK"}
+ if b==125 {return "BRANCH"}
+ "OTHER"
+}
+pub fn nativeSlowSummary(j:SpNative)->str {
+ if j.slowHist.len()<127 {return "none"}
+ let out=""
+ let used=Vec.filled<bool>(127,false)
+ for rank in 0..4 {
+  let best:u64=0
+  let bestC:u64=0
+  for i in 0..127 {
+   if !used[i] && j.slowHist[i]>bestC {bestC=j.slowHist[i];best=i}
+  }
+  if bestC==0 {break}
+  used[best]=true
+  if rank>0 {out.push(", ")}
+  out.push("${spSlowName(best)}=${bestC}")
+ }
+ if out.is_empty() {"none"} else {out}
 }
 pub fn nativeDrop(mut j:SpNative) needs {Jit} {
  if j.slab!=0 {let _=Jit.free(j.slab,0,0x8000)}
@@ -340,6 +400,18 @@ priv fn nativeOne(mut j:NativeJob,op:u64,kind:u64,p:NativeAt)->bool {
   emitLoadEax(mut j.b,rt)
   emit8(mut j.b,0x25);emit32(mut j.b,if (rd&1)==0 {8191} else {0xffffff})
   ox(mut j.b,0x498941,3);emit8(mut j.b,if (rd&1)==0 {N_MEM} else {N_RAM})
+  return true
+ }
+ if kind==46 {
+  // MFC0 #7 (SP_SEMAPHORE): read s.io[7] from slot 23 (N_PORTS+56) and set it to 1.
+  ox(mut j.b,0x418b81,3);emit32(mut j.b,N_PORTS+56)
+  ox(mut j.b,0x41c781,3);emit32(mut j.b,N_PORTS+56);emit32(mut j.b,1)
+  emitStoreEax(mut j.b,rt)
+  return true
+ }
+ if kind==47 {
+  // MTC0 #7 (SP_SEMAPHORE): clear s.io[7] in slot 23 (N_PORTS+56) to 0.
+  ox(mut j.b,0x41c781,3);emit32(mut j.b,N_PORTS+56);emit32(mut j.b,0)
   return true
  }
  false
@@ -991,12 +1063,14 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
   j.state[5]=s.rsp.carry.to_i64();j.state[6]=s.rsp.cond.to_i64();j.state[7]=s.rsp.extra.to_i64();j.state[8]=s.rsp.bus.to_i64()
   j.state[9]=s.rsp.div.to_i64();j.state[10]=s.rsp.high.to_i64();j.state[11]=if s.rsp.long {1} else {0}
   j.state[12]=s.time.spMem.to_i64();j.state[13]=s.time.spRam.to_i64()
+  j.state[23]=s.io[7].to_i64()
   used=all-Jit.call(code,mut s.rsp.r,mut s.sp,mut s.rsp.v,mut j.state,mut s.rsp.acc)
   j.calls+=1
   let why=j.state[1];s.rsp.pc=j.state[2].to_u64();s.rsp.next=j.state[3].to_u64()
   s.rsp.carry=j.state[5].to_u64();s.rsp.cond=j.state[6].to_u64();s.rsp.extra=j.state[7].to_u64();s.rsp.bus=j.state[8].to_u64()
   s.rsp.div=j.state[9].to_u64();s.rsp.high=j.state[10].to_u64();s.rsp.long=j.state[11]!=0
   s.time.spMem=j.state[12].to_u64();s.time.spRam=j.state[13].to_u64()
+  s.io[7]=j.state[23].to_u64()
   if why==0 {continue}
   pc=s.rsp.pc
   let pk=s.plan[pc>>2]&255
@@ -1018,10 +1092,21 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
    s.rsp.pc=s.rsp.next;s.rsp.next=(s.rsp.next+4)&4095
    continue
   }
-  let r=spGo(mut s,(all-used).to_u64(),1)
+  let opSlow=s.sp[1024+(pc>>2)].to_u64()
+  if j.slowHist.len()<127 {j.slowHist=Vec.filled<u64>(127,0)}
+  j.slowHist[spSlowBucket(opSlow)]+=1
+  j.lastSlow=opSlow.to_u32()
   j.slow+=1
-  used+=r.used
-  port=r.port
+  if pk==0 {
+   // Fast direct spStep for kind==0 (MTC0 DMA/DP_END, BREAK, etc.): avoids spGo reg/SIMD pack+unpack!
+   used+=nativeGap(s.plan,pc)
+   spStep(mut s)
+   port=(opSlow>>26)==16 || (opSlow>>26)==0
+  } else {
+   let r=spGo(mut s,(all-used).to_u64(),1)
+   used+=r.used
+   port=r.port
+  }
  }
  if !port {s.time.skew=all-used;return n}
  let ran:i64=(used-skew+pace-1)/pace
