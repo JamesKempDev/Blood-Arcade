@@ -138,6 +138,141 @@ priv fn xPlay(ram:Vec<u32>,hidden:Vec<u8>,q:Vec<u32>,p:XPart,g0:UDraw,lot:u64,cr
  let w=xPlayPart(ram,hidden,q,p,mut g,lot,crew)
  XDone{w:move w,g:move g}
 }
+// Predecoded draw packets and per-worker strip bitmasks for one XPart.
+priv struct XPlan {
+ at:Vec<u32> = [],kind:Vec<u8> = [],idx:Vec<u32> = [],mask:Vec<u64> = [],
+ shapes:Vec<XShape> = [],last:Vec<u32> = [],active:u64=0
+}
+priv fn xStripMask(first:i64,last:i64,crew:u64)->u64 {
+ if last<=first || crew==0 {return 0}
+ let s0=(first>>4).to_u64()
+ let s1=((last-1)>>4).to_u64()
+ if s1-s0+1>=crew {return if crew>=64 {0xffffffffffffffff} else {(1<<crew)-1}}
+ let m:u64=0
+ for st in s0..=s1 {m|=1<<(st%crew)}
+ m
+}
+// Decode triangles and rectangles once and compute which worker strips each
+// draw touches, preserving exact draw order and state transitions.
+priv fn xPlanPart(q:Vec<u32>,p:XPart,crew:u64)->XPlan {
+ let plan=XPlan{last:Vec.filled<u32>(crew,0)}
+ let dp=p.dp.clone()
+ let scale=p.scale.to_i64()
+ let tall=(p.tall*p.scale).to_i64()
+ let at=p.from
+ while at<p.to {
+  let a=q[at].to_u64()
+  let b=q[at+1].to_u64()
+  let op=a>>24&63
+  let n=xLength(op)/4
+  if xDraws(op) {
+   if n==4 || op==54 {
+    if ((dp.other>>21)&1)!=0 {
+     let top=(b>>2)&1023
+     let bottom=((a>>2)&1023)+1
+     let y0=if top<dp.y0 {dp.y0} else {top}
+     let y1=if bottom>dp.y1 {dp.y1} else {bottom}
+     let first=y0.to_i64()*scale
+     let last=y1.to_i64()*scale
+     if last>tall {last=tall}
+     let m=xStripMask(first,last,crew)
+     if m!=0 {
+      let step=plan.at.len()+1
+      plan.at.push(at.to_u32());plan.kind.push(2);plan.idx.push(0);plan.mask.push(m)
+      for k in 0..crew {if (m&(1<<k))!=0 {plan.last[k]=step.to_u32()}}
+     }
+    } else {
+     let c=if n==4 {q[at+2].to_u64()} else {0}
+     let d=if n==4 {q[at+3].to_u64()} else {0}
+     let sh=xRect(a,b,c,d,op)
+     let v=if p.scale>1 {xGrown(sh,scale)} else {sh}
+     let first=v.top>>2
+     let last=(v.bottom+3)>>2
+     if first<dp.y0.to_i64()*scale {first=dp.y0.to_i64()*scale}
+     if last>dp.y1.to_i64()*scale {last=dp.y1.to_i64()*scale}
+     if last>tall {last=tall}
+     let m=if dp.width==0 {0u64} else {xStripMask(first,last,crew)}
+     if m!=0 {
+      let si=plan.shapes.len()
+      plan.shapes.push(sh)
+      let step=plan.at.len()+1
+      plan.at.push(at.to_u32());plan.kind.push(1);plan.idx.push(si.to_u32());plan.mask.push(m)
+      for k in 0..crew {if (m&(1<<k))!=0 {plan.last[k]=step.to_u32()}}
+     }
+    }
+   } else {
+    let sh=xTriangle(dp,q.view_of()[at..at+n])
+    let v=if p.scale>1 {xGrown(sh,scale)} else {sh}
+    let first=v.top>>2
+    let last=(v.bottom+3)>>2
+    if first<dp.y0.to_i64()*scale {first=dp.y0.to_i64()*scale}
+    if last>dp.y1.to_i64()*scale {last=dp.y1.to_i64()*scale}
+    if last>tall {last=tall}
+    let m=if dp.width==0 {0u64} else {xStripMask(first,last,crew)}
+    if m!=0 {
+     let si=plan.shapes.len()
+     plan.shapes.push(sh)
+     let step=plan.at.len()+1
+     plan.at.push(at.to_u32());plan.kind.push(1);plan.idx.push(si.to_u32());plan.mask.push(m)
+     for k in 0..crew {if (m&(1<<k))!=0 {plan.last[k]=step.to_u32()}}
+    }
+   }
+  } else {
+   plan.at.push(at.to_u32());plan.kind.push(0);plan.idx.push(0);plan.mask.push(0)
+   dpSet(mut dp,op,a,b)
+  }
+  at+=n
+ }
+ let active:u64=0
+ for k in 0..crew {if plan.last[k]>0 {active+=1}}
+ plan.active=active
+ plan
+}
+priv fn xDrawPlanned(ram:Vec<u32>,hidden:Vec<u8>,q:Vec<u32>,plan:XPlan,mut w:XWork,mut g:UDraw,keepAll:bool) {
+ let bit:u64=1<<w.lot
+ let stop=if keepAll {plan.at.len()} else {plan.last[w.lot].to_u64()}
+ for i in 0..stop {
+  let k=plan.kind[i]
+  let at=plan.at[i].to_u64()
+  if k==0 {
+   let a=q[at].to_u64()
+   let b=q[at+1].to_u64()
+   let op=a>>24&63
+   if op==46 {g.primDepth=b}
+   else if op==56 {g.fog=b}
+   else if op==57 {g.blend=b}
+   else if op==60 {g.mux0=a&0xffffff;g.mux1=b}
+   else if op==48 {tPalette(ram,w.dp,mut g,a,b)}
+   else if op==51 || op==52 {tLoad(ram,w.dp,mut g,a,b,op==51);g.budget=8000000}
+   else if op==53 {uStale(mut g);let id=(b>>24)&7;g.tiles[id].desc=a;g.tiles[id].flags=b}
+   else if op==50 {uTileSize(mut g,a,b)}
+   dpSet(mut w.dp,op,a,b)
+  } else if (plan.mask[i]&bit)!=0 {
+   if w.c.is_empty() {
+    w.wide=w.dp.width*w.scale
+    w.c=Vec.filled<u32>(w.wide*xRows(w)+1,0);w.heldC=Vec.filled<u8>(w.tall,0);w.heldZ=Vec.filled<u8>(w.tall,0)
+   }
+   w.salt=(w.dp.seed+at)*1048576
+   if k==1 {xDraw(ram,hidden,mut w,mut g,plan.shapes[plan.idx[i].to_u64()])}
+   else {
+    let a=q[at].to_u64()
+    let b=q[at+1].to_u64()
+    let op=a>>24&63
+    let n=xLength(op)/4
+    let c=if n==4 {q[at+2].to_u64()} else {0}
+    let d=if n==4 {q[at+3].to_u64()} else {0}
+    xBlock(ram,hidden,mut w,mut g,a,b,c,d,op)
+   }
+  }
+ }
+}
+priv fn xPlayPlanned(ram:Vec<u32>,hidden:Vec<u8>,q:Vec<u32>,p:XPart,plan:XPlan,g0:UDraw,lot:u64,crew:u64)->XDone {
+ let g=g0.clone()
+ if g.texels.len()!=8192 {g.texels=Vec.filled<u64>(8192,0);g.mark=1}
+ let w=XWork{dp:p.dp.clone(),wide:p.dp.width,tall:p.tall,lot:lot,crew:crew}
+ xDrawPlanned(ram,hidden,q,plan,mut w,mut g,lot==0)
+ XDone{w:move w,g:move g}
+}
 // Only concurrent strips need independent TMEM and texel caches. Serial
 // parts can pass the same state forward, including invalidation marks.
 priv fn xPlayPart(ram:Vec<u32>,hidden:Vec<u8>,q:Vec<u32>,p:XPart,mut g:UDraw,lot:u64,crew:u64)->XWork {
@@ -283,10 +418,13 @@ priv fn xFlush(mut s:Ultra) {
 }
 // The same with a crew. Small stretches are not worth waking it.
 priv fn xFlushCrew(mut s:Ultra) needs {std.tasks.Tasks} {
- s.queueDue=false
- if s.queue.is_empty() {return}
  let crew=std.tasks.Tasks.width()
  if crew>6 {crew=6}
+ xFlushCrewWith(mut s,crew)
+}
+priv fn xFlushCrewWith(mut s:Ultra,crew:u64) needs {std.tasks.Tasks} {
+ s.queueDue=false
+ if s.queue.is_empty() {return}
  let g=xBegin(mut s)
  let cost:u64=0
  for p in xParts(s) {
@@ -298,9 +436,16 @@ priv fn xFlushCrew(mut s:Ultra) needs {std.tasks.Tasks} {
    largeKeep(mut s,big,p,w)
    continue
   }
+  let plan=xPlanPart(s.queue,p,n)
+  if plan.active<=1 {
+   let w=xPlayPart(s.ram,s.hidden,s.queue,p,mut g,0,1)
+   xStore(mut s,w);cost+=w.cost
+   largeKeep(mut s,big,p,w)
+   continue
+  }
   let lots:Vec<u64> = []
   for i in 0..n {lots.push(i)}
-  let all=std.tasks.par_map(lots,|k| xPlay(s.ram,s.hidden,s.queue,p,g,k,n))
+  let all=std.tasks.par_map(lots,|k| xPlayPlanned(s.ram,s.hidden,s.queue,p,plan,g,k,n))
   for r in all {xStore(mut s,r.w);cost+=r.w.cost}
   for r in all {largeKeep(mut s,big,p,r.w)}
   g=std.mem.replace(mut all[0].g,UDraw{})
