@@ -100,7 +100,7 @@ priv struct App {
  volume:i32=75, status:str="", saveError:bool=false, pal:i32=0, paused:bool=false, fast:bool=false, note:str="", suspended:str="",
  art:Vec<Poster> = [], hero:Vec<Poster> = [], records:Vec<Record> = [], keys:Vec<str> = [], meta:Vec<str> = [],
  cloud:Cloud=Cloud{}, query:str="", typing:bool=false, details:bool=false, width:i32=1200, height:i32=750,
- catalog:Catalog=Catalog{},titles:Vec<str> = [],folded:Vec<str> = [],view:i32=0,intake:Vec<str> = [],tried:Vec<str> = [],zips:Vec<str> = [],reading:Reading=Reading{},unroll:Unroll=Unroll{},known:Vec<Known> = [],fresh:bool=false,stale:bool=false,trouble:str="",learned:u64=0,launch:str="",told:bool=false,home:str="",arrived:str="",refused:str="",added:u64=0,picking:bool=false,fetch:Fetch=Fetch{},discBios:str="",psBios:str="",satBios:str="",cardBios:str="",kanji:Vec<u8> = [],noKanji:bool=false,quickStart:bool=false,fastDiscs:str="",swapOpen:bool=false,swapPage:u64=0,dialog:Dialog=Dialog{},typed:str="",lettered:bool=false,
+ catalog:Catalog=Catalog{},titles:Vec<str> = [],folded:Vec<str> = [],view:i32=0,intake:Vec<str> = [],tried:Vec<str> = [],zips:Vec<str> = [],reading:Reading=Reading{},unroll:Unroll=Unroll{},known:Vec<Known> = [],fresh:bool=false,stale:bool=false,trouble:str="",learned:u64=0,launch:str="",told:bool=false,home:str="",exePath:str="",quit:bool=false,upgrade:Upgrade=Upgrade{},arrived:str="",refused:str="",added:u64=0,picking:bool=false,fetch:Fetch=Fetch{},discBios:str="",psBios:str="",satBios:str="",cardBios:str="",kanji:Vec<u8> = [],noKanji:bool=false,quickStart:bool=false,fastDiscs:str="",swapOpen:bool=false,swapPage:u64=0,dialog:Dialog=Dialog{},typed:str="",lettered:bool=false,
  shots:Vec<Shot> = [],loadedShot:bool=false, reset:bool=false, playedAt:u64=0, focus:i32=0, hover:i32= -1, anim:i32=0, stamp:u64=0
 }
 @derive(Copy)
@@ -330,22 +330,22 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
   } else {label(d,55,y+9,16,if on {0xff7587} else {0xd3d5e1},tabs[j])}
  }
  box(d,23,h-96,159,1,0,0x30303e)
- if a.fetch.busy() || a.reading.busy() || a.unroll.busy {fetchBox(mut a,p)}
+ if a.fetch.busy() || a.reading.busy() || a.unroll.busy || a.upgrade.phase==UPGRADE_DOWNLOADING {fetchBox(mut a,p)}
  if a.tab==TAB_DRIVE {return drivePage(mut a,p,key,edge)}
  label(d,x,22,29,0xf8f8fe,if a.details {"Game details"} else if a.tab==0 && a.view!=0 {clip(viewName(a),20)} else {tabs[a.tab.to_u64()].clone()})
  if a.tab==TAB_SETTINGS {
-  let names:Vec<str> = ["Monochrome palette","Controls","Audio volume","Games folder","Library refresh","Google Drive","Built-in demos"]
-  let sub:Vec<str> = ["Game Boy only. Other systems use their own colours.","Remap keys, controller buttons and turbo for each system.","Press M during play to cycle volume.","Add .gb, .gbc, .gba, .z64, .v64, .n64, .neo, .nes, .sms, .gg, .md, .32x, .pce, .sfc, .smc, .cue, .chd, .iso, .zip and .7z files.","Scan the Games folder for new cartridges.","Browse your own library with read-only access.","Show or hide the seventeen built-in demo games."]
-  let actions:Vec<str> = [theme(a.pal),"Customize   F6","${a.volume}%","Open folder","Refresh","Manage",if demosHidden(a) {"Hidden"} else {"Shown"}]
-  if key==40 || (edge&2)!=0 {a.focus=(a.focus+1)%7}
-  if key==38 || (edge&1)!=0 {a.focus=(a.focus+6)%7}
-  for j in 0..7 {
-   let y=88+j.to_i32()*76
+  let names:Vec<str> = ["Monochrome palette","Controls","Audio volume","Games folder","Library refresh","Google Drive","Built-in demos","Updates"]
+  let sub:Vec<str> = ["Game Boy only. Other systems use their own colours.","Remap keys, controller buttons and turbo for each system.","Press M during play to cycle volume.","Add .gb, .gbc, .gba, .z64, .v64, .n64, .neo, .nes, .sms, .gg, .md, .32x, .pce, .sfc, .smc, .cue, .chd, .iso, .zip and .7z files.","Scan the Games folder for new cartridges.","Browse your own library with read-only access.","Show or hide the seventeen built-in demo games.",upgradeSubtitle(a.upgrade)]
+  let actions:Vec<str> = [theme(a.pal),"Customize   F6","${a.volume}%","Open folder","Refresh","Manage",if demosHidden(a) {"Hidden"} else {"Shown"},upgradeAction(a.upgrade)]
+  if key==40 || (edge&2)!=0 {a.focus=(a.focus+1)%8}
+  if key==38 || (edge&1)!=0 {a.focus=(a.focus+7)%8}
+  for j in 0..8 {
+   let y=82+j.to_i32()*74
    let on=a.focus==j.to_i32()
-   box(d,x,y,w,68,18,0x1b1c27)
-   label(d,x+20,y+8,18,0xfafafe,names[j])
-   label(d,x+20,y+37,15,0xadaec3,sub[j])
-   if btn(p,x+w-185,y+15,165,actions[j],on) || (on && (key==13 || (edge&4096)!=0)) {
+   box(d,x,y,w,66,18,0x1b1c27)
+   label(d,x+20,y+7,18,0xfafafe,names[j])
+   label(d,x+20,y+36,15,0xadaec3,sub[j])
+   if btn(p,x+w-185,y+14,165,actions[j],on) || (on && (key==13 || (edge&4096)!=0)) {
     a.focus=j.to_i32()
     if j==0 {a.pal=(a.pal+1)%7}
     if j==1 {openRemap(mut a,a.systems[a.sel.to_u64()]);return -1}
@@ -354,9 +354,17 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
     if j==4 {return -3}
     if j==5 {setTab(mut a,TAB_DRIVE)}
     if j==6 {toggleDemos(mut a)}
+    if j==7 {
+     if a.upgrade.phase==UPGRADE_AVAILABLE {startUpgradeDownload(mut a.upgrade,a.exePath)}
+     else if a.upgrade.phase==UPGRADE_DOWNLOADING {cancelUpgrade(mut a.upgrade);toast(mut a,"Update download cancelled.")}
+     else if a.upgrade.phase==UPGRADE_READY {
+      if installUpgrade(mut a.upgrade,a.exePath) {a.quit=true;return -1}
+      else if !a.upgrade.note.is_empty() {toast(mut a,a.upgrade.note.clone())}
+     } else if a.upgrade.phase!=UPGRADE_CHECKING {requestUpgradeCheck(mut a.upgrade)}
+    }
    }
   }
-  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     0.21.7.26      Windows x64")
+  label(d,x,h-58,15,0x999cad,"Blood Arcade     /     $APP_VERSION      Windows x64")
   return -1
  }
  if a.details {
@@ -812,12 +820,14 @@ priv fn rewindNote(m:Session)->str {
 priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.tasks.Tasks,std.sys.Fs,std.sys.Env} fails {std.sys.IoError} {
  let path=Vec.filled<u8>(4096,0)
  let home=""
+ let exePath=""
  let n=Win.module(0,mut path,4096)
  if (try std.text.from_utf8_slice(path[0..n.to_u64()])) is .Ok(full) {
   let dir=std.path.parent(full) ?? "."
   let z=std.bytes.of_str("$dir\0")
   let _=Win.cwd(z)
   home=dir.clone()
+  exePath=full.clone()
  }
  let args=std.os.args()
  if !args.is_empty() && (args[0]=="--regress" || args[0]=="--regression-worker") {
@@ -827,10 +837,11 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.task
  if !args.is_empty() && args[0]=="--bench64" {bench64(args)?;return}
  if !args.is_empty() && args[0]=="--accuracy64" {accuracy64(args)?;return}
  if !args.is_empty() && args[0]=="--card-check" {cardCheck()?;return}
+ cleanOldUpgrade(exePath)
  std.sys.Fs.make_dir_all("Games")?
  std.sys.Fs.make_dir_all("Saves")?
  std.sys.Fs.make_dir_all("BIOS")?
- let a=App{names:[],home:home}
+ let a=App{names:[],home:home,exePath:exePath}
  for i in 0..6 {
   let art=poster(i)
   a.hero.push(banner(art))
@@ -867,7 +878,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.task
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.7.26  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.7.27  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -1063,8 +1074,16 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.task
      toast(mut a,"$title is ready to play.")
     }
    }
+   if a.upgrade.busy() {
+    stepUpgrade(mut a.upgrade)
+    if a.upgrade.justReady {
+     a.upgrade.justReady=false
+     toast(mut a,"Blood Arcade ${a.upgrade.remote} is ready to install in Settings.")
+    }
+   }
    if !a.trouble.is_empty() {toast(mut a,std.mem.replace(mut a.trouble,""))}
    let chosen=browseUi(mut a,p,key,edge)
+   if a.quit {break}
    if chosen== -1 {chosen=launchReady(mut a)} else {a.launch=""}
    if a.picking {
     a.picking=false
@@ -1378,6 +1397,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.task
   } else if now-deadline>interval*2 {deadline=now}
  }
  cancelLogin(mut a.cloud)
+ restUpgrade(mut a.upgrade)
  paintFetch(mut glass,mut machine.ultra)
  if a.active>=0 {remember(mut a,mut machine)?}
  keepBattery(mut machine)?

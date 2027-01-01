@@ -235,18 +235,22 @@ priv fn getDisc(mut a:App,n:u64) needs {Net,std.sys.Fs} fails {std.sys.IoError} 
  a.fetch=move f
  toast(mut a,"Downloading ${clip(a.fetch.title,40)}. You can browse meanwhile. Playing a game pauses it.")
 }
-// Progress of a new zip or a download in the sidebar. A click cancels.
+// Progress of a new zip, a Drive download or an app update in the sidebar. A click cancels.
 priv fn fetchBox(mut a:App,p:Pen) needs {Net,Win,std.sys.Fs} {
  let d=p.dc
  let reading=a.reading.busy() || a.unroll.busy
- let all=if a.unroll.busy {a.unroll.whole} else if reading {a.reading.whole} else {a.fetch.whole()}
- let got=if a.unroll.busy {a.unroll.done} else if reading {a.reading.done} else {a.fetch.have()}
+ let updating= !reading && !a.fetch.busy() && a.upgrade.phase==UPGRADE_DOWNLOADING
+ let all=if a.unroll.busy {a.unroll.whole} else if reading {a.reading.whole} else if updating {a.upgrade.total} else {a.fetch.whole()}
+ let got=if a.unroll.busy {a.unroll.done} else if reading {a.reading.done} else if updating {a.upgrade.got} else {a.fetch.have()}
  let over= !reading && hit(p,13,565,179,37)
  box(d,13,565,179,37,12,if over {0x39202d} else {0x20202c})
  let part=if all>0 {got*100/all} else {0}
- label(d,24,569,13,0xffffff,if over {"Cancel download"} else {clip(if reading && a.zips.len()>0 {trimmedTitle(a.zips[0])} else {a.fetch.title},18)})
+ label(d,24,569,13,0xffffff,if over {"Cancel download"} else if updating {"Update ${a.upgrade.remote}"} else {clip(if reading && a.zips.len()>0 {trimmedTitle(a.zips[0])} else {a.fetch.title},18)})
  label(d,155,569,13,0x86e9d1,"$part%")
  box(d,24,591,157,5,4,0x393945)
  if part>0 {box(d,24,591,(157*part/100).to_i32(),5,4,0xff5372)}
- if over && p.click {dropFetch(mut a.fetch);toast(mut a,"Download cancelled.")}
+ if over && p.click {
+  if updating {cancelUpgrade(mut a.upgrade);toast(mut a,"Update download cancelled.")}
+  else {dropFetch(mut a.fetch);toast(mut a,"Download cancelled.")}
+ }
 }
