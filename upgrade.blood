@@ -1,0 +1,403 @@
+namespace orbit
+
+// In-app updater in pure Blood using WinINet (HTTPS) and Win32 atomic replace.
+// Checks public GitHub package.blood for newer versions and downloads the
+// Windows x64 executable from Downloads/Blood Arcade.exe incrementally.
+pub const APP_VERSION:str = "0.21.7.27"
+
+pub const UPGRADE_IDLE:i32 = 0
+pub const UPGRADE_CHECKING:i32 = 1
+pub const UPGRADE_CURRENT:i32 = 2
+pub const UPGRADE_AVAILABLE:i32 = 3
+pub const UPGRADE_DOWNLOADING:i32 = 4
+pub const UPGRADE_READY:i32 = 5
+pub const UPGRADE_ERROR:i32 = 6
+
+priv const UPGRADE_MIN_BYTES:u64 = 1048576
+priv const UPGRADE_MAX_BYTES:u64 = 134217728
+// INTERNET_FLAG_RELOAD | NO_CACHE_WRITE | SECURE | KEEP_CONNECTION | NO_COOKIES
+priv const UPGRADE_HTTP_FLAGS:u32 = 0x84c80000
+
+pub struct Upgrade {
+ phase:i32=0, remote:str="", note:str="", target:str="",
+ got:u64=0, total:u64=0, checkedMagic:bool=false, justReady:bool=false,
+ open:u64=0, host:u64=0, reply:u64=0, tries:u64=0, retry:u64=0
+}
+
+pub fn Upgrade.busy(u:Upgrade)->bool {u.phase==UPGRADE_CHECKING || u.phase==UPGRADE_DOWNLOADING}
+
+pub fn restUpgrade(mut u:Upgrade) needs {Net} {
+ for h in [u.reply,u.host,u.open] {if h!=0 {closeHandle(h)}}
+ u.reply=0
+ u.host=0
+ u.open=0
+}
+
+pub fn cancelUpgrade(mut u:Upgrade) needs {Net,std.sys.Fs} {
+ restUpgrade(mut u)
+ if !u.target.is_empty() {let _=sweepAway(u.target)}
+ u.got=0
+ u.total=0
+ u.checkedMagic=false
+ u.tries=0
+ u.retry=0
+ u.justReady=false
+ if u.phase==UPGRADE_DOWNLOADING || u.phase==UPGRADE_READY {
+  u.phase=if u.remote.is_empty() {UPGRADE_IDLE} else {UPGRADE_AVAILABLE}
+  u.note=""
+ }
+}
+
+pub fn cleanOldUpgrade(exePath:str) needs {std.sys.Fs} {
+ if exePath.is_empty() {return}
+ let _=sweepAway("$exePath.old")
+ let _=sweepAway("$exePath.new")
+}
+
+pub fn parsePackageVersion(text:str)->str {
+ for raw in text.lines() {
+  let i:u64=0
+  while i<raw.len() && (raw.byte(i)==32 || raw.byte(i)==9) {i+=1}
+  let line=raw[i..raw.len()]
+  if !line.starts_with("version:") {continue}
+  let q1=line.len()
+  for j in 8..line.len() {if line.byte(j)==34 {q1=j;break}}
+  if q1>=line.len() {return ""}
+  let q2=line.len()
+  for j in q1+1..line.len() {if line.byte(j)==34 {q2=j;break}}
+  if q2>=line.len() || q2<=q1+1 {return ""}
+  let out=std.bytes.Bytes.new()
+  let digits=false
+  for j in q1+1..q2 {
+   let c=line.byte(j)
+   if c>=48 && c<=57 {digits=true;out.push_byte(c)}
+   else if c==46 || c==43 {out.push_byte(46)}
+   else {return ""}
+  }
+  if !digits {return ""}
+  return out.to_str() ?? ""
+ }
+ ""
+}
+
+pub fn parseVersionParts(v:str)->Vec<u64> {
+ let parts=Vec.new<u64>()
+ if v.is_empty() {return parts}
+ let cur:u64=0
+ let have=false
+ for i in 0..v.len() {
+  let c=v.byte(i)
+  if c>=48 && c<=57 {
+   cur=cur*10+(c-48).to_u64()
+   have=true
+  } else if c==46 || c==43 {
+   if !have {return []}
+   parts.push(cur)
+   cur=0
+   have=false
+  } else {return []}
+ }
+ if !have {return []}
+ parts.push(cur)
+ parts
+}
+
+pub fn versionNewer(remote:str,current:str)->bool {
+ let a=parseVersionParts(remote)
+ let b=parseVersionParts(current)
+ if a.is_empty() || b.is_empty() {return false}
+ let n=if a.len()>b.len() {a.len()} else {b.len()}
+ for i in 0..n {
+  let av=if i<a.len() {a[i]} else {0}
+  let bv=if i<b.len() {b[i]} else {0}
+  if av>bv {return true}
+  if av<bv {return false}
+ }
+ false
+}
+
+pub fn validUpgradeHeader(bytes:Vec<u8>)->bool {
+ bytes.len()>=2 && bytes[0]==0x4d && bytes[1]==0x5a
+}
+
+priv fn fetchPackageText(mut status:u32)->str needs {Net} {
+ status=0
+ let h=Net.open(c"BloodArcade/0.21",0,0,0,0)
+ if h==0 {return ""}
+ defer closeHandle(h)
+ let limit:Vec<u32> = [8000]
+ let _=Net.tune(h,2,limit,4)
+ let _=Net.tune(h,6,limit,4)
+ let host=Net.connect(h,c"raw.githubusercontent.com",443,0,0,3,0,0)
+ if host==0 {return ""}
+ defer closeHandle(host)
+ let url=std.bytes.of_str("/JamesKempDev/Blood-Arcade/main/package.blood\0")
+ let q=Net.request(host,c"GET",url,0,0,0,UPGRADE_HTTP_FLAGS,0)
+ if q==0 {return ""}
+ defer closeHandle(q)
+ if Net.submit(q,[0],0,[0],0)==0 {return ""}
+ let code:Vec<u32> = [0]
+ let size:Vec<u32> = [4]
+ if Net.query(q,0x20000013,mut code,mut size,0)==0 {return ""}
+ status=code[0]
+ if status!=200 {return ""}
+ let buf=Vec.filled<u8>(4096,0)
+ let out=std.bytes.Bytes.new()
+ while out.len()<65536 {
+  if Net.read(q,mut buf,4096,mut size)==0 {return ""}
+  if size[0]==0 {return out.to_str() ?? ""}
+  out.push_bytes(buf[0..size[0].to_u64()])
+ }
+ ""
+}
+
+pub fn requestUpgradeCheck(mut u:Upgrade) needs {Net,std.sys.Fs} {
+ cancelUpgrade(mut u)
+ u.phase=UPGRADE_CHECKING
+ u.note=""
+}
+
+pub fn startUpgradeDownload(mut u:Upgrade,exePath:str) needs {Net,std.sys.Fs} {
+ if exePath.is_empty() {
+  u.phase=UPGRADE_ERROR
+  u.note="Could not locate the running app file."
+  return
+ }
+ restUpgrade(mut u)
+ u.target="$exePath.new"
+ u.got=0
+ u.total=0
+ u.checkedMagic=false
+ u.tries=0
+ u.retry=0
+ u.justReady=false
+ u.note=""
+ if !(try std.sys.Fs.write(u.target,[])).is_ok() {
+  u.phase=UPGRADE_ERROR
+  u.note="Cannot write to the Blood Arcade folder. Check permissions."
+  return
+ }
+ u.phase=UPGRADE_DOWNLOADING
+}
+
+priv fn openUpgradeStream(mut u:Upgrade)->u32 needs {Net} {
+ restUpgrade(mut u)
+ u.open=Net.open(c"BloodArcade/0.21",0,0,0,0)
+ if u.open==0 {return 0}
+ let limit:Vec<u32> = [10000]
+ let _=Net.tune(u.open,2,limit,4)
+ let _=Net.tune(u.open,6,limit,4)
+ u.host=Net.connect(u.open,c"raw.githubusercontent.com",443,0,0,3,0,0)
+ if u.host==0 {return 0}
+ let url=std.bytes.of_str("/JamesKempDev/Blood-Arcade/main/Downloads/Blood%20Arcade.exe\0")
+ u.reply=Net.request(u.host,c"GET",url,0,0,0,UPGRADE_HTTP_FLAGS,0)
+ if u.reply==0 {return 0}
+ let hdr=if u.got>0 {"Range: bytes=${u.got}-\r\n"} else {""}
+ let head=std.bytes.of_str(hdr)
+ if Net.submit(u.reply,head,head.len().to_u32(),[0],0)==0 {return 0}
+ let code:Vec<u32> = [0]
+ let size:Vec<u32> = [4]
+ if Net.query(u.reply,0x20000013,mut code,mut size,0)==0 {return 0}
+ if code[0]==200 {
+  u.got=0
+  u.checkedMagic=false
+  let cl:Vec<u32> = [0]
+  let clSize:Vec<u32> = [4]
+  if Net.query(u.reply,0x20000005,mut cl,mut clSize,0)!=0 && cl[0]>0 {u.total=cl[0].to_u64()}
+ }
+ code[0]
+}
+
+// Advances a pending update check or download for up to ~25 ms without blocking the UI.
+pub fn stepUpgrade(mut u:Upgrade) needs {Net,Win,std.sys.Fs} {
+ if u.phase==UPGRADE_CHECKING {
+  let code:u32=0
+  let text=fetchPackageText(mut code)
+  if code==0 {
+   u.phase=UPGRADE_ERROR
+   u.note="Could not reach GitHub. Check your internet connection."
+   return
+  }
+  if code!=200 {
+   u.phase=UPGRADE_ERROR
+   u.note="GitHub returned HTTP $code while checking for updates."
+   return
+  }
+  let remote=parsePackageVersion(text)
+  if remote.is_empty() {
+   u.phase=UPGRADE_ERROR
+   u.note="Could not read the version number from GitHub."
+   return
+  }
+  u.remote=move remote
+  if versionNewer(u.remote,APP_VERSION) {
+   u.phase=UPGRADE_AVAILABLE
+   u.note=""
+  } else {
+   u.phase=UPGRADE_CURRENT
+   u.note=""
+  }
+  return
+ }
+ if u.phase!=UPGRADE_DOWNLOADING {return}
+ let now=Win.tick()
+ if now<u.retry {return}
+ if u.reply==0 {
+  let code=openUpgradeStream(mut u)
+  if code==200 || code==206 {return}
+  restUpgrade(mut u)
+  if code==404 {
+   let _=sweepAway(u.target)
+   u.phase=UPGRADE_ERROR
+   u.note="Build ${u.remote} is not in Downloads yet (HTTP 404)."
+   return
+  }
+  u.tries+=1
+  u.retry=now+u.tries*2000
+  if u.tries>4 {
+   let _=sweepAway(u.target)
+   u.phase=UPGRADE_ERROR
+   u.note=if code==0 {"Download stopped. Check your internet connection."} else {"Download failed with HTTP $code."}
+  }
+  return
+ }
+ let got=Vec.new<u8>()
+ let buf=Vec.filled<u8>(65536,0)
+ let count:Vec<u32> = [0]
+ let ended=false
+ while got.len()<0x400000 {
+  if Net.read(u.reply,mut buf,65536,mut count)==0 {ended=true;break}
+  let n=count[0].to_u64()
+  if n==0 {ended=true;break}
+  got.push_bytes(buf[0..n])
+  if Win.tick()-now>=25 {break}
+ }
+ if u.got+got.len()>UPGRADE_MAX_BYTES {
+  restUpgrade(mut u)
+  let _=sweepAway(u.target)
+  u.phase=UPGRADE_ERROR
+  u.note="Download exceeded expected size limit."
+  return
+ }
+ if got.len()>0 {
+  if u.got==0 {
+   if !validUpgradeHeader(got) {
+    restUpgrade(mut u)
+    let _=sweepAway(u.target)
+    u.phase=UPGRADE_ERROR
+    u.note="Downloaded file is not a valid Windows executable."
+    return
+   }
+   u.checkedMagic=true
+  }
+  if !storePart(u.target,u.got,got) {
+   restUpgrade(mut u)
+   let _=sweepAway(u.target)
+   u.phase=UPGRADE_ERROR
+   u.note="Could not write the update file. Check disk space."
+   return
+  }
+  u.got+=got.len()
+  u.tries=0
+ }
+ if ended {
+  restUpgrade(mut u)
+  if u.total>0 && u.got<u.total {
+   u.tries+=1
+   u.retry=now+1500
+   if u.tries>4 {
+    let _=sweepAway(u.target)
+    u.phase=UPGRADE_ERROR
+    u.note="Download was cut short. Try again."
+   }
+   return
+  }
+  if !u.checkedMagic || u.got<UPGRADE_MIN_BYTES {
+   let _=sweepAway(u.target)
+   u.phase=UPGRADE_ERROR
+   u.note="Downloaded update looks incomplete. Try again."
+   return
+  }
+  u.phase=UPGRADE_READY
+  u.justReady=true
+ }
+}
+
+pub fn swapUpgradeFiles(exePath:str,stagedPath:str,backupPath:str,minBytes:u64,mut note:str)->bool needs {Win,std.sys.Fs} {
+ let .Ok(fd)=(try std.sys.Fs.open(stagedPath,.Read)) else {
+  note="Downloaded update file is missing."
+  return false
+ }
+ let head=std.sys.Fs.read_exact_at(fd,0,2) ?? []
+ std.sys.Fs.close_quiet(move fd)
+ if !validUpgradeHeader(head) {
+  note="Downloaded update is not a valid executable."
+  return false
+ }
+ if sizeOf(stagedPath)<minBytes {
+  note="Downloaded update is too small."
+  return false
+ }
+ let src=std.bytes.of_str("$exePath\0")
+ let old=std.bytes.of_str("$backupPath\0")
+ let staged=std.bytes.of_str("$stagedPath\0")
+ // MoveFileExA with MOVEFILE_REPLACE_EXISTING (1) works on a running .exe on Windows.
+ if Win.commit(src,old,1)==0 {
+  note="Could not replace the running app file. Check folder permissions."
+  return false
+ }
+ if Win.commit(staged,src,1)==0 {
+  let _=Win.commit(old,src,1)
+  note="Could not move the new version into place."
+  return false
+ }
+ true
+}
+
+pub fn installUpgrade(mut u:Upgrade,exePath:str)->bool needs {Win,std.sys.Fs} {
+ if exePath.is_empty() || u.target.is_empty() {
+  u.phase=UPGRADE_ERROR
+  u.note="Update file path is missing."
+  return false
+ }
+ let note=""
+ if !swapUpgradeFiles(exePath,u.target,"$exePath.old",UPGRADE_MIN_BYTES,mut note) {
+  u.phase=UPGRADE_ERROR
+  u.note=move note
+  return false
+ }
+ let launched=Win.openPath(0,c"open",std.bytes.of_str("$exePath\0"),0,0,1)
+ if launched<=32 {
+  u.phase=UPGRADE_ERROR
+  u.note="Updated, but could not restart automatically. Reopen Blood Arcade."
+  return false
+ }
+ true
+}
+
+pub fn upgradeSubtitle(u:Upgrade)->str {
+ if u.phase==UPGRADE_CHECKING {"Checking GitHub for a newer Windows build..."}
+ else if u.phase==UPGRADE_CURRENT {"Up to date ($APP_VERSION)."}
+ else if u.phase==UPGRADE_AVAILABLE {"Blood Arcade ${u.remote} is available to download."}
+ else if u.phase==UPGRADE_DOWNLOADING {
+  let gotMb=u.got/1048576
+  let gotTenth=(u.got%1048576)*10/1048576
+  if u.total>0 {
+   let pct=u.got*100/u.total
+   let allMb=u.total/1048576
+   let allTenth=(u.total%1048576)*10/1048576
+   "Downloading ${u.remote}... $pct% ($gotMb.$gotTenth / $allMb.$allTenth MB)"
+  } else {"Downloading ${u.remote}... $gotMb.$gotTenth MB"}
+ }
+ else if u.phase==UPGRADE_READY {"Blood Arcade ${u.remote} is downloaded and ready to install."}
+ else if u.phase==UPGRADE_ERROR {if u.note.is_empty() {"Update check failed. Try again."} else {clip(u.note,74)}}
+ else {"Check GitHub for newer Windows builds."}
+}
+
+pub fn upgradeAction(u:Upgrade)->str {
+ if u.phase==UPGRADE_CHECKING {"Checking..."}
+ else if u.phase==UPGRADE_AVAILABLE {"Download"}
+ else if u.phase==UPGRADE_DOWNLOADING {"Cancel"}
+ else if u.phase==UPGRADE_READY {"Install & restart"}
+ else {"Check now"}
+}

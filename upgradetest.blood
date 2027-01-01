@@ -1,0 +1,86 @@
+namespace orbit
+
+test "package version parser extracts and normalizes package.blood versions" {
+ let sample="package orbit {\n name: \"Blood Arcade\"\n version: \"0.21.7+27\"\n edition: \"2025\"\n}\n"
+ assert parsePackageVersion(sample)=="0.21.7.27"
+ assert parsePackageVersion("  version: \"0.22.0\"\n")=="0.22.0"
+ assert parsePackageVersion("name: \"Blood Arcade\"\n")==""
+ assert parsePackageVersion("version: \"0.21.7-beta\"\n")==""
+ assert parsePackageVersion("version: \"\"\n")==""
+}
+
+test "version comparison orders dotted and plus-separated versions accurately" {
+ assert versionNewer("0.21.7.27","0.21.7.26")
+ assert versionNewer("0.21.7+28","0.21.7.27")
+ assert versionNewer("0.21.8","0.21.7.27")
+ assert versionNewer("0.22.0","0.21.7.99")
+ assert versionNewer("1.0.0","0.99.99.99")
+ assert !versionNewer("0.21.7.27","0.21.7.27")
+ assert !versionNewer("0.21.7.26","0.21.7.27")
+ assert !versionNewer("0.21.7","0.21.7.0")
+ assert !versionNewer("","0.21.7.27")
+ assert !versionNewer("bad","0.21.7.27")
+}
+
+test "upgrade header validation requires Windows PE MZ magic bytes" {
+ assert validUpgradeHeader([0x4d,0x5a,0x90,0x00])
+ assert !validUpgradeHeader([0x7f,0x45,0x4c,0x46])
+ assert !validUpgradeHeader([0x4d])
+ assert !validUpgradeHeader([])
+}
+
+test "upgrade file swap replaces target, backs up previous, and cleans old files" {
+ provide {Win,std.sys.Host} {
+  let dir=std.r#test.TempDir.with_prefix("orbit-upgrade")?
+  let base=dir.path().clone()
+  defer {let _=try std.r#test.TempDir.close(move dir)}
+  let exe="$base\\Blood Arcade.exe"
+  let staged="$exe.new"
+  let backup="$exe.old"
+  let oldBytes:Vec<u8> = [0x4d,0x5a,0x01,0x02,0x03,0x04,0x05,0x06]
+  let newBytes:Vec<u8> = [0x4d,0x5a,0xaa,0xbb,0xcc,0xdd,0xee,0xff]
+  let badBytes:Vec<u8> = [0x3c,0x68,0x74,0x6d,0x6c,0x3e,0x21,0x21]
+  std.sys.Fs.write(exe,oldBytes)?
+  std.sys.Fs.write(staged,badBytes)?
+  let note=""
+  assert !swapUpgradeFiles(exe,staged,backup,8,mut note)
+  assert note.contains("valid executable")
+  // Verify original exe was untouched after rejected header.
+  assert (std.sys.Fs.read(exe)?)[2]==0x01
+  // Reject undersized staged file.
+  std.sys.Fs.write(staged,newBytes)?
+  assert !swapUpgradeFiles(exe,staged,backup,64,mut note)
+  assert note.contains("too small")
+  // Valid swap moves old -> .old and .new -> exe.
+  assert swapUpgradeFiles(exe,staged,backup,8,mut note)
+  let after=std.sys.Fs.read(exe)?
+  let prev=std.sys.Fs.read(backup)?
+  assert after[2]==0xaa && after[7]==0xff
+  assert prev[2]==0x01 && prev[7]==0x06
+  assert !(std.sys.Fs.exists(staged) ?? true)
+  // Startup cleanup removes leftover .old and .new without touching exe.
+  std.sys.Fs.write(staged,newBytes)?
+  cleanOldUpgrade(exe)
+  assert !(std.sys.Fs.exists(backup) ?? true)
+  assert !(std.sys.Fs.exists(staged) ?? true)
+  assert (std.sys.Fs.exists(exe) ?? false)
+ }
+}
+
+test "upgrade UI labels reflect each lifecycle phase" {
+ let u=Upgrade{}
+ assert upgradeAction(u)=="Check now"
+ u.phase=UPGRADE_CHECKING
+ assert upgradeAction(u)=="Checking..."
+ u.phase=UPGRADE_CURRENT
+ assert upgradeSubtitle(u).contains(APP_VERSION)
+ u.phase=UPGRADE_AVAILABLE
+ u.remote="0.21.8"
+ assert upgradeAction(u)=="Download" && upgradeSubtitle(u).contains("0.21.8")
+ u.phase=UPGRADE_DOWNLOADING
+ u.got=2097152
+ u.total=4194304
+ assert upgradeAction(u)=="Cancel" && upgradeSubtitle(u).contains("50%")
+ u.phase=UPGRADE_READY
+ assert upgradeAction(u)=="Install & restart"
+}
