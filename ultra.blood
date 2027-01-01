@@ -10,7 +10,7 @@ pub struct Ultra {
  pc:u64=0,next:u64=0,delay:bool=false,bad:bool=false,opcode:u64=0,
  ticks:u64=0,line:u64=0,frame:u64=0,irq:u64=0,mask:u64=0,pal:bool=false,
  io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
- pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,
+ pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,tone:UTone=UTone{},ears:Vec<i32> = [],
  metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{},
  time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,branch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},lines:ULines=ULines{},texels:Vec<u64> = [],low:u64=0,hidden:Vec<u8> = [],exact:bool=false,queue:Vec<u32> = [],queueDp:UltraDp=UltraDp{},queueDue:bool=false,
  // Choices of the player: how much larger the picture is drawn, and the clock
@@ -147,6 +147,8 @@ priv fn loadUltra(mut s:Ultra,data:Vec<u8>)->bool {
  s.cp[12]=0x34000000;s.cp[15]=0xb22;s.cp[16]=0x7006e463
  s.r[20]=if s.pal {0} else {1};s.r[22]=chip;s.r[29]=ux(0xa4001ff0);s.r[31]=ux(0xa4001550)
  s.ram[0xc0]=s.r[20].to_u32();s.ram[0xc2]=0xb0000000;s.ram[0xc6]=8388608;s.ram[0xfc]=8388608
+ // Sound plays without being switched on, for programs that forget it.
+ s.io[162]=1
  s.io[4]=1;s.io[130]=320;s.io[131]=2;s.io[134]=if s.pal {625} else {525};s.io[137]=0x6c02ec
  s.io[135]=if s.pal {0x150c69} else {0xc15};s.io[136]=if s.pal {0xc6f0c6e} else {0xc150c15}
  piHeader(mut s)
@@ -253,10 +255,11 @@ priv fn uread(s:Ultra,addr:u64)->u64 {
   // With interlace the lowest bit tells which half of the lines is due.
   if a==0x440003c {return lineLook(s)}
   if a==0x4400010 {return if (s.io[128]&64)!=0 {(s.line&1022)|(s.frame&1)} else {s.line}}
-  if a==0x4500004 {return aiRemaining(s)}
   if a==0x4600010 {return (s.io[196]>>32)&1 | (if s.time.io>0 {2} else {0}) | (if s.time.piFault {4} else {0}) | ((s.irq&16)>>1)}
   if a==0x4600000 || a==0x4600004 {return piCursor(s,i&1)}
-  if a==0x450000c {return 0x1100000|(if s.time.ai>0 {0x40000000u64} else {0})|(if s.time.aiMore>0 {0x80000001u64} else {0})}
+  if a==0x450000c {return 0x1100000|((s.io[162]&1)<<25)|(if s.time.ai>0 {0x40000000u64} else {0})|(if s.time.aiMore>0 {0x80000001u64} else {0})}
+  // The other registers of the sound chip only take writes and show its length.
+  if a>=0x4500000 && a<0x4500018 {return aiRemaining(s)}
   if a==0x4800018 {return (if s.time.si==0 {0u64} else if s.time.siWord {2} else {1})|(if s.time.siFault {8u64} else {0})|((s.irq&2)<<11)}
   // One bank after the other is renewed, one with every line.
   if a==0x4700010 {return if (s.io[i]&0x20000)!=0 {(s.io[i]&0xfffeffff)|(((s.time.rowOdd+(s.ticks+uAhead(s)-s.time.rowFrom)/uLine(s))&1)<<16)} else {s.io[i]}}
@@ -280,9 +283,6 @@ priv fn uLine(s:Ultra)->u64 {
 // The sound chip only counts in steps of two: 1520 and 1521 play at the same
 // speed on a console, as Accu64 measured.
 priv fn uDivider(s:Ultra)->u64 {(s.io[164]&16382)+2}
-priv fn uClockRate(s:Ultra)->u64 {
- (if s.pal {49656530u64} else {48681812})*65536/uDivider(s)/32768
-}
 priv fn uwrite(mut s:Ultra,addr:u64,value:u64) {
  let a=uPort(addr&0x1ffffffc)
  let v=value&0xffffffff
@@ -394,7 +394,7 @@ priv fn ultraFrameCrew(mut s:Ultra) needs {std.tasks.Tasks} {
   let cardOn=s.card.on
   let jobs=std.mem.replace(mut s.jobs,[])
   let back=std.sync.Mutex.new(std.mem.replace(mut s.back,LBack{}))
-  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{}))
+  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{on:cardOn}))
   let carded=cardOn
   scope {
    let t=fork {back.with {mut b => if carded {card.with {mut c => cardPack(mut c,mut b,jobs)}} else {largeWorkCrew(mut b,jobs)}}}
@@ -423,7 +423,7 @@ priv fn ultraFrameCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks}
   let cardOn=s.card.on
   let jobs=std.mem.replace(mut s.jobs,[])
   let back=std.sync.Mutex.new(std.mem.replace(mut s.back,LBack{}))
-  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{}))
+  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{on:cardOn}))
   let carded=cardOn
   scope {
    let t=fork {back.with {mut b => if carded {card.with {mut c => cardPack(mut c,mut b,jobs)}} else {largeWorkCrew(mut b,jobs)}}}
@@ -442,6 +442,7 @@ priv fn uRunCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks} {
  let f=uBegin(mut s)
  let _=nativeAble(mut jit.native)
  jit.flush=0
+ jit.spin.live=false
  loop {
   let again=ultraSomeCrewJit(mut s,mut f,mut jit)
   let at=if jit.timing {jitStamp()} else {0}
@@ -493,8 +494,8 @@ priv fn ultraSliceJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit,todo:u64) needs {Ji
  f.fetch.dpBusy=if s.time.dp>0 && !s.time.frozen {2*s.time.dp} else {0}
  f.fetch.cuts=s.pace==4 && (s.io[4]&1)!=0 && s.dpDelay==0 && drawn==0
  let draws=s.time.dp>0 || !f.fetch.cuts
- if jit.cpu.enabled {cpuPrefix(mut s,mut f.fetch,mut jit.cpu,steps)}
- uRun(mut s,mut f.fetch,steps)
+ if jit.cpu.enabled && !jit.spin.live {cpuPrefix(mut s,mut f.fetch,mut jit.cpu,steps)}
+ uRunSpin(mut s,mut f.fetch,mut jit.spin,steps)
  if f.fetch.cuts && f.fetch.ran<steps {n=f.fetch.ran/2;if sp>n {sp=n}}
  s.time.cut=false
  if pi>=0x100000000 {piElapsed(mut s,n)}
@@ -527,7 +528,7 @@ priv fn ultraSomeCrewJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit)->bool needs {Ji
   let todo=(y+1)*cycles/lines-y*cycles/lines
   while f.done<todo && !s.bad {
    if s.queueDue {return true}
-   let span=ultraParSpan(s,f,todo)
+   let span=if jit.spin.live {0} else {ultraParSpan(s,f,todo)}
    // A speculative worker can rebuild the plan even if the CPU rolls back.
    // Preserve the IMEM invalidation before it consumes that signal.
    if span>0 {if jit.native.able {if s.plan.len()!=1024 {jit.native.ready=false}} else {jitBeforeSpan(mut jit,s)}}
@@ -541,13 +542,11 @@ priv fn ultraSomeCrewJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit)->bool needs {Ji
    s.time.restart=false
    s.time.rowOdd=(s.time.rowOdd+(s.ticks-s.time.rowFrom)/uLine(s)+1)&1;s.time.rowFrom=s.ticks
    if f.again<8 {
-    let most=s.samples.len()-s.soundAt
-    let lost=((f.line*cycles/lines+f.done)*32768/46875000)*2
-    s.soundAt+=if lost<most {lost} else {most}
     f.again+=1;f.line=0;f.done=0;continue
    }
    if f.done<todo {continue}
   }
+  aiHear(mut s,s.ticks)
   lineFetch(mut s,y)
   f.done=0;f.line+=1
  }
@@ -653,14 +652,11 @@ priv fn ultraSome(mut s:Ultra,mut f:UPlace)->bool {
    // The refresh of the memory follows the lines.
    s.time.rowOdd=(s.time.rowOdd+(s.ticks-s.time.rowFrom)/uLine(s)+1)&1;s.time.rowFrom=s.ticks
    if f.again<8 {
-    // The player hears one picture's worth, so that much sound falls away.
-    let most=s.samples.len()-s.soundAt
-    let lost=((f.line*cycles/lines+f.done)*32768/46875000)*2
-    s.soundAt+=if lost<most {lost} else {most}
     f.again+=1;f.line=0;f.done=0;continue
    }
    if f.done<todo {continue}
   }
+  aiHear(mut s,s.ticks)
   lineFetch(mut s,y)
   f.done=0;f.line+=1
  }
@@ -691,32 +687,16 @@ priv fn ultraSomeCrew(mut s:Ultra,mut f:UPlace)->bool needs {std.tasks.Tasks} {
    s.time.restart=false
    s.time.rowOdd=(s.time.rowOdd+(s.ticks-s.time.rowFrom)/uLine(s)+1)&1;s.time.rowFrom=s.ticks
    if f.again<8 {
-    let most=s.samples.len()-s.soundAt
-    let lost=((f.line*cycles/lines+f.done)*32768/46875000)*2
-    s.soundAt+=if lost<most {lost} else {most}
     f.again+=1;f.line=0;f.done=0;continue
    }
    if f.done<todo {continue}
   }
+  aiHear(mut s,s.ticks)
   lineFetch(mut s,y)
   f.done=0;f.line+=1
  }
  false
 }
-// The sound of a finished picture.
-priv fn uFinish(mut s:Ultra) {
- s.pcm.clear()
- let rate=if s.pal {50u64} else {60}
- let samples=((s.frame+1)*32768/rate-s.frame*32768/rate)*2
- if s.metrics.dma>0 && s.samples.len()-s.soundAt<samples {s.metrics.shortFrames+=1}
- for _ in 0..samples {
-  if s.soundAt<s.samples.len() {s.pcm.push(s.samples[s.soundAt]);s.soundAt+=1} else {s.pcm.push(0)}
- }
- if s.soundAt==s.samples.len() {s.samples.clear();s.soundAt=0}
- else if s.soundAt>4096 {s.samples=s.samples.slice(s.soundAt,s.samples.len());s.soundAt=0}
- s.frame+=1
-}
-
 @derive(std.Json)
 pub struct UltraMetrics {
  fog:u64=0,clipped:u64=0,filtered:u64=0,embedded:u64=0,skipped:u64=0,last:u64=0,

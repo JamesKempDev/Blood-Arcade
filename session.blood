@@ -364,7 +364,7 @@ pub fn bootRings(mut session:Session,bios:Vec<u8>,move disc:Disc)->bool {
  true
 }
 // Samples of sound for each second.
-pub fn soundRate(s:Session)->u32 {if s.kind==.Psx || s.kind==.Sat {44100} else if s.kind==.Snes {32000} else {32768}}
+pub fn soundRate(s:Session)->u32 {if s.kind==.Psx || s.kind==.Sat {44100} else if s.kind==.Snes {32000} else if s.kind==.N64 {48000} else {32768}}
 pub fn bootAs(mut session:Session,rom:Vec<u8>,system:str)->bool {
  // Trust the cartridge over a stored name where the cartridge can tell.
  let kind=if isNes(rom) {Core.Nes} else {coreOf(system)}

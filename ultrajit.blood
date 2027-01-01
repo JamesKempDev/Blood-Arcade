@@ -27,7 +27,7 @@ priv struct NativePlan {
 pub struct SpJit {
  timing:bool=false,flush:u64=0,output:u64=0,nativeOps:u64=0,fallbackOps:u64=0,
  saved:Vec<NativePlan> = [],hits:u64=0,builds:u64=0,
- cpu:CpuNative=CpuNative{},native:SpNative=SpNative{},
+ cpu:CpuNative=CpuNative{},native:SpNative=SpNative{},spin:USpin=USpin{},
  slab:u64=0,used:u64=0,ready:bool=false,
  code:Vec<u32> = [],entry:Vec<u64> = [],budget:Vec<u64> = []
 }

@@ -302,6 +302,11 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
  }
  uGiveRegs(mut s,r)
  s.pc=pc;s.next=next;s.delay=delay;s.opcode=op
+ uSliceOver(mut c,n)
+}
+// The clocks of the caches count from the next slice on.
+@inline
+priv fn uSliceOver(mut c:UFetch,n:u64) {
  if c.renew<=n {uRenewed(mut c)}
  c.k=if c.k>n {c.k-n} else {0}
  c.renewed=if c.renewed>n {c.renewed-n} else {0}
@@ -310,22 +315,6 @@ priv fn uRun(mut s:Ultra,mut c:UFetch,most:u64) {
  c.quiet=if c.quiet>n {c.quiet-n} else {0}
  c.last=if c.last>n {c.last-n} else {0}
  c.beat=(c.beat+n)%3
-}
-// The last short way back that was taken, and the time then.
-@derive(Copy)
-priv struct URound {at:u64=1,k:u64=0,last:u64=0,queue:u64=0,quiet:u64=0}
-// Does a loop from one place to a branch and the instruction behind it only
-// calculate and read? It has just run, so its lines are here.
-priv fn uDull(c:UFetch,from:u64,at:u64)->bool {
- let p=from
- while p<=at+4 {
-  if p!=at {
-   let m=uMark(c.code[(p>>2)&4095].to_u64())&127
-   if !(m>=8 && m<=15 || m==25 || m>=32 && m<=37 || m==39 || m==55 || m>=64 && m<72 || m==84 || m==86 || m==87 || m>=96) {return false}
-  }
-  p+=4
- }
- true
 }
 @inline
 priv fn uTakeRegs(s:Ultra)->[u64;32] {

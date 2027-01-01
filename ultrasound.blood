@@ -1,0 +1,202 @@
+namespace orbit
+
+// The sound output of the Nintendo 64, heard as the console plays it. Each
+// pair of samples is read from the memory when its turn comes and not when a
+// program hands over its buffer. The player gets 48000 pairs a second, exactly
+// 800 or 960 for a picture, so nothing can run short or pile up in between.
+priv const U_RATE:u64=48000
+// Ticks between two pairs for the player, in sixteenths.
+priv const U_PAIR:u64=15625
+// Pairs of the console that go into one pair for the player.
+priv const U_TAPS:u64=48
+@derive(std.Json)
+pub struct UTone {
+ // Time of the next pair for the player, and if this was ever started.
+ heard:u64=0,live:bool=false,
+ // The buffer that plays: place, pairs, ticks and the pairs taken from it.
+ // next is the place of the one that waits.
+ at:u64=0,pairs:u64=0,total:u64=0,fed:u64=0,next:u64=0,
+ // The last buffer ended where the chip forgets to carry, see aiBegin.
+ carry:bool=false,
+ // The latest pairs, kept twice so that they can be read in one piece.
+ past:Vec<i16> = [],pos:u64=0,
+ // Place between two pairs while nothing plays, and the way to go for each
+ // pair of the player.
+ part:u64=0,step:u64=65536,
+ // The console had nothing to play, and sound waits that has to be made up.
+ dry:bool=false,late:bool=false
+}
+// Weights to find the sound between two samples, for 256 places between them.
+// A cut at 0.92 of half the rate takes away the mirror images of the sound that
+// a rate of 22 or 32 kHz leaves above it.
+priv fn uEars()->Vec<i32> {
+ let out=Vec.with_capacity<i32>(257*U_TAPS)
+ let half=(U_TAPS/2).to_f64()
+ let pi=3.141592653589793
+ for p in 0..257 {
+  let row=Vec.with_capacity<f64>(U_TAPS)
+  let sum=0.0
+  for k in 0..U_TAPS {
+   let x=k.to_f64()-(half-1.0)-p.to_f64()/256.0
+   let a=pi*x*0.92
+   let wave=if x>0.0-0.000001 && x<0.000001 {1.0} else {std.f64.sin(a)/a}
+   let w=0.42+0.5*std.f64.cos(pi*x/half)+0.08*std.f64.cos(2.0*pi*x/half)
+   row.push(wave*w);sum+=wave*w
+  }
+  // Every row adds up to the same, or quiet passages would hiss.
+  let left:i64=32768
+  let most:u64=0
+  let first=out.len()
+  for k in 0..U_TAPS {
+   let v=row[k]*32768.0/sum
+   let n=if v<0.0 {0-(0.5-v).to_i64()} else {(v+0.5).to_i64()}
+   if row[k]>row[most] {most=k}
+   left-=n;out.push(n.to_i32())
+  }
+  out[first+most]=(out[first+most].to_i64()+left).to_i32()
+ }
+ out
+}
+priv fn aiPush(mut t:UTone,left:i16,right:i16) {
+ let p=t.pos*2
+ t.past[p]=left;t.past[p+1]=right
+ t.past[p+2*U_TAPS]=left;t.past[p+2*U_TAPS+1]=right
+ t.pos=if t.pos+1==U_TAPS {0} else {t.pos+1}
+}
+priv fn aiFeed(mut s:Ultra) {
+ let v=uram(s,s.tone.at+4*s.tone.fed)
+ s.tone.fed+=1
+ aiPush(mut s.tone,wide16(v>>16).to_i16(),wide16(v&65535).to_i16())
+}
+// One pair for the player. part is the way from the newest sample to the next.
+priv fn aiMix(mut s:Ultra,part:u64) {
+ let row=(part>>8)*U_TAPS
+ let f=(part&255).to_i64()
+ let first=s.tone.pos*2
+ let left:i64=0
+ let right:i64=0
+ for k in 0..U_TAPS {
+  let a=s.ears[row+k].to_i64()
+  let w=a*256+(s.ears[row+U_TAPS+k].to_i64()-a)*f
+  left+=w*s.tone.past[first+2*k].to_i64()
+  right+=w*s.tone.past[first+2*k+1].to_i64()
+ }
+ s.samples.push(spClamp((left+4194304)>>23).to_i16())
+ s.samples.push(spClamp((right+4194304)>>23).to_i16())
+}
+priv fn aiRuns(s:Ultra)->bool {s.time.ai>0 && (s.io[162]&1)!=0}
+// Everything the player hears before the given tick.
+priv fn aiHear(mut s:Ultra,upto:u64) {
+ if s.ears.is_empty() {s.ears=uEars()}
+ if s.tone.past.is_empty() {s.tone.past=Vec.filled<i16>(4*U_TAPS,0)}
+ if !s.tone.live {s.tone.live=true;s.tone.heard=s.ticks*16}
+ let plays=aiRuns(s) && s.tone.pairs>0
+ let begin=if plays {(s.ticks+s.time.ai-s.tone.total)*16} else {0}
+ while s.tone.heard<upto*16 {
+  let part=s.tone.part
+  if plays && s.tone.heard>=begin {
+   let place=(s.tone.heard-begin)*s.tone.pairs*4096/s.tone.total
+   let i=place>>16
+   part=place&65535
+   if i>=s.tone.pairs {i=s.tone.pairs-1;part=65535}
+   if i+1<s.tone.fed {part=0}
+   while s.tone.fed<=i {aiFeed(mut s)}
+  } else {
+   // No document says what the chip puts out without a buffer. The last
+   // value fades away here, as it does behind the capacitors of the output.
+   part+=if s.tone.step>1048576 {1048576} else {s.tone.step}
+   while part>=65536 {
+    part-=65536
+    let p=2*(s.tone.pos+U_TAPS-1)
+    let l=s.tone.past[p].to_i64()*1023/1024
+    let r=s.tone.past[p+1].to_i64()*1023/1024
+    aiPush(mut s.tone,l.to_i16(),r.to_i16())
+   }
+  }
+  s.tone.part=part
+  aiMix(mut s,part)
+  s.tone.heard+=if s.tone.late {U_PAIR+U_PAIR/256} else {U_PAIR}
+ }
+}
+// A buffer begins. If the one before ended on a border of 8 KB, the chip has
+// forgotten to carry into the upper half of the address and does it now, so
+// that it reads 8 KB further on. The systems of the games know that and give
+// such a buffer an address that is 8 KB lower.
+priv fn aiBegin(mut s:Ultra,at:u64,bytes:u64,ticks:u64) {
+ s.time.ai=ticks;s.time.aiSize=bytes
+ s.tone.at=(at+(if s.tone.carry {8192u64} else {0}))&0xfffff8
+ s.tone.pairs=bytes>>2;s.tone.total=ticks;s.tone.fed=0
+ if bytes>0 {
+  s.tone.carry=((s.tone.at+bytes)&8191)==0
+  s.tone.step=s.tone.pairs*65536*U_PAIR/(16*ticks)
+ }
+ s.irq|=4
+}
+// The sound output holds two buffers. It asks for more as one begins.
+priv fn aiTicks(s:Ultra,bytes:u64)->u64 {
+ let n=(bytes>>2)*uDivider(s)*46875000/(if s.pal {49656530u64} else {48681812})
+ if n==0 {1} else {n}
+}
+priv fn aiElapsed(mut s:Ultra,n:u64) {
+ if !aiRuns(s) {return}
+ if s.time.ai>n {s.time.ai-=n;return}
+ aiHear(mut s,s.ticks+s.time.ai)
+ while s.tone.fed<s.tone.pairs {aiFeed(mut s)}
+ if s.time.aiMore>0 {
+  let more=s.time.aiMore
+  s.time.aiMore=0
+  aiBegin(mut s,s.tone.next,s.time.aiNext,more)
+  s.time.aiNext=0
+ } else {s.time.ai=0;s.time.aiSize=0;s.tone.pairs=0;s.tone.dry=true}
+}
+priv fn aiRemaining(s:Ultra)->u64 {
+ if s.time.ai==0 {return 0}
+ let left=(s.time.ai*(if s.pal {49656530u64} else {48681812})/uDivider(s)/46875000)*4+8
+ (if left>s.time.aiSize {s.time.aiSize} else {left})&0x3fff8
+}
+priv fn uaudio(mut s:Ultra,n:u64) {
+ let at=s.io[160]&0xfffff8
+ let bytes=n&0x3fff8
+ // A third buffer finds no place.
+ if s.time.aiMore>0 {return}
+ if bytes>0 {s.metrics.dma+=1}
+ if s.time.ai>0 {s.time.aiMore=aiTicks(s,bytes);s.time.aiNext=bytes;s.tone.next=at}
+ else if bytes>0 {aiBegin(mut s,at,bytes,aiTicks(s,bytes))}
+ // An empty one is over at once, but the chip reports it.
+ else {s.irq|=4}
+}
+// The sound of a finished picture.
+priv fn uFinish(mut s:Ultra) {
+ s.pcm.clear()
+ if s.tone.dry {s.tone.dry=false;s.metrics.shortFrames+=1}
+ let count:u64=if s.pal {1920} else {1600}
+ for _ in 0..count {
+  if s.soundAt<s.samples.len() {s.pcm.push(s.samples[s.soundAt]);s.soundAt+=1} else {s.pcm.push(0)}
+ }
+ // A game that starts its picture anew makes more sound than one picture
+ // takes. It is made up for by playing a hair faster.
+ let left=s.samples.len()-s.soundAt
+ if left>4*count {s.soundAt=s.samples.len();left=0;s.metrics.overruns+=1}
+ s.tone.late=left>=16
+ if left==0 {s.samples.clear();s.soundAt=0}
+ else if s.soundAt>0 {s.samples=s.samples.slice(s.soundAt,s.samples.len());s.soundAt=0}
+ s.frame+=1
+}
+// Snapshots can be damaged, and older ones have none of this.
+priv fn validTone(s:Ultra)->bool {
+ let t=s.tone
+ (!t.live || (t.heard>=s.ticks*16 && t.heard<=s.ticks*16+16000)) &&
+ (t.past.is_empty() || t.past.len()==4*U_TAPS) && t.pos<U_TAPS && t.part<65536 && t.step<=0xffffffff &&
+ t.at<=0xffffff && t.next<=0xffffff && t.pairs<=65536 && t.fed<=t.pairs && t.total<=1000000000 &&
+ (!t.live || s.time.ai==0 || (s.time.ai<=t.total && s.ticks+s.time.ai>=t.total))
+}
+// What an older version left: its sound was made ahead and at another rate.
+priv fn aiRenew(mut s:Ultra) {
+ if s.tone.live {return}
+ s.samples=[];s.soundAt=0
+ s.io[162]=1
+ if s.time.ai>0 {
+  // The rest of the buffer, as the register still names the one after it.
+  s.tone.total=s.time.ai;s.tone.pairs=0;s.tone.next=s.io[160]&0xfffff8
+ }
+}

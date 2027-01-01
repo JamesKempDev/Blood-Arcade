@@ -1,0 +1,216 @@
+namespace orbit
+
+// Waiting loops of the Nintendo 64's main processor. Many games wait for the
+// next picture by asking for a number in memory again and again, often through
+// a function or two. While such a loop only calculates and reads lines that are
+// in the caches, nothing but an interrupt can end it. It is walked through once
+// on the side, and if it comes back to where it began with the same registers,
+// later turns only work out where in the loop they end. What comes out is the
+// same as from uRun, down to the cycle.
+priv const SPIN_MOST:u64=64
+@derive(Copy)
+priv struct SpinStep {pc:u64=0,next:u64=0,delay:bool=false,held:u64=0,branch:u64=0,op:u64=0,cost:u64=0}
+pub struct USpin {
+ // live: the program stands in the loop, at now.
+ // rest: turns until the next look, more after each one in vain (tired).
+ live:bool=false,now:u64=0,total:u64=0,mark:u64=1,turn:u64=0,rest:u64=0,tired:u64=1,
+ steps:Vec<SpinStep> = [],regs:Vec<u64> = [],skipped:u64=0,found:u64=0
+}
+// The word behind an address if its line is there, without touching anything.
+@inline
+@overflow(wrap)
+priv fn spinWord(c:UFetch,a:u64)->Option<u64> {
+ if (a>>29)!=0x7fffffffc {return .None}
+ let p=a&0x1fffffff
+ if p>=8388608 || !uHere(c,a,p|U_HOT) {return .None}
+ .Some(c.data[(a>>2)&2047].to_u64())
+}
+// Walks from where the program stands until it is there again.
+@overflow(wrap)
+priv fn spinFind(s:Ultra,c:UFetch,mut j:USpin)->bool {
+ j.live=false
+ if !c.timed || (c.mode&62)!=0 || s.time.watched || s.r.len()<32 {return false}
+ let r=uTakeRegs(s)
+ let pc=s.pc
+ let next=s.next
+ let delay=s.delay
+ let held=c.held
+ let branch=s.branch
+ let last=s.opcode
+ j.steps.clear();j.regs.clear();j.total=0
+ while j.steps.len()<SPIN_MOST {
+  if j.steps.len()>0 && pc==s.pc && next==s.next && delay==s.delay && held==c.held && branch==s.branch && last==s.opcode {
+   let same=for i in 0..32 {if r[i]!=s.r[i] {break false}} else {true}
+   if same {j.now=0;j.live=true;j.found+=1;return true}
+  }
+  if (pc>>29)!=0x7fffffffc || (pc&3)!=0 {return false}
+  let p=pc&0x1fffffff
+  if p>=8388608 || c.itag[(pc>>5)&511].to_u64()!=((p&0xfffff000)|1) {return false}
+  let op=c.code[(pc>>2)&4095].to_u64()
+  let mark=uMark(op)
+  let k=mark&127
+  let cost:u64=if held!=0 && uMarked(mark,held) {2} else {1}
+  j.steps.push(SpinStep{pc,next,delay,held,branch,op:last,cost:0})
+  for i in 0..32 {j.regs.push(r[i])}
+  held=0
+  let at=pc
+  let x=r[(op>>21)&31]
+  let t=(op>>16)&31
+  let y=r[t]
+  let d=(op>>11)&31
+  let h=(op>>6)&31
+  let imm=((op<<48).to_i64()>>48).to_u64()
+  pc=next;next=next+4;delay=false
+  let jumps=false
+  let likely=false
+  if k==65 {}
+  else if k==64 {r[d]=wide32(y<<h)}
+  else if k==66 {r[d]=wide32((y&0xffffffff)>>h)}
+  else if k==67 {r[d]=wide32((y.to_i64()>>h.to_i64()).to_u64())}
+  else if k==72 {next=x;delay=true;branch=at}
+  else if k==73 {next=x;delay=true;branch=at;r[d]=pc+4}
+  else if k==97 {r[d]=wide32(x+y)}
+  else if k==99 {r[d]=wide32(x-y)}
+  else if k==100 {r[d]=x&y}
+  else if k==101 {r[d]=x|y}
+  else if k==102 {r[d]=x^y}
+  else if k==103 {r[d]=(x|y)^0xffffffffffffffff}
+  else if k==106 {r[d]=if x.to_i64()<y.to_i64() {1} else {0}}
+  else if k==107 {r[d]=if x<y {1} else {0}}
+  else if k==2 || k==3 {
+   if k==3 {r[31]=pc+4}
+   next=(pc&0xfffffffff0000000)|((op&0x3ffffff)<<2);delay=true;branch=at
+  }
+  else if k>=4 && k<=7 || k>=20 && k<=23 {
+   likely=k>=20
+   let kind=k&3
+   jumps=if kind==0 {x==y} else if kind==1 {x!=y} else if kind==2 {x.to_i64()<=0} else {x.to_i64()>0}
+   if jumps {next=pc+imm*4;delay=true;branch=at}
+   else if likely {pc=next;next=next+4;cost+=1}
+   else {delay=true;branch=at}
+  }
+  else if k==9 {r[t]=wide32(x+imm)}
+  else if k==10 {r[t]=if x.to_i64()<imm.to_i64() {1} else {0}}
+  else if k==11 {r[t]=if x<imm {1} else {0}}
+  else if k==12 {r[t]=x&(op&65535)}
+  else if k==13 {r[t]=x|(op&65535)}
+  else if k==14 {r[t]=x^(op&65535)}
+  else if k==15 {r[t]=wide32(op<<16)}
+  else if k==32 || k==33 || k>=35 && k<=37 || k==39 {
+   let a=x+imm
+   let .Some(w)=spinWord(c,a) else {return false}
+   if k==32 || k==36 {
+    let v=(w>>(24-(a&3)*8))&255
+    r[t]=if k==32 {((v<<56).to_i64()>>56).to_u64()} else {v}
+   } else if k==33 || k==37 {
+    if (a&1)!=0 {return false}
+    let v=(w>>(16-(a&2)*8))&65535
+    r[t]=if k==33 {((v<<48).to_i64()>>48).to_u64()} else {v}
+   } else {
+    if (a&3)!=0 {return false}
+    r[t]=if k==35 {wide32(w)} else {w}
+   }
+   held=t
+  }
+  else {return false}
+  r[0]=0
+  last=op
+  // A branch to itself is known to uRun already.
+  if delay && next==at && pc==at+4 {return false}
+  j.steps[j.steps.len()-1].cost=cost
+  j.total+=cost
+ }
+ false
+}
+// The turn of uRun for a program that stands in such a loop.
+@overflow(wrap)
+priv fn spinSkip(mut s:Ultra,mut c:UFetch,mut j:USpin,most:u64) {
+ if c.k<most {
+  let left=(most-c.k)%j.total
+  let at=j.now
+  while left>0 {
+   let cost=j.steps[at].cost
+   at+=1
+   if at==j.steps.len() {at=0}
+   if cost>=left {c.k=most+cost-left;left=0} else {left-=cost}
+  }
+  if c.k<most {c.k=most}
+  j.now=at
+  let v=j.steps[at]
+  let from=at*32
+  for i in 0..32 {s.r[i]=j.regs[from+i]}
+  s.pc=v.pc;s.next=v.next;s.delay=v.delay;s.branch=v.branch;s.opcode=v.op
+  c.held=v.held;c.overlap=0
+ }
+ c.wait=1;c.ran=most;j.skipped+=1
+ uSliceOver(mut c,most)
+}
+// uRun for the player. Only a program that comes past the same place again
+// is looked at, so others lose nothing.
+@inline
+priv fn uRunSpin(mut s:Ultra,mut c:UFetch,mut j:USpin,most:u64) {
+ if j.live {
+  if s.pc==j.steps[j.now].pc && s.next==j.steps[j.now].next {spinSkip(mut s,mut c,mut j,most);return}
+  j.live=false
+ }
+ uRun(mut s,mut c,most)
+ if j.rest>0 {j.rest-=1;return}
+ if s.pc==j.mark {
+  if spinFind(s,c,mut j) {j.tired=1;return}
+  j.rest=16*j.tired
+  if j.tired<64 {j.tired*=2}
+ }
+ j.turn+=1
+ if (j.turn&15)==0 {j.mark=s.pc}
+}
+
+test "N64 waiting loops are left out without changing anything" {
+ let seed:u64=11
+ let skipped:u64=0
+ for round in 0..40 {
+  let a=costCpu([])
+  // Waits for a number like many games: a function reads it, and a second
+  // word may end the wait as well.
+  let code:Vec<u64> = [0x8e2b0000,0x11600010,0,0x0c001040,0,0x0050082a,0x5420fffa,0x8e2b0000,0x1000ffff,0]
+  for i in 0..code.len() {upoke(mut a,0x4000+4*i,code[i])}
+  let asks:Vec<u64> = [0x3c028001,0x8c420000|(4*(round%5)),[0u64,0x24430001,0x00431821,0x90440003,0x00021900,0x2c450007][round%6],0x03e00008,0]
+  for i in 0..asks.len() {upoke(mut a,0x4100+4*i,asks[i])}
+  // An interrupt by hand: changes the number and goes back.
+  let counts:Vec<u64> = [0x3c1a8001,0x8f5b0000|(4*(round%5)),0x277b0001,0xaf5b0000|(4*(round%5)),0x03400008,0]
+  counts[4]=0x02a00008
+  for i in 0..counts.len() {upoke(mut a,0x4200+4*i,counts[i])}
+  a.r[17]=0xffffffff80010040;upoke(mut a,0x10040,1);a.r[16]=5;upoke(mut a,0x10000+4*(round%5),0)
+  let b=a.clone()
+  let c=uTake(a)
+  let d=uTake(b)
+  c.timed=true;d.timed=true
+  let j=USpin{}
+  for turn in 0..400 {
+   let n=1+ultraDice(mut seed)%400
+   uRun(mut a,mut c,n)
+   uRunSpin(mut b,mut d,mut j,n)
+   assert a.pc==b.pc && a.next==b.next && a.delay==b.delay && a.r==b.r && a.branch==b.branch && a.opcode==b.opcode
+   assert c.k==d.k && c.held==d.held && c.overlap==d.overlap && c.last==d.last && c.queue==d.queue && c.quiet==d.quiet && c.beat==d.beat && c.renewed==d.renewed
+   assert c.itag==d.itag && c.dtag==d.dtag && c.data==d.data
+   if turn%71==70 && !a.delay {
+    a.r[21]=a.pc;b.r[21]=b.pc
+    a.pc=0xffffffff80004200;a.next=a.pc+4;b.pc=a.pc;b.next=a.next
+   }
+  }
+  skipped+=j.skipped
+ }
+ assert skipped>1000
+}
+test "N64 loops that write or come back changed are not left out" {
+ for op in [0xae2c0004u64,0x25ad0001,0x40086000,0x01ad0018] {
+  let a=costCpu([])
+  let code:Vec<u64> = [0x8e2b0000,op,0x1560fffd,0]
+  for i in 0..code.len() {upoke(mut a,0x4000+4*i,code[i])}
+  a.r[17]=0xffffffff80010040;upoke(mut a,0x10040,1)
+  let c=uTake(a)
+  c.timed=true
+  let j=USpin{}
+  for _ in 0..100 {uRunSpin(mut a,mut c,mut j,90)}
+  assert j.found==0 && j.skipped==0
+ }
+}

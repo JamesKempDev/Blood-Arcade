@@ -509,12 +509,6 @@ priv fn uDisplay(mut s:Ultra,at:u64,program:u64) {
   s.dpDelay=0;dpTold(mut s)
  }
 }
-// Task identification is based on the microprogram's own data label.
-priv fn uAudioProgram(s:Ultra,address:u64)->bool {
- let text:Vec<u64> = []
- for i in 0..1024 {text.push(ubyte(s,address+i))}
- uSpot(text,"RSP SW Version")<1024 || uSpot(text,"Audio")<1024 || uSpot(text,"audio")<1024
-}
 priv fn uTask(mut s:Ultra)->bool {
  let kind=s.sp[1008]
  if kind!=1 && kind!=2 {return false}
@@ -533,7 +527,8 @@ priv fn uTask(mut s:Ultra)->bool {
  let program=if kind==1 {uProgram(s,data)} else {9}
  if program<9 {
   s.graphics+=1;xFlush(mut s);uDisplay(mut s,start,program)
- } else if kind==2 && bytes<=65536 && uAudioProgram(s,data) {s.audioTasks+=1;uaList(mut s,start,bytes)}
+ }
+ // Sound is always made by the game's own program.
  else {if kind==2 {s.metrics.audioSp+=1};return false}
  if s.dpDelay==0 {
   s.io[4]|=0x203

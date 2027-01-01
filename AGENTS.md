@@ -2,8 +2,10 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7.34, 1 January 2027)
+## Where things stand (0.21.8.1, 1 January 2027)
 
+- 0.21.8.1 makes FIFA 64 about twice as fast at 200% by general fixes: no needless cuts of a picture at an unused depth address (xParts), Fast GPU also in games that draw every frame, waiting loops of the main processor left out (ultraspin.blood), and the usual pace for the first 100 pictures (uPaced). See the last section of CLAUDE.md.
+- 0.21.8 is the sound release for the Nintendo 64. ultrasound.blood reads each sample from the memory as it plays and gives the player 48,000 a second. The high-level sound shortcut (ultraaudio.blood) is gone. stream.blood follows a curve between samples, for every system. See the last section of CLAUDE.md.
 - 0.21.7.34 fixes flicker with Fast GPU where pictures overlap (World Driver Championship) and starts a game anew if its session stopped before the first picture (Banjo-Tooie).
 - 0.21.7.33 runs whole programs of the Nintendo 64 signal processor as AVX2 machine code (ultranative.blood), has a quick way for ordinary floating point and removes a stall in uRun. Run `--native-check` after changing any of it. See the last section of CLAUDE.md.
 - 0.21.7.32 follows e31a49a. It keeps native RSP plans across task switches, sends less to the graphics card and times the window thread (F3, F12 and `--window64`). See CLAUDE.md for tests and open points.
@@ -132,7 +134,7 @@ A save made in an older version can keep the damage of an old fault. Tell the us
 
 ## Checking Nintendo 64
 
-- The core in ultra.blood starts at the cartridge entry after our own startup routine. ultracpu.blood runs the VR4300 subset, with a quick path in ultrarun.blood. ultrapipe.blood decides the colour of each pixel. ultrasp.blood, ultradp.blood, ultragfx.blood, ultratile.blood, ultraclip.blood, ultrapacket.blood and ultraaudio.blood contain the signal processor, rasterizer and recognised graphics/audio task paths. ultrasave.blood and ultrastate.blood handle persistent storage and snapshots.
+- The core in ultra.blood starts at the cartridge entry after our own startup routine. ultracpu.blood runs the VR4300 subset, with a quick path in ultrarun.blood. ultrapipe.blood decides the colour of each pixel. ultrasp.blood, ultradp.blood, ultragfx.blood, ultratile.blood, ultraclip.blood and ultrapacket.blood contain the signal processor, rasterizer and recognised graphics task paths. ultrasound.blood is the sound output. Sound is always made by the game's own program. ultrasave.blood and ultrastate.blood handle persistent storage and snapshots.
 - Ask for the name, region, symptoms and F12 report. F12 replaces Diagnostics.local.txt beside the app. Its PC trace and device counters help separate startup, interrupt, graphics and sound faults. F8 replays up to 600 frames locally. Request an F5 state only if needed. Ask before borrowing any game.
 - Use the original generated Ion Run cartridge or generated fixtures. Test from a fresh boot and a checkpoint. Never add a game patch. See CLAUDE.md for current limits.
 

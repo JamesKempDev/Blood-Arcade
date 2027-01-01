@@ -18,11 +18,10 @@ pub extern service Wave {
  fn position(h:u64,@ptr mut info:[u32],size:u32)->u32 = "waveOutGetPosition"
  fn time(@ptr mut data:[u64]) = "GetSystemTimeAsFileTime"
 }
-@derive(Copy)
 pub struct Stream {
  handle:u64=0, pool:u64=0, failed:bool=false, rate:u32=0,
  // Blocks sent and blocks finished, and the mean number waiting in 1/256.
- sent:u64=0, done:u64=0, level:i64=1024, lastL:i64=0, lastR:i64=0
+ sent:u64=0, done:u64=0, level:i64=1024, lastL:i64=0, lastR:i64=0, olderL:i64=0, olderR:i64=0
 }
 const BLOCKS:u64=16
 // Blocks kept waiting, one for each picture. They cover a late picture.
@@ -49,8 +48,10 @@ priv fn paced(n:u64,level:i64)->u64 {
  let less=if by>3 {3} else if by<0-3 {0-3} else {by}
  if n<100 {n} else {(n.to_i64()-less).to_u64()}
 }
-// Reads between the samples, starting from the end of the block before.
-priv fn stretched(pcm:Vec<i16>,count:u64,oldL:i64,oldR:i64)->Vec<i64> {
+// Reads between the samples, starting from the end of the block before. A
+// curve through four samples keeps the high notes, where a straight line
+// between two would take some away and let them waver.
+priv fn stretched(pcm:Vec<i16>,count:u64,oldL:i64,oldR:i64,olderL:i64,olderR:i64)->Vec<i64> {
  let n=pcm.len()/2
  let out=Vec.with_capacity<i64>(count*2)
  for j in 0..count {
@@ -58,9 +59,16 @@ priv fn stretched(pcm:Vec<i16>,count:u64,oldL:i64,oldR:i64)->Vec<i64> {
   let i=at/65536
   let f=(at%65536).to_i64()
   for k in 0..2 {
-   let a=if i==0 {if k==0 {oldL} else {oldR}} else {pcm[i*2-2+k].to_i64()}
-   let b=if i<n {pcm[i*2+k].to_i64()} else {a}
-   out.push((a*(65536-f)+b*f)/65536)
+   let old=if k==0 {oldL} else {oldR}
+   let b=if i==0 {old} else {pcm[i*2-2+k].to_i64()}
+   if f==0 || i>=n {out.push(b);continue}
+   let a=if i>1 {pcm[i*2-4+k].to_i64()} else if i==1 {old} else if k==0 {olderL} else {olderR}
+   let c=pcm[i*2+k].to_i64()
+   let d=if i+1<n {pcm[i*2+2+k].to_i64()} else {2*c-b}
+   let x=(3*(b-c)+d-a)*f/65536
+   let y=(2*a-5*b+4*c-d+x)*f/65536
+   let v=b+(c-a+y)*f/131072
+   out.push(if v>32767 {32767} else if v<0-32768 {0-32768} else {v})
   }
  }
  out
@@ -86,17 +94,17 @@ pub fn sendAudio(mut s:Stream,pcm:Vec<i16>,volume:i32) needs {Wave} {
   let quiet=Vec.filled<i64>(pcm.len(),0)
   for _ in 0..CUSHION-1 {sendBlock(mut s,quiet,volume)}
   s.level=CUSHION.to_i64()*256
-  s.lastL=0
-  s.lastR=0
+  s.lastL=0;s.lastR=0;s.olderL=0;s.olderR=0
  } else {
   if waiting>=BLOCKS-1 {return}
   s.level+=((waiting.to_i64()+1)*256-s.level)/32
  }
- let data=stretched(pcm,paced(pcm.len()/2,s.level),s.lastL,s.lastR)
+ let data=stretched(pcm,paced(pcm.len()/2,s.level),s.lastL,s.lastR,s.olderL,s.olderR)
  if waiting==0 {
   // Rise from silence without a click.
   for i in 0..data.len() {if i<256 {data[i]=data[i]*(i/2).to_i64()/128}}
  }
+ if pcm.len()>=4 {s.olderL=pcm[pcm.len()-4].to_i64();s.olderR=pcm[pcm.len()-3].to_i64()}
  s.lastL=pcm[pcm.len()-2].to_i64()
  s.lastR=pcm[pcm.len()-1].to_i64()
  sendBlock(mut s,data,volume)
@@ -112,12 +120,22 @@ test "sound blocks follow the sound card without gaps" {
  let pcm=Vec.new<i16>()
  for i in 0..549 {pcm.push((i*10).to_i16());pcm.push((0-(i*10).to_i64()).to_i16())}
  assert paced(549,1024)==549 && paced(549,2048)==546 && paced(549,0)==552 && paced(50,2048)==50
- let same=stretched(pcm,549,0-10,10)
+ let same=stretched(pcm,549,0-10,10,0-20,20)
  for i in 0..1098 {assert same[i]==pcm[i].to_i64()}
  for count in [546u64,552] {
-  let out=stretched(pcm,count,0-10,10)
+  let out=stretched(pcm,count,0-10,10,0-20,20)
   assert out.len()==count*2 && out[out.len()-2]==5480 && out[out.len()-1]==0-5480
   for i in 1..count {let step=out[i*2]-out[i*2-2];assert step>8 && step<12}
+ }
+ // A high note loses next to nothing on the way.
+ let high=Vec.new<i16>()
+ for i in 0..804 {let v=(16000.0*std.f64.sin((i+2).to_f64()*0.9)).to_i64().to_i16();high.push(v);high.push(v)}
+ let first=(16000.0*std.f64.sin(0.9)).to_i64()
+ let note=stretched(high,801,first,first,0,0)
+ for i in 0..801 {
+  let want=16000.0*std.f64.sin(((i+1).to_f64()*804.0/801.0+1.0)*0.9)
+  let d=note[i*2].to_f64()-want
+  assert d<1000.0 && d>0.0-1000.0
  }
 }
 pub fn frequency()->u64 needs {Wave} {

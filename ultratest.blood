@@ -147,16 +147,6 @@ test "standard N64 graphics task transforms vertices, shades a triangle and inte
  assert uram(s,0x100000+4*(120*320+160))==0x35abffff
  assert uram(s,0x100000)==0
 }
-test "standard audio tasks move and interleave two sample buffers" {
- let s=Ultra{}
- assert loadUltra(mut s,ultraDemo())
- let list:Vec<u64> = [0x08000000,0x00200004,0x04000000,0x90000,0x08000010,0x00200004,0x04000000,0x90004,0x0d000000,0x00000010,0x08000000,0x00200008,0x06000000,0x94000]
- for i in 0..list.len() {upoke(mut s,0x93000+4*i,list[i])}
- upoke(mut s,0x90000,0x1234abcd)
- upoke(mut s,0x90004,0x3456aabb)
- uaList(mut s,0x93000,4*list.len())
- assert uram(s,0x94000)==0x12343456 && uram(s,0x94004)==0xabcdaabb
-}
 test "N64 EEPROM block survives a Joybus write and read" {
  let s=Ultra{}
  assert loadUltra(mut s,ultraDemo())
@@ -475,23 +465,6 @@ test "N64 fog preserves coverage and alpha compare uses the blend threshold" {
  uDisplay(mut s,0x6000,0)
  assert s.dp.commands==2 && s.dp.unknown==0
 }
-test "N64 stereo DMA interpolation carries fractional time through a checkpoint" {
- let s=Ultra{}
- assert loadUltra(mut s,ultraDemo())
- s.io[160]=0x8000;s.io[164]=2970
- upoke(mut s,0x8000,0);upoke(mut s,0x8004,0x4000c000)
- uaudio(mut s,8)
- let at=(2*U_LEAD).to_u64()
- assert s.samples[at-1]==0 && s.samples[at+2]>8000 && s.samples[at+2]<8400 && s.samples[at+3]<0-8000
- let snapshot=ultraPoint(mut s)
- assert validUltra(s,snapshot)
- uaudio(mut s,8)
- let expected=s.samples.clone()
- let phase=s.metrics.phase
- installUltra(mut s,move snapshot)
- uaudio(mut s,8)
- assert s.metrics.phase==phase && s.samples==expected
-}
 test "N64 diagnostics distinguish audio fallback and DMA from graphics work" {
  let s=Session{}
  assert bootAs(mut s,ultraDemo(),"Nintendo 64")
@@ -500,7 +473,7 @@ test "N64 diagnostics distinguish audio fallback and DMA from graphics work" {
  assert !uTask(mut s.ultra)
  assert s.ultra.metrics.audioSp==1 && s.ultra.audioTasks==0
  let text=reportText(Lab{},s)
- assert text.contains("Audio tasks (high-level / SP): 0 / 1")
+ assert text.contains("Audio tasks: 1\nAudio DMA: 0")
  assert text.contains("Pending stereo: 0 ms") && text.contains("Skipped display commands")
 }
 test "N64 RGBA32 tile loads advance by full row stride and honour TMEM offset" {
@@ -1431,35 +1404,6 @@ test "N64 reserved instructions, linked stores and missing coprocessors" {
   if quick==0 {ustep(mut s);assert s.r[2]==0xfffffffff0000001}
   else {let c=uTake(s);uRun(mut s,mut c,3);assert s.r[2]==0xfffffffff0000001 && s.r[6]==102}
  }
-}
-test "N64 sound buffers follow each other and report as one begins" {
- let s=Ultra{}
- assert loadUltra(mut s,ultraDemo())
- upoke(mut s,1024,0x1000ffff);upoke(mut s,1028,0)
- s.io[160]=0x8000;s.io[164]=1520
- assert uread(s,0x450000c)==0x1100000
- // 3200 pairs at 32006 Hz last a tenth of a second, six pictures.
- uwrite(mut s,0x4500004,12800)
- assert s.irq&4==4 && uread(s,0x4500004)==12800 && uread(s,0x450000c)==0x41100000
- uwrite(mut s,0x450000c,0)
- uwrite(mut s,0x4500004,12800)
- assert s.irq&4==0 && uread(s,0x450000c)==0xc1100001
- // A third one finds no place and changes nothing.
- let kept=s.samples.len()
- uwrite(mut s,0x4500004,12800)
- assert s.samples.len()==kept && s.metrics.dma==2
- let seen:u64=0
- for i in 0..12 {
-  ultraFrame(mut s)
-  if (s.irq&4)!=0 {seen+=1;assert i==5 || i==6;uwrite(mut s,0x450000c,0)}
- }
- assert seen==1 && s.time.ai<20000 && s.metrics.shortFrames==0
- // Steady feeding neither runs dry nor piles up.
- for i in 0..600 {
-  ultraFrame(mut s)
-  if i%2==0 {uwrite(mut s,0x4500004,4264)}
- }
- assert s.metrics.overruns==0 && s.metrics.shortFrames<3 && aiLead(s)<1200
 }
 test "N64 controller answers and signal processor transfers take their time" {
  let s=Ultra{}

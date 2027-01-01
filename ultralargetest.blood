@@ -264,7 +264,10 @@ test "extras of a Nintendo 64 game start switched off" {
  e.fine=3;e.pace=6
  keepExtra(mut all,e)
  chooseUltra(mut u,PadChoice{},extraFor(all,"game"))
- assert u.fine==3 && u.pace==6 && u.exact
+ assert u.fine==3 && u.pace==4 && u.exact
+ u.frame=100
+ chooseUltra(mut u,PadChoice{},extraFor(all,"game"))
+ assert u.pace==6
  assert extraFor(all,"other").fine==0 && extraFor([Extra{key:"game",fine:9}],"game").fine==0
  e.fine=0;e.pace=0
  keepExtra(mut all,e)

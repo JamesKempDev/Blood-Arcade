@@ -66,10 +66,15 @@ pub fn keepExtra(mut all:Vec<Extra>,e:Extra) {
  if e.fine!=0 || e.pace!=0 || e.fastGpu {rest.push(e.clone())}
  all=move rest
 }
+// Some games count on the console's own pace while they start their parts one
+// after another, and never draw anything if that goes faster. So a faster
+// processor only begins after about two seconds.
+priv const U_SETTLED:u64 = 100
+priv fn uPaced(pace:u64,frame:u64)->u64 {if frame<U_SETTLED {4} else {pace}}
 // Higher resolution needs the exact route, as only that draws twice.
 pub fn chooseUltra(mut u:Ultra,p:PadChoice,e:Extra) {
  u.fine=if e.fine>1 {e.fine} else {1}
- u.pace=if e.pace>4 {e.pace} else {4}
+ u.pace=uPaced(if e.pace>4 {e.pace} else {4},u.frame)
  u.exact=p.tap==1 || u.fine>1
  u.fastGpu=e.fastGpu && u.fine>1
  if u.fine<2 {largeForget(mut u)}

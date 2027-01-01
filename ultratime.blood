@@ -38,8 +38,6 @@ pub struct UltraTimes {
  piLoads:bool=false,piHalf:bool=false,piShort:bool=false,restart:bool=false,rowOdd:u64=0,rowFrom:u64=0,place:u64=0,watched:bool=false,piFault:bool=false,io:u64=0,ioWord:u64=0,
  ai:u64=0,aiSize:u64=0,aiMore:u64=0,aiNext:u64=0
 }
-// Sound that waits for the host beside the buffers of the console.
-priv const U_LEAD:i64=610
 priv fn uSooner(n:u64,left:u64)->u64 {if left>0 && left<n {left} else {n}}
 priv fn uTimes(v:UltraTimes)->bool {
  v.skew>=0-1000 && v.skew<=1000 && v.si<=10000000 && v.siRam<=0xffffff && v.siDone<=8 && v.dp<=3000000 && v.sp<=1000000 && v.ai<=1000000000 && v.aiMore<=1000000000 && v.aiSize<=0x3fff8 && v.aiNext<=0x3fff8 && v.lists.len()==v.ends.len() && v.lists.len()<=4096 && v.syncs.len()<=4096 && v.asked>=v.dp && v.place<=625 && v.rowOdd<2 && v.piLeft<=0x1000002 && v.piDone<=0x1000002 && v.piTo<=0xffffff && v.piFrom<=0xffffffff && v.piSkip<8 && v.piNow<=0xffffff && v.piRest<4 && v.piAt<=0xffffff && v.io<=0xffffff && v.ioWord<=0xffffffff
@@ -372,69 +370,6 @@ priv fn dpMove(mut s:Ultra,was:u64) {
  for i in 0..s.time.ends.len() {if s.time.ends[i]==was || s.time.ends[i]>now {s.time.ends[i]=now}}
  if s.time.turn==was || s.time.turn>now {s.time.turn=now}
 }
-// The sound output holds two buffers. It asks for more as one begins.
-priv fn aiTicks(s:Ultra,bytes:u64)->u64 {
- (bytes>>2)*uDivider(s)*46875000/(if s.pal {49656530u64} else {48681812})
-}
-priv fn aiElapsed(mut s:Ultra,n:u64) {
- if s.time.ai==0 {return}
- if s.time.ai>n {s.time.ai-=n;return}
- s.time.ai=s.time.aiMore;s.time.aiSize=s.time.aiNext
- s.time.aiMore=0;s.time.aiNext=0
- if s.time.ai>0 {s.irq|=4}
-}
-priv fn aiRemaining(s:Ultra)->u64 {
- if s.time.ai==0 {return 0}
- let left=(s.time.ai*(if s.pal {49656530u64} else {48681812})/uDivider(s)/46875000)*4+8
- (if left>s.time.aiSize {s.time.aiSize} else {left})&0x3fff8
-}
-// Pairs that wait for the host beyond what the console has yet to play.
-priv fn aiLead(s:Ultra)->i64 {
- let lines=if s.pal {625u64} else {525}
- let each=if s.pal {655u64} else {546}
- let ahead=(s.time.ai+s.time.aiMore)*32768/46875000+s.time.place*each/lines
- ((s.samples.len()-s.soundAt)/2).to_i64()-ahead.to_i64()
-}
-priv fn uaudio(mut s:Ultra,n:u64) {
- let addr=s.io[160]&0x7ffff8
- let bytes=n&0x3fff8
- let count=bytes>>2
- // A third buffer finds no place.
- if count==0 || s.time.aiMore>0 {return}
- let step=uClockRate(s)
- let pos=s.metrics.phase
- s.metrics.dma+=1
- if s.soundAt!=0 {s.samples=s.samples.slice(s.soundAt,s.samples.len());s.soundAt=0}
- let lead=aiLead(s)
- // Output from before a pause or an older snapshot is too late.
- if lead>3000 {
-  let drop=(2*(lead-U_LEAD)).to_u64()
-  s.samples=if drop<s.samples.len() {s.samples.slice(drop,s.samples.len())} else {[]}
-  s.metrics.overruns+=1
- } else if s.time.ai==0 {
-  for _ in 0..(if lead<U_LEAD {if lead<0-U_LEAD {2*U_LEAD} else {U_LEAD-lead}} else {0}) {s.samples.push(0);s.samples.push(0)}
-  if lead<U_LEAD {lead=U_LEAD}
- }
- while (pos>>16)<count && s.samples.len()<65536 {
-  let i=pos>>16
-  let v=uram(s,addr+4*i)
-  let next=if i+1<count {uram(s,addr+4*i+4)} else {v}
-  let f=(pos&65535).to_i64()
-  let left=wide16(v>>16)*(65536-f)+wide16(next>>16)*f
-  let right=wide16(v&65535)*(65536-f)+wide16(next&65535)*f
-  s.samples.push((left>>16).to_i16());s.samples.push((right>>16).to_i16())
-  pos+=step
- }
- if pos>=count*65536 {s.metrics.phase=pos-count*65536}
- else {s.metrics.overruns+=1;s.metrics.phase=0}
- // A hair longer or shorter keeps the two clocks together.
- let ticks=aiTicks(s,bytes)
- if lead>U_LEAD+200 {ticks+=ticks>>9} else if lead<U_LEAD-200 {ticks-=ticks>>9}
- if ticks==0 {ticks=1}
- if s.time.ai==0 {s.time.ai=ticks;s.time.aiSize=bytes;s.irq|=4}
- else {s.time.aiMore=ticks;s.time.aiNext=bytes}
-}
-
 // SI deposits each 64-bit read burst in RDRAM. Its row stays open and
 // a following CPU memory request must wait for the write to finish.
 priv fn siBusElapsed(mut s:Ultra,mut c:UFetch,n:u64) {

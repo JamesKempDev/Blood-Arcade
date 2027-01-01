@@ -1,0 +1,184 @@
+namespace orbit
+
+// A console whose processor does nothing.
+priv fn soundSet(divider:u64)->Ultra {
+ let s=Ultra{}
+ let _=loadUltra(mut s,ultraDemo())
+ upoke(mut s,1024,0x1000ffff);upoke(mut s,1028,0)
+ s.io[160]=0x100000;s.io[164]=divider
+ s
+}
+priv fn soundWord(l:f64,r:f64)->u64 {
+ let a=(32768.5+l).to_u64()^0x8000
+ let b=(32768.5+r).to_u64()^0x8000
+ (a<<16)|b
+}
+// Plays count pairs from the memory in buffers of size pairs and returns the
+// left side as the player hears it.
+priv fn soundPlay(mut s:Ultra,count:u64,size:u64,frames:u64)->Vec<i64> {
+ let out=Vec.new<i64>()
+ let at:u64=0
+ for _ in 0..frames {
+  while at<count && s.time.aiMore==0 {
+   uwrite(mut s,0x4500000,0x100000+4*at);uwrite(mut s,0x4500004,4*size);at+=size
+  }
+  ultraFrame(mut s)
+  assert s.pcm.len()==if s.pal {1920u64} else {1600}
+  for i in 0..s.pcm.len()/2 {out.push(s.pcm[2*i].to_i64())}
+ }
+ out
+}
+// The part of a sound that is not the given tone, against the whole, in
+// millionths. Both energies come from fitting one sine and one cosine.
+priv fn soundStray(v:Vec<i64>,from:u64,n:u64,step:f64)->f64 {
+ let a=0.0
+ let b=0.0
+ let all=0.0
+ for i in 0..n {
+  let x=v[from+i].to_f64()
+  let t=step*i.to_f64()
+  a+=x*std.f64.sin(t);b+=x*std.f64.cos(t);all+=x*x
+ }
+ let tone=2.0*(a*a+b*b)/n.to_f64()
+ (all-tone)*1000000.0/all
+}
+test "N64 sound keeps a tone clean across buffers at every usual rate" {
+ // No buffer ends on a border of 8 KB here.
+ // Rates near 22050, 32000, 44100 and 48000, tones up to 9 kHz. Whole turns
+ // in 4800 pairs are multiples of 10 Hz.
+ for divider in [2207u64,1520,1103,1013] {
+  for hz in [440.0f64,3000.0,9000.0] {
+   let s=soundSet(divider)
+   let rate=48681812.0/uDivider(s).to_f64()
+   for i in 0..16384 {
+    let t=2.0*3.141592653589793*hz*i.to_f64()/rate
+    let v=20000.0*std.f64.sin(t)
+    upoke(mut s,0x100000+4*i,soundWord(v,0.0-v))
+   }
+   let heard=soundPlay(mut s,16384,1020,12)
+   assert s.metrics.shortFrames==0 && s.metrics.overruns==0
+   let stray=soundStray(heard,1000,4800,2.0*3.141592653589793*hz/48000.0)
+   // Less than 47 dB below the tone would be heard as roughness.
+   assert stray<20.0
+   let peak:i64=0
+   for i in 1000..5000 {if heard[i]>peak {peak=heard[i]}}
+   assert peak>19500 && peak<20300
+  }
+ }
+}
+test "N64 sound buffers follow each other and report as one begins" {
+ let s=soundSet(1520)
+ assert uread(s,0x450000c)==0x3100000
+ // 3200 pairs at 32006 Hz last a tenth of a second, six pictures.
+ uwrite(mut s,0x4500004,12800)
+ assert s.irq&4==4 && uread(s,0x4500004)==12800 && uread(s,0x4500008)==12800 && uread(s,0x450000c)==0x43100000
+ uwrite(mut s,0x450000c,0)
+ uwrite(mut s,0x4500004,12800)
+ assert s.irq&4==0 && uread(s,0x450000c)==0xc3100001
+ // A third one finds no place and changes nothing.
+ uwrite(mut s,0x4500004,64)
+ assert s.time.aiNext==12800 && s.metrics.dma==2
+ let seen:u64=0
+ for i in 0..12 {
+  ultraFrame(mut s)
+  if (s.irq&4)!=0 {seen+=1;assert i==5 || i==6;uwrite(mut s,0x450000c,0)}
+ }
+ assert seen==1 && s.time.ai<20000 && s.metrics.shortFrames<2
+ // An empty one is over at once and still reported.
+ ultraFrame(mut s)
+ assert s.time.ai==0 && uread(s,0x450000c)==0x3100000
+ uwrite(mut s,0x4500004,0)
+ assert s.irq&4==4 && s.time.ai==0
+ // Switched off, a buffer waits.
+ uwrite(mut s,0x4500008,0)
+ uwrite(mut s,0x4500004,800)
+ let left=s.time.ai
+ for _ in 0..3 {ultraFrame(mut s)}
+ assert s.time.ai==left && uread(s,0x450000c)==0x41100000
+ uwrite(mut s,0x4500008,1)
+ ultraFrame(mut s)
+ assert s.time.ai==0 && uread(s,0x450000c)==0x3100000
+}
+test "N64 sound is read from the memory as it plays" {
+ let s=soundSet(1520)
+ for i in 0..3200 {upoke(mut s,0x100000+4*i,soundWord(1000.0,1000.0))}
+ uwrite(mut s,0x4500004,12800)
+ ultraFrame(mut s)
+ // What is written behind the place that plays is not heard any more, what is
+ // written ahead of it is.
+ for i in 0..400 {upoke(mut s,0x100000+4*i,soundWord(9000.0,9000.0))}
+ for i in 1600..3200 {upoke(mut s,0x100000+4*i,soundWord(5000.0,5000.0))}
+ ultraFrame(mut s)
+ for v in s.pcm {assert v>990 && v<1010}
+ ultraFrame(mut s);ultraFrame(mut s);ultraFrame(mut s)
+ for v in s.pcm {assert v>4990 && v<5010}
+}
+test "N64 sound after a buffer that ends on a border of 8 KB" {
+ // The chip carries late, and the systems of the games take 8 KB off.
+ for ends in [0x102000u64,0x104000,0x101ff8] {
+  let s=soundSet(1520)
+  for i in 0..1024 {
+   upoke(mut s,0x110000+4*i,soundWord(2000.0,2000.0))
+   upoke(mut s,0x112000+4*i,soundWord(7000.0,7000.0))
+  }
+  uwrite(mut s,0x4500000,ends-1024);uwrite(mut s,0x4500004,1024)
+  uwrite(mut s,0x4500000,0x110000);uwrite(mut s,0x4500004,4096)
+  ultraFrame(mut s);ultraFrame(mut s)
+  let want:i16=if ends==0x101ff8 {2000} else {7000}
+  for i in 0..400 {let d=s.pcm[2*i].to_i64()-want.to_i64();assert d>0-10 && d<10}
+ }
+}
+test "N64 sound fades when a game has none ready and comes back without a click" {
+ let s=soundSet(1520)
+ for i in 0..2048 {upoke(mut s,0x100000+4*i,soundWord(8000.0,0.0-8000.0))}
+ uwrite(mut s,0x4500004,2048)
+ let last:i64=0
+ let out=Vec.new<i64>()
+ for f in 0..12 {
+  ultraFrame(mut s)
+  for i in 0..s.pcm.len()/2 {out.push(s.pcm[2*i].to_i64())}
+ }
+ assert s.metrics.shortFrames==1
+ for i in 900..out.len() {
+  let d=out[i]-out[i-1]
+  assert d<=0+1 && d>0-20
+  last=out[i]
+ }
+ assert last>=0 && last<5
+}
+test "N64 sound goes on the same from a snapshot, and takes in older ones" {
+ let s=soundSet(1103)
+ for i in 0..8192 {let v=12000.0*std.f64.sin(i.to_f64()*0.21);upoke(mut s,0x100000+4*i,soundWord(v,v/2.0))}
+ uwrite(mut s,0x4500004,8192)
+ uwrite(mut s,0x4500000,0x102000);uwrite(mut s,0x4500004,16384)
+ ultraFrame(mut s);ultraFrame(mut s)
+ let point=ultraPoint(mut s)
+ assert validUltra(s,point) && point.ears.is_empty() && s.ears.len()==257*U_TAPS
+ let again=s.clone()
+ installUltra(mut again,move point)
+ for _ in 0..6 {
+  ultraFrame(mut s);ultraFrame(mut again)
+  assert s.pcm==again.pcm
+ }
+ let old=ultraPoint(mut s)
+ old.tone=UTone{};old.samples=Vec.filled<i16>(3000,77);old.io[162]=0
+ assert validUltra(s,old)
+ installUltra(mut s,move old)
+ ultraFrame(mut s)
+ assert s.pcm.len()==1600
+ for v in s.pcm {assert v!=77}
+ let bad=ultraPoint(mut s)
+ bad.tone.fed=70000
+ assert !validUltra(s,bad)
+}
+test "N64 sound made beyond a picture is made up for and never piles up" {
+ let s=soundSet(1520)
+ for i in 0..200 {
+  // The picture begins anew in some frames, which makes those longer.
+  if i%50==10 {s.time.restart=true}
+  if s.time.aiMore==0 {uwrite(mut s,0x4500004,4264)}
+  ultraFrame(mut s)
+  assert s.pcm.len()==1600
+ }
+ assert s.metrics.overruns==0 && s.samples.len()-s.soundAt<1600
+}
