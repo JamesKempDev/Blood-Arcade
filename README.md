@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.28 for Windows x64
+# Blood Arcade 0.21.7.29 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. The one exception are three small programs for the graphics card, which draw Nintendo 64 pictures with a higher resolution and have to be in the language of the card (GLSL). Without a suitable card the same work is done in Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 

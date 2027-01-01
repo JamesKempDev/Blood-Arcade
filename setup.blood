@@ -51,7 +51,7 @@ pub fn keepPad(mut all:Vec<PadChoice>,p:PadChoice) {
 // how much larger its picture is drawn, and the clock of the console in
 // quarters of its usual speed. 0 is the console as it was.
 @derive(std.Json)
-pub struct Extra {key:str="",fine:u64=0,pace:u64=0}
+pub struct Extra {key:str="",fine:u64=0,pace:u64=0,fastGpu:bool=false}
 pub fn extraPath()->str {"extra.local.json"}
 pub fn readExtras()->Vec<Extra> needs {std.sys.Fs} {
  std.json.decode<Vec<Extra>>(std.sys.Fs.read_text(extraPath()) ?? "[]") ?? []
@@ -63,7 +63,7 @@ pub fn extraFor(all:Vec<Extra>,key:str)->Extra {
 pub fn keepExtra(mut all:Vec<Extra>,e:Extra) {
  let rest=Vec.new<Extra>()
  for old in all {if old.key!=e.key {rest.push(old.clone())}}
- if e.fine!=0 || e.pace!=0 {rest.push(e.clone())}
+ if e.fine!=0 || e.pace!=0 || e.fastGpu {rest.push(e.clone())}
  all=move rest
 }
 // Higher resolution needs the exact route, as only that draws twice.
@@ -71,6 +71,7 @@ pub fn chooseUltra(mut u:Ultra,p:PadChoice,e:Extra) {
  u.fine=if e.fine>1 {e.fine} else {1}
  u.pace=if e.pace>4 {e.pace} else {4}
  u.exact=p.tap==1 || u.fine>1
+ u.fastGpu=e.fastGpu && u.fine>1
  if u.fine<2 {largeForget(mut u)}
 }
 priv fn wantsThree(a:App)->bool {

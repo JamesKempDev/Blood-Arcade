@@ -621,10 +621,12 @@ priv fn ultraSpanCrew(mut s:Ultra,mut f:UPlace,span:u64)->bool needs {std.tasks.
   s.cp[9]=(s.cp[9]+span)&0xffffffff
   s.ticks+=span;f.done+=span
   f.parSpans+=1
+  f.coolStep=16
   return true
  }
  uRollback(mut s,mut f.fetch,undo)
- f.cool=64
+ f.cool=f.coolStep
+ if f.coolStep<1024 {f.coolStep*=2}
  f.parFallbacks+=1
  false
 }

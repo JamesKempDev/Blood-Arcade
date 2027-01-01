@@ -422,6 +422,32 @@ priv fn xFlushCrew(mut s:Ultra) needs {std.tasks.Tasks} {
  if crew>6 {crew=6}
  xFlushCrewWith(mut s,crew)
 }
+// Advances RDP state/TMEM for a part without 1x CPU pixel rasterisation when
+// the GPU 4x path owns the target and Fast GPU mode is enabled.
+priv fn xSkipPart(ram:Vec<u32>,q:Vec<u32>,p:XPart,mut g:UDraw)->u64 {
+ let dp=p.dp.clone()
+ let at=p.from
+ let cost:u64=0
+ while at<p.to {
+  let a=q[at].to_u64()
+  let b=q[at+1].to_u64()
+  let op=a>>24&63
+  let n=xLength(op)/4
+  if !xDraws(op) {
+   if op==46 {g.primDepth=b}
+   else if op==56 {g.fog=b}
+   else if op==57 {g.blend=b}
+   else if op==60 {g.mux0=a&0xffffff;g.mux1=b}
+   else if op==48 {tPalette(ram,dp,mut g,a,b)}
+   else if op==51 || op==52 {tLoad(ram,dp,mut g,a,b,op==51);g.budget=8000000}
+   else if op==53 {uStale(mut g);let id=(b>>24)&7;g.tiles[id].desc=a;g.tiles[id].flags=b}
+   else if op==50 {uTileSize(mut g,a,b)}
+   dpSet(mut dp,op,a,b)
+  } else {cost+=xSize(dp,q,at)}
+  at+=n
+ }
+ cost
+}
 priv fn xFlushCrewWith(mut s:Ultra,crew:u64) needs {std.tasks.Tasks} {
  s.queueDue=false
  if s.queue.is_empty() {return}
@@ -429,6 +455,10 @@ priv fn xFlushCrewWith(mut s:Ultra,crew:u64) needs {std.tasks.Tasks} {
  let cost:u64=0
  for p in xParts(s) {
   let big=largePart(mut s,p,g)
+  if s.fastGpu && s.card.on && big is .Some(_) {
+   cost+=xSkipPart(s.ram,s.queue,p,mut g)
+   continue
+  }
   let n=if p.pixels<12000 {1u64} else {crew}
   if n<2 {
    let w=xPlayPart(s.ram,s.hidden,s.queue,p,mut g,0,1)

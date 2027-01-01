@@ -16,7 +16,7 @@ pub struct Ultra {
  // Choices of the player: how much larger the picture is drawn, and the clock
  // of the console in quarters of its usual speed. The larger picture itself
  // and its copies of the memory stay out of snapshots.
- fine:u64=1,pace:u64=4,spare:u64=0,
+ fine:u64=1,pace:u64=4,spare:u64=0,fastGpu:bool=false,
  large:Vec<ULarge> = [],jobs:Vec<LJob> = [],back:LBack=LBack{},card:LCard=LCard{},wide:Vec<u32> = [],wideW:u64=0,wideH:u64=0
 }
 priv fn ultraExt(name:str)->bool {name.ends_with(".z64") || name.ends_with(".v64") || name.ends_with(".n64")}
@@ -413,7 +413,128 @@ priv fn uRunCrew(mut s:Ultra) needs {std.tasks.Tasks} {
  xFlushCrew(mut s)
  uGive(mut s,f.fetch);s.time.over=f.fetch.k;s.time.queue=f.fetch.queue
 }
-priv struct UPlace {fetch:UFetch,line:u64=0,done:u64=0,again:u64=0,cool:u64=0,parSpans:u64=0,parFallbacks:u64=0}
+priv fn ultraFrameCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks} {
+ if s.jobs.is_empty() {uRunCrewJit(mut s,mut jit)} else {
+  let cardOn=s.card.on
+  let jobs=std.mem.replace(mut s.jobs,[])
+  let back=std.sync.Mutex.new(std.mem.replace(mut s.back,LBack{}))
+  let card=std.sync.Mutex.new(std.mem.replace(mut s.card,LCard{}))
+  let carded=cardOn
+  scope {
+   let t=fork {back.with {mut b => if carded {card.with {mut c => cardPack(mut c,mut b,jobs)}} else {largeWorkCrew(mut b,jobs)}}}
+   uRunCrewJit(mut s,mut jit)
+   std.tasks.Task.join_ok(move t)
+  }
+  s.back=std.sync.Mutex.into_inner(move back)
+  s.card=std.sync.Mutex.into_inner(move card)
+ }
+ ultraVideoCrew(mut s)
+ uFinish(mut s)
+}
+priv fn uRunCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks} {
+ let f=uBegin(mut s)
+ while ultraSomeCrewJit(mut s,mut f,mut jit) {xFlushCrew(mut s)}
+ xFlushCrew(mut s)
+ uGive(mut s,f.fetch);s.time.over=f.fetch.k;s.time.queue=f.fetch.queue
+}
+priv fn ultraSliceJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit,todo:u64) needs {Jit} {
+ let idle=uWaits(s,f.fetch)
+ let n=if todo-f.done>96 && !idle {96u64} else {todo-f.done}
+ n=uSooner(n,(s.cp[11]+4294967296-s.cp[9])&0xffffffff)
+ if s.dpDelay>0 && s.dpDelay<n {n=s.dpDelay}
+ let pi=s.io[196]
+ if pi>0x100000000 && (pi&0xffffffff)<n {n=pi&0xffffffff}
+ n=uSooner(uSooner(uSooner(n,siNext(s)),s.time.ai),s.time.io)
+ let io=s.time.io>0
+ if s.time.sync {n=uSooner(n,dpNext(s))}
+ if (s.io[4]&1)!=0 || s.dpDelay>0 {n=uSooner(n,s.time.sp)}
+ let si=s.time.si>0
+ let ai=s.time.ai>0
+ let sp=if s.time.sp>0 {n} else {0}
+ let drawn:u64=0
+ if (s.io[4]&1)==0 && s.dpDelay==0 {
+  let left=n
+  while left>0 && (s.io[4]&1)==0 {
+   let under=s.time.sp>0
+   let draws=s.time.dp>0
+   let most=uSooner(left,s.time.sp)
+   let ran=spRunJit(mut s,mut jit,if s.time.sync {uSooner(most,dpNext(s))} else {most})
+   if s.time.sp>0 {spElapsed(mut s,if under {ran} else {1})}
+   sp=if sp>ran {sp-ran} else {0}
+   left-=ran
+   if draws {dpElapsed(mut s,ran)}
+   drawn=n-left
+   if idle && left>0 && ((s.irq&s.mask)!=0 || (s.io[4]&1)!=0) {
+    n-=left;sp=if sp>left {sp-left} else {0};left=0
+   }
+  }
+ }
+ ultraCause(mut s)
+ let steps=2*n
+ if s.pace!=4 {let all=2*n*s.pace+s.spare;s.spare=all&3;steps=all>>2}
+ f.fetch.beat=2*s.ticks%3
+ uRenewals(s,mut f.fetch)
+ f.fetch.spBusy=if s.time.sp>0 {2*s.time.sp} else {0}
+ f.fetch.dpBusy=if s.time.dp>0 && !s.time.frozen {2*s.time.dp} else {0}
+ f.fetch.cuts=s.pace==4 && (s.io[4]&1)!=0 && s.dpDelay==0 && drawn==0
+ let draws=s.time.dp>0 || !f.fetch.cuts
+ uRun(mut s,mut f.fetch,steps)
+ if f.fetch.cuts && f.fetch.ran<steps {n=f.fetch.ran/2;if sp>n {sp=n}}
+ s.time.cut=false
+ if pi>=0x100000000 {piElapsed(mut s,n)}
+ else if s.io[196]>=0x100000000 && n>s.time.piAt {piElapsed(mut s,n-s.time.piAt)}
+ if io {s.time.io=if s.time.io>n {s.time.io-n} else {0}}
+ if si {siElapsed(mut s,n)}
+ if ai {aiElapsed(mut s,n)}
+ if s.time.dp>0 && draws && n>drawn {dpElapsed(mut s,n-drawn)}
+ if sp>0 {spElapsed(mut s,sp)}
+ let distance=(s.cp[11]+4294967296-s.cp[9])&0xffffffff
+ if distance>0 && distance<=n {s.cp[13]|=0x8000}
+ if s.dpDelay>0 {
+  if s.dpDelay<=n {
+   s.dpDelay=0;s.io[4]|=0x203
+   if (s.io[4]&64)!=0 {s.irq|=1}
+   dpTold(mut s)
+  } else {s.dpDelay-=n}
+ }
+ s.cp[9]=(s.cp[9]+n)&0xffffffff;s.ticks+=n;f.done+=n
+}
+priv fn ultraSomeCrewJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit)->bool needs {Jit,std.tasks.Tasks} {
+ let lines=if s.pal {625u64} else {525}
+ let cycles=if s.pal {937500u64} else {781250}
+ while f.line<lines {
+  let y=f.line
+  let shows=(s.io[128]&3)!=0
+  s.line=if shows {y} else {0}
+  s.time.place=y
+  if f.done==0 && shows && y==(s.io[131]&1023) {s.irq|=8}
+  let todo=(y+1)*cycles/lines-y*cycles/lines
+  while f.done<todo && !s.bad {
+   if s.queueDue {return true}
+   let span=ultraParSpan(s,f,todo)
+   if span>0 && ultraSpanCrew(mut s,mut f,span) {continue}
+   if f.cool>0 {f.cool-=1}
+   ultraSliceJit(mut s,mut f,mut jit,todo)
+   if s.time.restart {break}
+  }
+  if s.bad {break}
+  if s.time.restart {
+   s.time.restart=false
+   s.time.rowOdd=(s.time.rowOdd+(s.ticks-s.time.rowFrom)/uLine(s)+1)&1;s.time.rowFrom=s.ticks
+   if f.again<8 {
+    let most=s.samples.len()-s.soundAt
+    let lost=((f.line*cycles/lines+f.done)*32768/46875000)*2
+    s.soundAt+=if lost<most {lost} else {most}
+    f.again+=1;f.line=0;f.done=0;continue
+   }
+   if f.done<todo {continue}
+  }
+  lineFetch(mut s,y)
+  f.done=0;f.line+=1
+ }
+ false
+}
+priv struct UPlace {fetch:UFetch,line:u64=0,done:u64=0,again:u64=0,cool:u64=0,coolStep:u64=16,parSpans:u64=0,parFallbacks:u64=0}
 priv fn uBegin(mut s:Ultra)->UPlace {
  s.transfers=0;s.drawWork=0;s.taskCount=0
  let f=uTake(s)
