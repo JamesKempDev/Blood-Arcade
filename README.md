@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.23 for Windows x64
+# Blood Arcade 0.21.7.24 for Windows x64
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. The one exception are three small programs for the graphics card, which draw Nintendo 64 pictures with a higher resolution and have to be in the language of the card (GLSL). Without a suitable card the same work is done in Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
@@ -167,6 +167,8 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 2. Start with the defaults. Arrows control the D-pad, WASD the stick, X and Z the A and B buttons, Shift the Z trigger, Enter Start and Q / E the shoulders. The number keys 1–4 are C Up, Down, Left and Right. **F6** remaps them. On a controller use the left stick or D-pad, A, B, Start and the left trigger for Z.
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. The EEPROM size is chosen for you, but can be changed. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
+
+**0.21.7.24 event scheduling and SI burst timeline**. Nintendo 64 controller/PIF read transfers now publish their 64-byte replies to memory in eight 8-byte bursts before raising the SI interrupt and advance `SI_DRAM_ADDR` as each burst lands, distinguish immediate-terminator packets from full channel scans, and bound CPU slices by `Compare - Count` even when active. Accu64 `8a194410` stays at 260/260 and `62972f5` improves from 1,148 to 1,156 passed (396 to 388 failed, 0 missing observations). No settings, save formats or graphics shaders changed.
 
 **0.21.7.23 shared bus and instruction-cache timing**. The Nintendo 64 instruction cache and uncached memory reads now track open 2 KiB RDRAM rows, overlap multi-cycle arithmetic with cold instruction fetches, wait for active signal-processor DMA and drawing traffic on the shared RDRAM bus, and distinguish posted write costs between signal-processor memory and 32-bit or 64-bit RDRAM stores. Accu64 `8a194410` stays at 260/260 and `62972f5` improves from 1,137 to 1,148 passed (407 to 396 failed). No settings, save formats or graphics shaders changed.
 

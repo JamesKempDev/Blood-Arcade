@@ -173,3 +173,30 @@ test "N64 a slice of the processor ends when a chip is started" {
  // Filling takes a time for each line and one for its bytes.
  assert dpPlain(2,320)==345+1280*116/100 && dpPlain(1,320)==345+640*116/100
 }
+test "N64 SI read DMA publishes 8-byte bursts before completion and distinguishes immediate terminator" {
+ let s=Ultra{}
+ assert loadUltra(mut s,ultraDemo())
+ // Immediate 0xfe terminator skips channel scan; leading 0x00 skips run the full base scan.
+ s.pif[0]=254
+ assert joyTime(s)==6830
+ s.pif[0]=0;s.pif[1]=0;s.pif[2]=0;s.pif[3]=0;s.pif[4]=254
+ assert joyTime(s)==31500
+ // Seed RDRAM destination with sentinel words and start RD64B.
+ let dst:u64=0x10000
+ for i in 0..16 {upoke(mut s,dst+4*i,0xdeadbeef)}
+ for i in 0..64 {s.pif[i]=if i==0 {254u8} else {(i&255).to_u8()}}
+ uwrite(mut s,0xa4800000,dst)
+ uwrite(mut s,0xa4800004,0x1fc007c0)
+ assert s.time.si==6830 && (s.irq&2)==0
+ // Sentinel stays intact before the first burst window.
+ siElapsed(mut s,4000)
+ assert uram(s,dst)==0xdeadbeef && s.time.siDone==0 && (s.irq&2)==0
+ // Advance to burst 0: first 8 bytes land while last 8 bytes still hold sentinel and MI.SI is clear.
+ let toFirst=siNext(s)
+ siElapsed(mut s,toFirst)
+ assert s.time.siDone==1 && uram(s,dst)!=0xdeadbeef && uram(s,dst+56)==0xdeadbeef
+ assert s.io[224]==dst && (s.irq&2)==0 && s.time.si>0
+ // Advance through burst 7 and final completion.
+ while s.time.si>0 {let step=siNext(s);siElapsed(mut s,step)}
+ assert s.io[224]==dst+56 && uram(s,dst+56)!=0xdeadbeef && (s.irq&2)!=0
+}

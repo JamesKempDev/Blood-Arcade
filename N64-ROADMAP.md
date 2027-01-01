@@ -1,8 +1,27 @@
 # N64 performance and accuracy roadmap
 
-Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). This is the cross-agent plan for work after 0.21.7.20 (a456012). The 0.21.7.21 branch is `perf/accu64-investigation`. The 0.21.7.22 branch is `perf/n64-memory-0.21.7.22`, based on 578f6a0. The 0.21.7.23 branch is `feat/n64-bus-icache-0.21.7.23`, based on b6d4ff7. The next proposed experiment is **0.21.7.24**. Check the current branch and upstream before changing anything. Preserve the old installation and any uncommitted work. Use a separate worktree and keep changes off main until the user requests a merge.
+Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). This is the cross-agent plan for work after 0.21.7.20 (a456012). The 0.21.7.21 branch is `perf/accu64-investigation`. The 0.21.7.22 branch is `perf/n64-memory-0.21.7.22`, based on 578f6a0. The 0.21.7.23 branch is `feat/n64-bus-icache-0.21.7.23`, based on b6d4ff7. The 0.21.7.24 branch is `feat/n64-events-0.21.7.24`, based on bac1109. The next proposed experiment is **0.21.7.25**. Check the current branch and upstream before changing anything. Preserve the old installation and any uncommitted work. Use a separate worktree and keep changes off main until the user requests a merge.
 
 The target is 100% on every applicable default Accu64 test, with the best sustainable frame times we can get on real workloads. Keep all new work in Blood. Ask before adding any shader or other language. The existing graphics card path includes shader code. No test detection in emulation, timing values fitted to IDs, skips to boost scores, game patches, imported cores or changes to guest clock speed. The optional result reader lives outside the emulator.
+
+## 0.21.7.24 event scheduling and SI read burst timeline
+
+Implemented in Blood across `ultratime.blood`, `ultra.blood`, `ultraporttest.blood` and `ultratest.blood`:
+
+- **Progressive 8-burst SI read DMA (`siElapsed`, `siNext`)**: `SI_PIF_ADDR_RD64B` writes eight 8-byte bursts into RDRAM every 220 ticks (`40 + (7 - siDone) * 220` before `MI.SI`), advancing `SI_DRAM_ADDR` (`+0` through `+56`) while `DMA_BUSY` remains set and `MI.SI` clear. `SI_PIF_ADDR_WR64B` updates `SI_DRAM_ADDR` at completion.
+- **Immediate-terminator PIF timing (`joyTime`)**: Packets with `0xfe` at byte 0 skip the channel scan (6,830 ticks), while channel-skip no-wire packets (`0x00...0xfe`) retain the 31,500-tick scan.
+- **Active `Compare - Count` slice bounding (`ultraSome`)**: Every `ultraSome` slice is bounded by CP0 `Compare - Count`, not only idle wait loops.
+
+Validation passed 421/421 Windows release tests (including a new SI 8-burst / immediate-terminator test), `blood check --all-errors`, `blood lint`, and all 16 system demos (120 frames, identical video/audio checksums to 0.21.7.23, including Ion Run exact 600-frame checksums `513848636` / `531867776`). Commercial games, PGO and `--card-check` were not run.
+
+| Revision | Frame | Passed | Failed | Default skips | Exact match / different | Timing in / out | Observed / missing |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8a194410 | 716 | 260 | 0 | 0 | 173 / 0 | 12 / 0 | 74 / 0 |
+| 62972f5 | 10276 | 1156 | 388 | 279 | 936 / 206 | 220 / 182 | 257 / 0 |
+
+Expanded score rose from **74.35% → 74.87%** (+8 net over 0.21.7.23, +19 net over 0.21.7.22):
+- **Fixed (9)**: `282` (cleared last missing observation), `545`, `546` (`si.read.visibility-*`), `552` (`si.read.burst-no-wire`: `29,910` in `[29500..30100]`), `553`, `554`, `557` (`si.read/reset.burst-*`), `997` (`mem.si-load.delta.min`), `4030` (`si.packet-service-grants`).
+- **Regressed vs 0.21.7.23 (1)**: `1158` (had also failed in 0.21.7.22).
 
 ## 0.21.7.23 shared memory bus and instruction-cache timing
 
