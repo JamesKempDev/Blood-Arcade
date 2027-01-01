@@ -746,7 +746,13 @@ priv fn graphicsPanel(mut a:App,m:Session,p:Pen) needs {Win} {
   let more=padFor(a.pads,a.nes.key)
   let extra=extraFor(a.extras,a.nes.key)
   let large=extra.fine>1
-  if settingsButton(p,324,"Exact graphics",if large {"On, needed"} else if more.tap==1 {"On"} else {"Off"}) && !large {
+  let fastCard=large && !a.cardName.is_empty()
+  if fastCard {
+   if settingsButton(p,324,"Fast GPU",if extra.fastGpu {"On"} else {"Off"}) {
+    extra.fastGpu= !extra.fastGpu
+    keepExtra(mut a.extras,extra);a.setupChanged=true
+   }
+  } else if settingsButton(p,324,"Exact graphics",if large {"On, needed"} else if more.tap==1 {"On"} else {"Off"}) && !large {
    more.tap=if more.tap==1 {0} else {1}
    keepPad(mut a.pads,more);a.setupChanged=true
   }
@@ -771,7 +777,7 @@ priv fn graphicsPanel(mut a:App,m:Session,p:Pen) needs {Win} {
   a.fx.grid=0
   a.fx.ghost=0
   if tv {a.fx.tube=0}
-  if m.kind==.N64 {let extra=extraFor(a.extras,a.nes.key);extra.fine=0;keepExtra(mut a.extras,extra);a.setupChanged=true}
+  if m.kind==.N64 {let extra=extraFor(a.extras,a.nes.key);extra.fine=0;extra.fastGpu=false;keepExtra(mut a.extras,extra);a.setupChanged=true}
   if station {a.sharp=4;a.steady=true}
   if super {a.floors=true}
   if mono {a.pal=0} else if !tv {a.fx.correction=0}
@@ -817,7 +823,7 @@ priv fn rewindNote(m:Session)->str {
  if m.history.count==0 {"Start of rewind history"} else {"Rewinding     ${left/10}.${left%10} s left"}
 }
 
-priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.tasks.Tasks,std.sys.Fs,std.sys.Env} fails {std.sys.IoError} {
+priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.tasks.Tasks,std.sys.Fs,std.sys.Env} fails {std.sys.IoError} {
  let path=Vec.filled<u8>(4096,0)
  let home=""
  let exePath=""
@@ -878,7 +884,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.task
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.7.28  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.7.29  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -894,6 +900,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.task
  let xy=Vec.filled<i32>(2,0)
  let pad=Vec.filled<u32>(4,0)
  let machine=Session{}
+ defer jitDrop(mut machine.spJit)
  let repeat=Repeat{}
  let sound=startAudio(32768)
  defer stopAudio(sound)
@@ -1402,7 +1409,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,std.task
  if a.active>=0 {remember(mut a,mut machine)?}
  keepBattery(mut machine)?
 }
-pub fn main() fails {std.sys.IoError} {provide {std.Unsafe} {provide {Win,Gl,Card,Paint,PaintText,Wave,Net,std.sys.Host,std.tasks.PoolTasks} {run()?}}}
+pub fn main() fails {std.sys.IoError} {provide {std.Unsafe} {provide {Win,Gl,Card,Paint,PaintText,Wave,Net,Jit,std.sys.Host,std.tasks.PoolTasks} {run()?}}}
 
 priv fn panelKey(a:App,p:Pen,w:i32,h:i32,tall:i32,fault:bool)->str {
  let hover:i32=if hit(p,889,96,152,38) {21} else if hit(p,733,24,155,38) {11} else if a.graphics && hit(p,754,487,292,38) {17} else if a.settings && hit(p,754,150,292,339) && (p.y-150)%58<49 {12+(p.y-150)/58} else if a.settings && hit(p,754,554,292,38) {16} else if a.setup && hit(p,754,498,292,38) {20} else if hit(p,33,24,125,38) {1} else if hit(p,733,24,334,38) {2}
@@ -1412,7 +1419,7 @@ priv fn panelKey(a:App,p:Pen,w:i32,h:i32,tall:i32,fault:bool)->str {
  else if hit(p,759,538,135,38) {9} else if hit(p,894,538,146,38) {19} else if hit(p,759,350,281,38) {10} else {0}
  let more=padFor(a.pads,a.nes.key)
  let extra=extraFor(a.extras,a.nes.key)
- "${a.lab.recording}/$w/$h/$tall/$hover/${a.active}/${a.paused}/${a.fast}/${a.settings}/${a.graphics}/${a.setup}/${a.nes.gun}/${a.nes.tv}/${more.pad}${more.fm}${more.tap}${extra.fine}${extra.pace}/${a.swapPads}/${a.quickStart}/${a.discBios}/${a.psBios}${a.cardBios}/${a.fastDiscs}/${a.swapOpen}/${a.swapPage}/${a.fx.grid}/${a.fx.ghost}/${a.fx.correction}${a.fx.tube}/${a.sharp}${a.steady}${a.floors}${a.rumble}/${a.card}${a.cardName}/${a.display.boost}/${a.display.scale}/${a.display.overlay}/${a.display.rewind}/${a.rewinding}/${a.pal}/${a.volume}/${a.padded}/${a.saveError}/$fault/${a.status}"
+ "${a.lab.recording}/$w/$h/$tall/$hover/${a.active}/${a.paused}/${a.fast}/${a.settings}/${a.graphics}/${a.setup}/${a.nes.gun}/${a.nes.tv}/${more.pad}${more.fm}${more.tap}${extra.fine}${extra.pace}${extra.fastGpu}/${a.swapPads}/${a.quickStart}/${a.discBios}/${a.psBios}${a.cardBios}/${a.fastDiscs}/${a.swapOpen}/${a.swapPage}/${a.fx.grid}/${a.fx.ghost}/${a.fx.correction}${a.fx.tube}/${a.sharp}${a.steady}${a.floors}${a.rumble}/${a.card}${a.cardName}/${a.display.boost}/${a.display.scale}/${a.display.overlay}/${a.display.rewind}/${a.rewinding}/${a.pal}/${a.volume}/${a.padded}/${a.saveError}/$fault/${a.status}"
 }
 test "player panel refreshes on view, hover and playback changes" {
  let a=App{names:[],active:3}
@@ -1502,7 +1509,7 @@ priv fn focusMark(a:App)->Viewport {
  if !a.steer {return Viewport{x:-9,y:-9,w:0,h:0}}
  menuItems(a.menu.kind)[a.menu.at]
 }
-priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32,mut glass:Glass) needs {Win,Gl,Paint,std.sys.Fs,std.tasks.Tasks} {
+priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32,mut glass:Glass) needs {Win,Gl,Paint,Jit,std.sys.Fs,std.tasks.Tasks} {
  let d=p.dc
  let display=a.settings && !a.graphics && !a.setup
  box(d,0,0,1100,700,0,0x0e0f15)

@@ -260,6 +260,47 @@ test "RSP fast-path LBV, LHV, SHV, odd vector and unaligned LW/SW match spStep" 
  for i in 0..1024 {assert fast.sp[i]==ref.sp[i]}
 }
 
+test "N64 Fast GPU mode queues 4x GPU job and advances RDP state while skipping 1x CPU raster" {
+ let base=Ultra{}
+ assert loadUltra(mut base,ultraDemo())
+ base.exact=true;base.fine=4;base.card.on=true
+ for i in 0..64 {upoke(mut base,0x200000+4*i,((i*37)&0xffff)|(((i*53+7)&0xffff)<<16))}
+ let list:Vec<u64> = [
+  0xff10013f,0x00100000,
+  0xfe000000,0x00180000,
+  0xed000000,(320<<14)|(240<<2),
+  0xef300000,0x00000000,
+  0xf7000000,0xf801f801,
+  0xf6000000|(319<<14)|(239<<2),0,
+  0xfd100000,0x00200000,
+  0xf5100400,0x07000000,
+  0xf3000000,0x0707f000,
+  0xf5100400,0x00000000,
+  0xf2000000,(15<<14)|(15<<2),
+  0xfc121824,0xff33ffff,
+  0xfa000000,0xe06040ff,
+  0xe9000000,0
+ ]
+ for i in 0..list.len() {upoke(mut base,0x300000+4*i,list[i])}
+ let ref=base.clone()
+ ref.io[34]=0x300000
+ dpList(mut ref,0x300000+4*list.len())
+ provide {std.tasks.PoolTasks} {xFlushCrew(mut ref)}
+ let fast=base.clone()
+ fast.fastGpu=true
+ fast.io[34]=0x300000
+ dpList(mut fast,0x300000+4*list.len())
+ provide {std.tasks.PoolTasks} {xFlushCrew(mut fast)}
+ // GPU job must be identical and TMEM/combiner/tile state must match exactly.
+ assert fast.jobs.len()==1 && ref.jobs.len()==1
+ assert fast.jobs[0].q==ref.jobs[0].q
+ assert fast.raw.mux0==ref.raw.mux0 && fast.raw.mux1==ref.raw.mux1
+ for i in 0..8 {assert fast.raw.tiles[i].desc==ref.raw.tiles[i].desc && fast.raw.tiles[i].flags==ref.raw.tiles[i].flags}
+ assert fast.raw.memory==ref.raw.memory
+ // 1x RDRAM framebuffer was skipped (remains zeroed) while ref wrote pixels.
+ assert ref.ram[0x40000]!=0 && fast.ram[0x40000]==0
+}
+
 test "N64 predecoded strip-binned rasteriser matches serial across worker counts 1 to 6" {
  // Build a scene with fill rect, TMEM texture load, textured + shaded triangles
  // spanning multiple 16-line strips with Z-buffer and coverage enabled.

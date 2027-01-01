@@ -4,7 +4,7 @@ namespace orbit
 pub struct Session {
  rate:u64=4194304,period:u64=70224,frames:u64=0,
  history:Timeline<Point> = Timeline<Point>{},
- ultra:Ultra=Ultra{},core:Machine=Machine{mem:[]}, nes:Nes=Nes{}, sega:Sega=Sega{}, mega:Mega=Mega{}, pce:Pce=Pce{}, psx:Psx=Psx{}, snes:Snes=Snes{}, gba:Gba=Gba{}, sat:Saturn=Saturn{}, kind:Core=.Handheld,
+ ultra:Ultra=Ultra{},spJit:SpJit=SpJit{},core:Machine=Machine{mem:[]}, nes:Nes=Nes{}, sega:Sega=Sega{}, mega:Mega=Mega{}, pce:Pce=Pce{}, psx:Psx=Psx{}, snes:Snes=Snes{}, gba:Gba=Gba{}, sat:Saturn=Saturn{}, kind:Core=.Handheld,
  width:i32=160, height:i32=144,
  system:str="Game Boy", fault:bool=false
 }
@@ -529,13 +529,13 @@ pub fn feedSession(mut s:Session) needs {std.sys.Fs} {
 }
 // Like advance, but exact Nintendo 64 graphics may use several processor
 // cores. The result is the same.
-pub fn advanceCrew(mut session:Session,buttons:u64,palette:i32,count:u64) needs {std.tasks.Tasks} {
+pub fn advanceCrew(mut session:Session,buttons:u64,palette:i32,count:u64) needs {Jit,std.tasks.Tasks} {
  if session.kind!=.N64 || !session.ultra.exact {advance(mut session,buttons,palette,count);return}
  for _ in 0..count {
   if session.fault {break}
   rememberFrame(mut session)
   session.ultra.pad=buttons
-  ultraFrameCrew(mut session.ultra)
+  ultraFrameCrewJit(mut session.ultra,mut session.spJit)
   fitPicture(mut session)
   session.frames+=1;session.fault=session.ultra.bad
  }

@@ -155,13 +155,13 @@ priv fn paintAll(mut g:Glass,mut s:Ultra,show:bool) needs {Gl,Paint} {
  for i in 0..packs.len() {
   if packs[i].kind==0 {paintPlane(mut g.painter,packs[i]);continue}
   if packs[i].kind==3 && (!show || i!=last) {continue}
+  let data=std.mem.replace(mut packs[i].data,[])
   let k=packs[i]
   if k.a>=g.painter.planes.len() || k.kind==2 && k.b>=g.painter.planes.len() {continue}
   let c=g.painter.calls
   let plane=g.painter.planes[k.a]
   Paint.one(c[9],g.painter.programs[k.kind-1])
   Paint.bind(c[12],STORE,g.painter.job)
-  let data=k.data.clone()
   if k.kind==1 {data.push(plane.wide.to_u32())}
   Paint.fill(c[14],STORE,(4*data.len()).to_i64(),data,0x88e0)
   Paint.base(c[13],STORE,0,g.painter.job)

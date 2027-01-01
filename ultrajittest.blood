@@ -1,0 +1,68 @@
+namespace orbit
+
+test "RSP native x64 JIT compiles scalar ALU, shifts, DMEM loads/stores, and loops bit-for-bit with spStep" {
+ provide {std.Unsafe} { provide {Jit} {
+  let base=Ultra{}
+  assert loadUltra(mut base,ultraDemo())
+  // Seed DMEM with non-zero pattern.
+  for i in 0..64 {base.sp[i]=((i*0x01020304+0x12345678)&0xffffffff).to_u32()}
+  // Program exercising: LUI, ORI, ADDIU, ADD, SUB, AND, OR, XOR, NOR, SLT, SLTU,
+  // SLL, SRL, SRA, SLLV, SRLV, SRAV, LW/SW (aligned + unaligned), LB/LBU/SB, LH/LHU/SH,
+  // and a backward BNE countdown loop with delay slot.
+  let prog:Vec<u64> = [
+   0x3c018001, // lui r1, 0x8001
+   0x34212345, // ori r1, r1, 0x2345
+   0x2402fff0, // addiu r2, r0, -16
+   0x00221821, // addu r3, r1, r2
+   0x00222023, // subu r4, r1, r2
+   0x00222824, // and r5, r1, r2
+   0x00223025, // or r6, r1, r2
+   0x00223826, // xor r7, r1, r2
+   0x00224027, // nor r8, r1, r2
+   0x0041482a, // slt r9, r2, r1
+   0x0041502b, // sltu r10, r2, r1
+   0x00015940, // sll r11, r1, 5
+   0x00016142, // srl r12, r1, 5
+   0x00016943, // sra r13, r1, 5
+   0x240e0007, // addiu r14, r0, 7
+   0x01c17804, // sllv r15, r1, r14
+   0x01c18006, // srlv r16, r1, r14
+   0x01c18807, // srav r17, r1, r14
+   // DMEM aligned + unaligned word, half, byte loads/stores
+   0x8c010004, // lw r1, 4(r0)
+   0xac010080, // sw r1, 0x80(r0)
+   0x8c020005, // lw r2, 5(r0) (unaligned)
+   0xac020085, // sw r2, 0x85(r0) (unaligned)
+   0x80030006, // lb r3, 6(r0)
+   0x90040006, // lbu r4, 6(r0)
+   0xa0030090, // sb r3, 0x90(r0)
+   0x84050007, // lh r5, 7(r0) (unaligned)
+   0x94060007, // lhu r6, 7(r0) (unaligned)
+   0xa4050093, // sh r5, 0x93(r0) (unaligned)
+   // Backward loop: r18 = 10, sum into r19 in delay slot
+   0x2412000a, // addiu r18, r0, 10
+   0x24130000, // addiu r19, r0, 0
+   // loop (PC = 30*4 = 120):
+   0x2652ffff, // addiu r18, r18, -1
+   0x1640fffe, // bne r18, r0, -2 (back to loop)
+   0x02729821, // addu r19, r19, r18 (delay slot!)
+   0x0000000d  // break
+  ]
+  for i in 0..prog.len() {base.sp[1024+i]=prog[i].to_u32()}
+  base.rsp.pc=0;base.rsp.next=4
+  base.io[4]=0 // RSP running
+  let ref=base.clone()
+  let ranRef=spRun(mut ref,500)
+  let jitState=base.clone()
+  let jit=SpJit{}
+  defer jitDrop(mut jit)
+  let ranJit=spRunJit(mut jitState,mut jit,500)
+  assert ranJit==ranRef
+  assert jitState.rsp.pc==ref.rsp.pc && jitState.rsp.next==ref.rsp.next
+  assert jitState.time.skew==ref.time.skew
+  for i in 0..32 {assert jitState.rsp.r[i]==ref.rsp.r[i]}
+  for i in 0..1024 {assert jitState.sp[i]==ref.sp[i]}
+  // r19 should be 9+8+7+6+5+4+3+2+1+0 = 45
+  assert jitState.rsp.r[19]==45
+ } }
+}
