@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.8.1 for Windows x64
+# Blood Arcade 0.21.9 for Windows x64
 
 If Rogue Squadron stopped during startup on 0.21.7.30, choose **Details → Restart**. A resume or quick save taken during the stall can restore the same waiting state. Keep your existing saves.
 
@@ -169,6 +169,8 @@ Start with **Nintendo 64 → Ion Run**. Steer through the cyan gates using Left 
 2. Start with the defaults. Arrows control the D-pad, WASD the stick, X and Z the A and B buttons, Shift the Z trigger, Enter Start and Q / E the shoulders. The number keys 1–4 are C Up, Down, Left and Right. **F6** remaps them. On a controller use the left stick or D-pad, A, B, Start and the left trigger for Z.
 3. **F7** selects the TV standard, Controller Paks and 4 or 16 Kbit EEPROM. The EEPROM size is chosen for you, but can be changed. Choose the devices the game expects, then use **Details → Restart**. New virtual Paks are blank. Formatting applies only to this game's virtual Pak. SRAM, FlashRAM, EEPROM and two Paks occupy separate parts of the local .sav.
 4. If a game sticks or the display is wrong, press **F12**. Keep the report before testing another game. Note the game, region and last visible screen separately. **F8** shows the readings and records a repeatable input sequence. Use Restart after a fix because a suspended state can preserve the problem.
+
+**0.21.9 native x64 Nintendo 64 main processor and faster signal processor**. The Nintendo 64 main processor (VR4300) now compiles cached `KSEG0` and TLB-mapped `KUSEG` basic blocks directly to Windows x64 machine code in 100% Blood—covering integer arithmetic, shifts, `MULT`/`MULTU`, fast D-cache loads/stores, branches/loops, and SSE2 single/double floating point—with direct block chaining and smart I-cache invalidation. The native AVX2 signal processor also pre-populates side-effect-free SP/DP ports and computes `DPC_CLOCK` inline, cutting port round-trips dramatically. Both Rogue Squadron and Conker's Bad Fur Day reach full 50 Hz speed at 4x resolution and 200% console speed in a plain release build without PGO.
 
 **0.21.8.1 faster waiting, and a Fast GPU that always acts**. Nintendo 64 games that wait for the next picture in a loop, such as FIFA 64, no longer spend your processor's time on it. Games without depth are handed to the graphics card in one piece, and **Fast GPU** now also works in games that draw in every frame. If one game is too heavy for the card, the next one gets it again. **Console speed** above 100% begins about two seconds after a game starts, because some games never get going otherwise.
 

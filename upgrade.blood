@@ -3,7 +3,7 @@ namespace orbit
 // In-app updater in pure Blood using WinINet (HTTPS) and Win32 atomic replace.
 // Checks public GitHub package.blood for newer versions and downloads the
 // Windows x64 executable from Downloads/Blood Arcade.exe incrementally.
-pub const APP_VERSION:str = "0.21.8.1"
+pub const APP_VERSION:str = "0.21.9"
 
 pub const UPGRADE_IDLE:i32 = 0
 pub const UPGRADE_CHECKING:i32 = 1
