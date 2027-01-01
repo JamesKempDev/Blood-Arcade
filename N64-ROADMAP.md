@@ -1,8 +1,17 @@
 # N64 performance and accuracy roadmap
 
-Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). This is the cross-agent plan for work after 0.21.7.20 (a456012). The 0.21.7.21 branch is `perf/accu64-investigation`. The 0.21.7.22 branch is `perf/n64-memory-0.21.7.22`, based on 578f6a0. The 0.21.7.23 branch is `feat/n64-bus-icache-0.21.7.23`, based on b6d4ff7. The 0.21.7.24 branch is `feat/n64-events-0.21.7.24`, based on bac1109. The 0.21.7.25 branch is `perf/n64-multicore-rsp-0.21.7.25`, based on 6695dad. The next proposed experiment is **0.21.7.26**. Check the current branch and upstream before changing anything. Preserve the old installation and any uncommitted work. Use a separate worktree and keep changes off main until the user requests a merge.
+Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). This is the cross-agent plan for work after 0.21.7.20 (a456012). The 0.21.7.21 branch is `perf/accu64-investigation`. The 0.21.7.22 branch is `perf/n64-memory-0.21.7.22`, based on 578f6a0. The 0.21.7.23 branch is `feat/n64-bus-icache-0.21.7.23`, based on b6d4ff7. The 0.21.7.24 branch is `feat/n64-events-0.21.7.24`, based on bac1109. The 0.21.7.25 branch is `perf/n64-multicore-rsp-0.21.7.25`, based on 6695dad. The 0.21.7.26 branch is `perf/n64-parallel-raster-0.21.7.26`, based on f01f917. The next proposed experiment is **0.21.7.27**. Check the current branch and upstream before changing anything. Preserve the old installation and any uncommitted work. Use a separate worktree and keep changes off main until the user requests a merge.
 
 The target is 100% on every applicable default Accu64 test, with the best sustainable frame times we can get on real workloads. Keep all new work in Blood. Ask before adding any shader or other language. The existing graphics card path includes shader code. No test detection in emulation, timing values fitted to IDs, skips to boost scores, game patches, imported cores or changes to guest clock speed. The optional result reader lives outside the emulator.
+
+## 0.21.7.26 parallel rasterisation
+
+Implemented in Blood across `ultracrew.blood`, `ultralarge.blood` and `ultrapartest.blood`:
+
+- **Predecode once and strip-bin (`XPlan`, `xStripMask`, `xPlanPart`)**: Decodes each triangle (`xTriangle`) and 1/2-cycle rectangle (`xRect`) once per `XPart`, computes a 64-bit worker strip bitmask from clipped `[y0, y1)` bounds, and records each worker's last draw index (`last[k]`).
+- **Binned worker execution (`xDrawPlanned`, `xPlayPlanned`, `largeLotWith`)**: Skips thread dispatch when `plan.active <= 1` (single-strip HUDs), skips non-intersecting draws per worker with a bitmask test, borrows predecoded `XShape`s directly, and stops workers `k > 0` after `last[k]` while worker `0` completes state/TMEM updates. Applied to both 1x (`xFlushCrewWith`) and 2x–4x (`largeWorkCrew`).
+
+Validation passed 425/425 Windows release tests (including worker-count sweep `1, 2, 3, 4, 6` and single-strip HUD test), `blood check --all-errors`, `blood lint`, all 16 system demos (120 frames, identical video/audio checksums), Ion Run `--bench64 exact` vs `--bench64 crew` bit-exact checksum parity (`513848636` / `531867776`), RTX 4080 Laptop GPU `--card-check` (40/40 scenes, 0 differing dots), and Accu64 `8a194410` (260/260, frame 716). Commercial games and PGO were not run.
 
 ## 0.21.7.25 multicore RSP
 

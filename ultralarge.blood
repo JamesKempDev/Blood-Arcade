@@ -182,6 +182,9 @@ priv fn largePage(ram:Vec<u32>,mut job:LJob,mut seen:Vec<bool>,from:u64,bytes:u6
 priv fn largeAt(y:u64,crew:u64)->u64 {if crew==1 {y} else {(y>>4)/crew*16+(y&15)}}
 // One worker's share of a job.
 priv fn largeLot(mut l:LLot,ram:Vec<u32>,job:LJob,lot:u64,crew:u64) {
+ largeLotWith(mut l,ram,job,XPlan{},false,lot,crew)
+}
+priv fn largeLotWith(mut l:LLot,ram:Vec<u32>,job:LJob,plan:XPlan,binned:bool,lot:u64,crew:u64) {
  for f in job.fresh {
   let need=f.at+1
   let have=l.planes.len()
@@ -215,7 +218,7 @@ priv fn largeLot(mut l:LLot,ram:Vec<u32>,job:LJob,lot:u64,crew:u64) {
  w.c=std.mem.replace(mut l.planes[p.atC].dots,[])
  w.z=std.mem.replace(mut l.planes[p.atZ].dots,[])
  // Nothing larger is ever read from the memory but textures.
- xDrawList(ram,[],job.q,p,mut w,mut g)
+ if binned {xDrawPlanned(ram,[],job.q,plan,mut w,mut g,false)} else {xDrawList(ram,[],job.q,p,mut w,mut g)}
  l.planes[p.atC].dots=std.mem.replace(mut w.c,[])
  l.planes[p.atZ].dots=std.mem.replace(mut w.z,[])
 }
@@ -251,7 +254,12 @@ priv fn largeWorkCrew(mut b:LBack,jobs:Vec<LJob>) needs {std.tasks.Tasks} {
   largeReady(mut b,job,crew)
   let lots=std.mem.replace(mut b.lots,[])
   let n=lots.len()
-  std.tasks.par_for_chunks_mut(mut lots,1,|i,mut l| largeLot(mut l[0],b.ram,job,i,n))
+  if n>1 && job.p.pixels>0 {
+   let plan=xPlanPart(job.q,job.p,n)
+   std.tasks.par_for_chunks_mut(mut lots,1,|i,mut l| largeLotWith(mut l[0],b.ram,job,plan,true,i,n))
+  } else {
+   std.tasks.par_for_chunks_mut(mut lots,1,|i,mut l| largeLot(mut l[0],b.ram,job,i,n))
+  }
   b.lots=move lots
  }
 }
