@@ -6,6 +6,7 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  let ram=std.mem.replace(mut u.ram,[])
  let audio=std.mem.replace(mut u.pcm,[])
  let texels=std.mem.replace(mut u.texels,[])
+ let ears=std.mem.replace(mut u.ears,[])
  let hidden=std.mem.replace(mut u.hidden,[])
  let plan=std.mem.replace(mut u.plan,[])
  let plans=std.mem.replace(mut u.plans,[])
@@ -28,6 +29,7 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  u.wide=move wide
  u.plan=move plan;u.plans=move plans
  u.texels=move texels
+ u.ears=move ears
  u.hidden=move hidden
  u.rom=move rom;u.pcm=move audio
  // Allocate exactly once for the nonempty pages, including their headers.
@@ -47,7 +49,7 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  state
 }
 priv fn validUltra(u:Ultra,v:Ultra)->bool {
- if !validRaw(v.raw) || !v.texels.is_empty() || !v.hidden.is_empty() || !v.plan.is_empty() || !v.plans.is_empty() || !v.queue.is_empty() || !v.large.is_empty() || !v.jobs.is_empty() || !v.back.ram.is_empty() || !v.back.lots.is_empty() || v.card.on || !v.card.packs.is_empty() || !v.wide.is_empty() || v.wideW!=0 || v.fine<1 || v.fine>4 || v.pace<4 || v.pace>12 || v.spare>3 || v.queueDue || v.low>0xffffffff || !uCacheFits(v.cache) || !uTimes(v.time) || v.ahead!=0 || v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
+ if !validRaw(v.raw) || !v.texels.is_empty() || !v.ears.is_empty() || !validTone(v) || !v.hidden.is_empty() || !v.plan.is_empty() || !v.plans.is_empty() || !v.queue.is_empty() || !v.large.is_empty() || !v.jobs.is_empty() || !v.back.ram.is_empty() || !v.back.lots.is_empty() || v.card.on || !v.card.packs.is_empty() || !v.wide.is_empty() || v.wideW!=0 || v.fine<1 || v.fine>4 || v.pace<4 || v.pace>12 || v.spare>3 || v.queueDue || v.low>0xffffffff || !uCacheFits(v.cache) || !uTimes(v.time) || v.ahead!=0 || v.metrics.phase>100000000 || v.samples.len()%2!=0 || v.soundAt%2!=0 {return false}
  if u.identity!=v.identity || u.name!=v.name || u.pal!=v.pal || v.bad {return false}
  if !v.rom.is_empty() || !v.ram.is_empty() || v.packed.len()%1025!=0 || v.packed.len()>2048*1025 {return false}
  for x in v.rsp.v {if x<0 || x>65535 {return false}}
@@ -78,6 +80,7 @@ priv fn installUltra(mut u:Ultra,move state:Ultra) {
   for i in 0..32 {u.tlb[i*4+1]=ux(u.tlb[i*4+1])}
  }
  u.packed=[];u.dirty=true
+ aiRenew(mut u)
  if !u.time.fresh {uDisarm(mut u)}
  if !u.time.latched {u.time.latched=true;if !u.time.more {u.time.spMem=u.io[0];u.time.spRam=u.io[1]}}
 }

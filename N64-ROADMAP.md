@@ -281,3 +281,7 @@ From e31a49a. Native RSP plans survive task switches, the card gets less work an
 ## 0.21.7.33 checkpoint
 
 Signal processor programs as AVX2 machine code, a quick way for ordinary floating point, and one stall less in uRun. Conker's Bad Fur Day, 1,200 frames from a cold start at 200%, on the cloud build machine: 95th percentile 38.1 ms before and 29.3 after, with the same picture and sound checksums. uRun is now the largest part of a heavy frame.
+
+## 0.21.8 checkpoint
+
+Sound. Samples are read from memory as they play, resampled to 48 kHz with a 48-point filter, and an 8 KB address fault of the real chip is followed. The high-level sound shortcut is gone. The fourth private input that went blank with 424 short frames under 0.21.7.21 and .22 was stopped by the benchmark itself: it never set the large save chip, so the game refused to go on. `--bench64` sets it now. The accuracy score is unchanged at 260/260 and 1,157/1,544 (1158 and 1242 gained, 39 and 778 lost by a hair).
