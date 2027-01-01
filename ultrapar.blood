@@ -1,0 +1,622 @@
+namespace orbit
+
+// Multicore RSP execution on long independent spans. The RSP worker owns an
+// isolated copy of DMEM/IMEM and its register file and stops before any COP0
+// port, DMA, BREAK or slow fallback. The main CPU runs a guarded fast-path
+// span with a compact undo log; if either side hits a hazard, CPU state is
+// rolled back and execution falls back to the exact serial slice path.
+
+priv const PAR_MIN_SPAN:u64=384
+priv const PAR_MAX_UNDO:u64=256
+
+priv struct SpWork {
+ sp:Vec<u32> = [],plan:Vec<u16> = [],rsp:UltraSp=UltraSp{},skew:i64=0,port:bool=false
+}
+
+priv struct CpuUndo {
+ r:[u64;32]=[0;32],fp:[u64;32]=[0;32],hi:u64=0,lo:u64=0,pc:u64=0,next:u64=0,
+ delay:bool=false,opcode:u64=0,branch:u64=0,latch:u64=0,
+ beat:u64=0,k:u64=0,queue:u64=0,quiet:u64=0,rows:[u64;8]=[0;8],last:u64=0,
+ renew:u64=U_NEVER,renewed:u64=0,hold:u64=0,held:u64=0,overlap:u64=0,wait:u64=1,
+ itag:[u32;512]=[0;512],dtag:[u32;512]=[0;512],data:[u32;2048]=[0;2048],
+ ramIdx:Vec<u32> = [],ramVal:Vec<u32> = [],hid0:Vec<u8> = [],hid1:Vec<u8> = []
+}
+
+// Pure-compute RSP worker: identical to spGo, but stops immediately before any
+// COP0 port read/write (43/45), BREAK, or slow fallback so it never touches
+// shared RDRAM, MMIO, or interrupt state.
+@overflow(wrap)
+priv fn spRunPure(mut w:SpWork,n:u64,pace:u64) {
+ let skew=w.skew
+ let step=pace.to_i64()
+ let all=n.to_i64()*step+skew
+ if all<=0 {w.skew=all;w.port=false;return}
+ let end=all
+ let used:i64=0
+ let count:u64=0
+ let port=false
+ let turned:u64=0xffff
+ let since:i64=0
+ let number:u64=0
+ let seen=[0u64;32]
+ let r=[0u64;32]
+ let mem=std.mem.replace(mut w.sp,[])
+ let plan=std.mem.replace(mut w.plan,[])
+ let steps=plan.view_of()[0..1024]
+ let kept=w.rsp.r.view_of()[0..32]
+ for i in 0..32 {r[i]=kept[i]}
+ let v=std.mem.replace(mut w.rsp.v,[])
+ let upper=[0i32;8]
+ let lower=[0i32;8]
+ for i in 0..8 {let a=w.rsp.acc[i];upper[i]=(a>>16).to_i32();lower[i]=(a&65535).to_i32()}
+ let top=std.simd.i32x8.from_array(upper)
+ let low=std.simd.i32x8.from_array(lower)
+ let carry=spLanes(w.rsp.carry)
+ let differ=spLanes(w.rsp.carry>>8)
+ let less=spLanes(w.rsp.cond)
+ let more=spLanes(w.rsp.cond>>8)
+ let zero=sp8(0)
+ let full=sp8(65535)
+ let by=sp8(16)
+ let half=std.simd.i32x8.from_array([0i32,1,2,3,4,5,6,7])<sp8(4)
+ let pc=w.rsp.pc
+ let next=w.rsp.next
+ while used<end {
+  let at=pc&4092
+  let op=mem[1024+(at>>2)].to_u64()
+  let mark=steps[at>>2].to_u64()
+  let kind=mark&255
+  let later=(next+4)&4095
+  if kind>=64 {
+   let t=((op>>16)&31)*8
+   let a=((op>>11)&31)*8
+   let dest=((op>>6)&31)*8
+   let e=(op>>21)&15
+   let x=std.simd.i32x8.load_slice(v,a)
+   let y=if e<2 {std.simd.i32x8.load_slice(v,t)}
+   else if e>7 {sp8(v[t+(e&7)])}
+   else if e>3 {std.simd.i32x8.select(half,sp8(v[t+(e&3)]),sp8(v[t+4+(e&3)]))}
+   else {let k=t+(e&1);std.simd.i32x8.from_array([v[k],v[k],v[k+2],v[k+2],v[k+4],v[k+4],v[k+6],v[k+6]])}
+   let u=(x<<by)>>by
+   let z0=(y<<by)>>by
+   let out=zero
+   let keep=true
+   match kind {
+    64 => {let p=u*z0;let l=((p&sp8(32767))<<sp8(1))+sp8(32768);top=(p>>sp8(15))+(l>>by);low=l&full;out=spLimit(top)}
+    65 => {let p=u*z0;let l=((p&sp8(32767))<<sp8(1))+sp8(32768);top=(p>>sp8(15))+(l>>by);low=l&full;out=spUpper(top)}
+    68 => {low=((x*y)>>by)&full;top=zero;out=low}
+    69 => {let p=u*y;top=p>>by;low=p&full;out=spLimit(top)}
+    70 => {let p=x*z0;top=p>>by;low=p&full;out=low}
+    71 => {top=u*z0;low=zero;out=spLimit(top)}
+    72 => {let p=u*z0;let l=((p&sp8(32767))<<sp8(1))+low;top=top+(p>>sp8(15))+(l>>by);low=l&full;out=spLimit(top)}
+    73 => {let p=u*z0;let l=((p&sp8(32767))<<sp8(1))+low;top=top+(p>>sp8(15))+(l>>by);low=l&full;out=spUpper(top)}
+    76 => {let l=(((x*y)>>by)&full)+low;top=top+(l>>by);low=l&full;out=spLowest(top,low)}
+    77 => {let p=u*y;let l=(p&full)+low;top=top+(p>>by)+(l>>by);low=l&full;out=spLimit(top)}
+    78 => {let p=x*z0;let l=(p&full)+low;top=top+(p>>by)+(l>>by);low=l&full;out=spLowest(top,low)}
+    79 => {top=top+u*z0;out=spLimit(top)}
+    80 => {let sum=u+z0-carry;low=sum&full;out=spLimit(sum);carry=zero;differ=zero}
+    81 => {let sum=u-z0+carry;low=sum&full;out=spLimit(sum);carry=zero;differ=zero}
+    83 => {
+     let z=std.simd.i32x8.select(x==zero,zero,std.simd.i32x8.select(u<zero,zero-z0,z0))
+     low=z&full;out=std.simd.i32x8.min(z,sp8(32767))&full
+    }
+    84 => {let z=x+y;low=z&full;carry=spYes(z>full);differ=zero;out=low}
+    85 => {let z=x-y;low=z&full;carry=spYes(z<zero);differ=spYes(z!=zero);out=low}
+    93 => {if e==8 {out=(top>>by)&full} else if e==9 {out=top&full} else if e==10 {out=low}}
+    96 => {less=spYes(u<z0)|(spYes(u==z0)&carry&differ);low=spIf(less,x,y);out=low;carry=zero;differ=zero;more=zero}
+    97 => {less=spIf(differ,zero,spYes(u==z0));low=spIf(less,x,y);out=low;carry=zero;differ=zero;more=zero}
+    98 => {less=spYes(u!=z0)|differ;low=spIf(less,x,y);out=low;carry=zero;differ=zero;more=zero}
+    99 => {less=spYes(u>z0)|spIf(carry&differ,zero,spYes(u==z0));low=spIf(less,x,y);out=low;carry=zero;differ=zero;more=zero}
+    100 => {
+     let sum=x+y
+     let none=spYes((sum&full)==zero)
+     let small=spYes(sum<sp8(65536))
+     let le=spIf(spLanes(w.rsp.extra),none|small,none&small)
+     let ge=spYes(x>=y)
+     less=spIf(carry,spIf(differ,less,le),less)
+     more=spIf(carry,more,spIf(differ,more,ge))
+     low=spIf(carry,spIf(less,(zero-y)&full,x),spIf(more,y,x))
+     out=low;carry=zero;differ=zero;w.rsp.extra=0
+    }
+    101 => {
+     let below=spYes(z0<zero)
+     let sum=u+z0
+     let flip=spYes((u^z0)<zero)
+     less=spIf(flip,spYes(sum<=zero),below)
+     more=spIf(flip,below,spYes(u>=z0))
+     low=spIf(flip,spIf(less,(zero-y)&full,x),spIf(more,y,x))
+     carry=flip
+     differ=spYes(x!=(y^full))&spIf(flip,spYes(sum!=zero),spYes(u!=z0))
+     out=low;w.rsp.extra=spBits(flip&spYes(sum==sp8(0-1)),zero)
+    }
+    102 => {
+     let below=spYes(z0<zero)
+     let flip=spYes((u^z0)<zero)
+     less=spIf(flip,spYes(u+z0<zero),below)
+     more=spIf(flip,below,spYes(u>=z0))
+     low=spIf(flip,spIf(less,y^full,x),spIf(more,y,x))
+     carry=zero;differ=zero;w.rsp.extra=0
+    }
+    103 => {low=spIf(less,x,y);out=low;carry=zero;differ=zero}
+    104 => {low=x&y;out=low}
+    105 => {low=(x&y)^full;out=low}
+    106 => {low=x|y;out=low}
+    107 => {low=(x|y)^full;out=low}
+    108 => {low=x^y;out=low}
+    109 => {low=(x^y)^full;out=low}
+    119 => {keep=false}
+    _ => {
+     let lane=(op>>11)&7
+     let one=spOne(mut w.rsp,kind-64,v[t+(e&7)].to_u64(),v[t+(spLane(e,lane)&7)].to_u64())
+     low=y;v[dest+lane]=one.to_i32();keep=false
+    }
+   }
+   if keep {std.simd.i32x8.store_slice(out,mut v,dest)}
+   used+=(((mark>>8)&127)*SP_STEP).to_i64();count+=1
+   pc=next;next=later
+   continue
+  }
+  if kind==0 || kind==43 || kind==45 {port=true;break}
+  let x=r[(op>>21)&31]
+  let t=(op>>16)&31
+  let y=r[t]
+  let imm=op&65535
+  let wide=((imm<<48).to_i64()>>48).to_u64()&0xffffffff
+  let addr=(x+wide)&4095
+  let dest=t
+  let z:u64=0
+  let jump=false
+  match kind {
+   1 => {dest=(op>>11)&31;z=y<<((op>>6)&31)}
+   2 => {dest=(op>>11)&31;z=y>>((op>>6)&31)}
+   3 => {dest=(op>>11)&31;z=uasr(ux(y),(op>>6)&31)}
+   4 => {dest=(op>>11)&31;z=y<<(x&31)}
+   5 => {dest=(op>>11)&31;z=y>>(x&31)}
+   6 => {dest=(op>>11)&31;z=uasr(ux(y),x&31)}
+   7 => {jump=true;later=x&4092;dest=0}
+   8 => {jump=true;later=x&4092;dest=(op>>11)&31;z=(at+8)&4095}
+   9 => {dest=(op>>11)&31;z=x+y}
+   10 => {dest=(op>>11)&31;z=x-y}
+   11 => {dest=(op>>11)&31;z=x&y}
+   12 => {dest=(op>>11)&31;z=x|y}
+   13 => {dest=(op>>11)&31;z=x^y}
+   14 => {dest=(op>>11)&31;z=(x|y)^0xffffffff}
+   15 => {dest=(op>>11)&31;z=if (x^0x80000000)<(y^0x80000000) {1} else {0}}
+   16 => {dest=(op>>11)&31;z=if x<y {1} else {0}}
+   17 => {
+    jump=((x>>31)==0)==((t&1)!=0)
+    if t>=16 {dest=31;z=(at+8)&4095} else {dest=0}
+   }
+   18 => {jump=true;later=(op<<2)&4095;dest=0}
+   19 => {jump=true;later=(op<<2)&4095;dest=31;z=(at+8)&4095}
+   20 => {jump=x==y;dest=0}
+   21 => {jump=x!=y;dest=0}
+   22 => {jump=x==0 || x>=0x80000000;dest=0}
+   23 => {jump=x!=0 && x<0x80000000;dest=0}
+   24 => {z=x+wide}
+   25 => {z=if (x^0x80000000)<(wide^0x80000000) {1} else {0}}
+   26 => {z=if x<wide {1} else {0}}
+   27 => {z=x&imm}
+   28 => {z=x|imm}
+   29 => {z=x^imm}
+   30 => {z=imm<<16}
+   31 => {z=v[((op>>11)&31)*8+((op>>8)&7)].to_u64();if z>32767 {z|=0xffff0000}}
+   32 => {v[((op>>11)&31)*8+((op>>8)&7)]=(y&65535).to_i32();dest=0}
+   33 => {z=memByte(mem,addr);if z>127 {z|=0xffffff00}}
+   34 => {z=memHalf(mem,addr);if z>32767 {z|=0xffff0000}}
+   35 => {if (addr&3)==0 {z=mem[(addr>>2)&1023].to_u64()} else {port=true}}
+   36 => {z=memByte(mem,addr)}
+   37 => {z=memHalf(mem,addr)}
+   38 => {memPut(mut mem,addr,y);dest=0}
+   39 => {memPut(mut mem,addr,y>>8);memPut(mut mem,addr+1,y);dest=0}
+   40 => {if (addr&3)==0 {mem[(addr>>2)&1023]=(y&0xffffffff).to_u32()} else {port=true};dest=0}
+   41 => {port=!spLoad(mem,mut v,op,x);dest=0}
+   42 => {port=!spSave(mut mem,v,op,x);dest=0}
+   44 => {
+    let d=(op>>11)&3
+    z=if d==0 {spBits(carry,differ)} else if d==1 {spBits(less,more)} else {w.rsp.extra}
+    w.rsp.bus=z&65535
+    if d<2 && z>32767 {z|=0xffff0000}
+   }
+   _ => {port=true}
+  }
+  if port {break}
+  if dest!=0 {r[dest]=z&0xffffffff}
+  used+=(((mark>>8)&127)*SP_STEP).to_i64();count+=1
+  if jump {
+   if kind>=17 && kind!=18 && kind!=19 {later=(at+4+wide*4)&4095}
+   used+=(2*SP_STEP).to_i64()-(((steps[(later&4092)>>2].to_u64()>>8)&127)*SP_STEP).to_i64()
+   if mark>=0x8000 {
+    if turned!=at {turned=at;since=used;number=count;seen=r}
+    else if seen!=r || used>=end {turned=0xffff}
+    else {
+     let one=used-since
+     let rounds=((end-1-used)/one).to_u64()
+     used+=rounds.to_i64()*one;count+=rounds*(count-number)
+     turned=0xffff
+    }
+   } else {turned=0xffff}
+  }
+  pc=next;next=later
+ }
+ w.rsp.pc=pc;w.rsp.next=next
+ let out=w.rsp.r.items.slice_mut(0,32)
+ for i in 0..32 {out[i]=r[i]}
+ w.rsp.v=move v
+ upper=std.simd.i32x8.to_array(top);lower=std.simd.i32x8.to_array(low)
+ for i in 0..8 {w.rsp.acc[i]=(upper[i].to_i64()<<16)|lower[i].to_i64()}
+ w.rsp.carry=spBits(carry,differ);w.rsp.cond=spBits(less,more)
+ w.sp=move mem;w.plan=move plan
+ w.skew=all-used;w.port=port
+}
+
+priv fn uSaveUndo(s:Ultra,c:UFetch)->CpuUndo {
+ let u=CpuUndo{
+  hi:s.hi,lo:s.lo,pc:s.pc,next:s.next,delay:s.delay,opcode:s.opcode,branch:s.branch,latch:s.latch,
+  beat:c.beat,k:c.k,queue:c.queue,quiet:c.quiet,rows:c.rows,last:c.last,
+  renew:c.renew,renewed:c.renewed,hold:c.hold,held:c.held,overlap:c.overlap,wait:c.wait,
+  itag:c.itag,dtag:c.dtag,data:c.data
+ }
+ for i in 0..32 {u.r[i]=s.r[i];u.fp[i]=s.fp[i]}
+ u
+}
+
+priv fn uRollback(mut s:Ultra,mut c:UFetch,u:CpuUndo) {
+ let i=u.ramIdx.len()
+ let hasHid=s.hidden.len()==4194304
+ while i>0 {
+  i-=1
+  let idx=u.ramIdx[i].to_u64()
+  s.ram[idx]=u.ramVal[i]
+  if hasHid {let h=(idx<<1)&0x3ffffe;s.hidden[h]=u.hid0[i];s.hidden[h+1]=u.hid1[i]}
+ }
+ for j in 0..32 {s.r[j]=u.r[j];s.fp[j]=u.fp[j]}
+ s.hi=u.hi;s.lo=u.lo;s.pc=u.pc;s.next=u.next;s.delay=u.delay;s.opcode=u.opcode;s.branch=u.branch;s.latch=u.latch
+ c.beat=u.beat;c.k=u.k;c.queue=u.queue;c.quiet=u.quiet;c.rows=u.rows;c.last=u.last
+ c.renew=u.renew;c.renewed=u.renewed;c.hold=u.hold;c.held=u.held;c.overlap=u.overlap;c.wait=u.wait
+ for j in 0..512 {
+  if c.itag[j]!=u.itag[j] {
+   c.itag[j]=u.itag[j]
+   for w in 0..8 {c.mark[j*8+w]=0}
+  }
+ }
+ c.dtag=u.dtag;c.data=u.data
+ uForget(mut c)
+}
+
+@inline
+priv fn uLogWord(s:Ultra,mut u:CpuUndo,idx:u64)->bool {
+ if u.ramIdx.len()>=PAR_MAX_UNDO {return false}
+ u.ramIdx.push(idx.to_u32())
+ u.ramVal.push(s.ram[idx])
+ if s.hidden.len()==4194304 {
+  let h=(idx<<1)&0x3ffffe
+  u.hid0.push(s.hidden[h]);u.hid1.push(s.hidden[h+1])
+ }
+ true
+}
+
+// Record any RDRAM words about to be overwritten by an uncached store or dirty
+// D-cache eviction so CPU state can be rolled back cleanly on an RSP hazard.
+@inline
+priv fn uLogAccess(s:Ultra,c:UFetch,mut u:CpuUndo,at:u64,to:u64,writing:bool)->bool {
+ let p=to&0xffffffff
+ if to<U_HOT {
+  if !writing {return true}
+  return uLogWord(s,mut u,p>>2)
+ }
+ if uHere(c,at,to) {return true}
+ let line=(at>>4)&511
+ let tag=c.dtag[line].to_u64()
+ if (tag&3)!=3 {return true}
+ let v=uTagged(tag,line)
+ if v>=8388608 {return true}
+ let base=v>>2
+ for j in 0..4 {if !uLogWord(s,mut u,base+j) {return false}}
+ true
+}
+
+// Guarded fast-path CPU slice: runs the exact uRun loop for most cycles,
+// aborting cleanly without calling uCachedStep on any MMIO, SP, CP0, CACHE,
+// exception, idle branch, or undo-log overflow.
+@overflow(wrap)
+priv fn uRunPure(mut s:Ultra,mut c:UFetch,most:u64,mut undo:CpuUndo)->bool {
+ let n=most
+ c.ran=n
+ if c.wait==s.pc && !s.delay && s.next==s.pc+4 {return false}
+ c.wait=1
+ let r=uTakeRegs(s)
+ let pc=s.pc
+ let next=s.next
+ let delay=s.delay
+ let op=s.opcode
+ let page:u64=0
+ let base:u64=0
+ let line=U_NOWHERE
+ let hot=false
+ uKeep(s,mut c)
+ if (c.mode&54)!=0 {return false}
+ while c.k<n {
+  c.k+=1
+  if (pc>>5)!=line && (pc&3)==0 {
+   line=U_NOWHERE
+   if (pc>>12)+1!=page {
+    page=0
+    let to=uReach(s,mut c,pc,false)
+    if (to&0x1ffffffff)<8388608 {
+     page=(pc>>12)+1;base=to&0xfffffffffffff000;hot=to>=U_HOT
+     c.tag=page;c.base=base
+    }
+   }
+   if page!=0 {
+    line=pc>>5
+    if hot {uHoldCode(mut s,mut c,pc,(base&0xffffffff)|(pc&4095))}
+   }
+  }
+  if line==U_NOWHERE || (pc&3)!=0 {return false}
+  if !hot {uPayFetch(mut c,(base|(pc&4095))&0xffffffff,0)}
+  else if (pc>>5)==line {c.overlap=0}
+  let mark:u64=0
+  if hot {
+   let i=(pc>>2)&4095
+   op=c.code[i].to_u64();mark=c.mark[i].to_u64()
+   if mark==0 {mark=uMark(op);c.mark[i]=mark.to_u32()}
+  } else {op=s.ram[((base|(pc&4095))>>2)&0x1fffff].to_u64();mark=uMark(op)}
+  if c.held!=0 {
+   if c.timed && uMarked(mark,c.held) {c.k+=1}
+   c.held=0
+  }
+  let at=pc
+  let x=r[(op>>21)&31]
+  let t=(op>>16)&31
+  let y=r[t]
+  let imm=((op<<48).to_i64()>>48).to_u64()
+  let d=(op>>11)&31
+  let h=(op>>6)&31
+  pc=next;next=next+4;delay=false
+  let ok=true
+  match mark&127 {
+   65 => {}
+   64 => {r[d]=wide32(y<<h)}
+   66 => {r[d]=wide32((y&0xffffffff)>>h)}
+   67 => {r[d]=wide32((y.to_i64()>>h.to_i64()).to_u64())}
+   68 => {r[d]=wide32(y<<(x&31))}
+   70 => {r[d]=wide32((y&0xffffffff)>>(x&31))}
+   71 => {r[d]=wide32((y.to_i64()>>(x&31).to_i64()).to_u64())}
+   72 => {next=x;delay=true;s.branch=at}
+   73 => {next=x;delay=true;s.branch=at;r[d]=pc+4}
+   80 => {r[d]=s.hi}
+   81 => {s.hi=x}
+   82 => {r[d]=s.lo}
+   83 => {s.lo=x}
+   84 => {r[d]=y<<(x&63)}
+   86 => {r[d]=y>>(x&63)}
+   87 => {r[d]=(y.to_i64()>>(x&63).to_i64()).to_u64()}
+   88 => {let m=uProduct(x,y);s.lo=wide32(m);s.hi=wide32(m>>32);uPayExec(mut c,4)}
+   89 => {let m=(x&0xffffffff)*(y&0xffffffff);s.lo=wide32(m);s.hi=wide32(m>>32);uPayExec(mut c,4)}
+   90 => {uShare(mut s,x,y);uPayExec(mut c,36)}
+   91 => {udivide(mut s,x&0xffffffff,y&0xffffffff,false);s.lo=wide32(s.lo);s.hi=wide32(s.hi);uPayExec(mut c,36)}
+   96 => {let v=wide32(x+y);if v==wide32(x)+wide32(y) {r[d]=v} else {ok=false}}
+   98 => {let v=wide32(x-y);if v==wide32(x)-wide32(y) {r[d]=v} else {ok=false}}
+   97 => {r[d]=wide32(x+y)}
+   99 => {r[d]=wide32(x-y)}
+   100 => {r[d]=x&y}
+   101 => {r[d]=x|y}
+   102 => {r[d]=x^y}
+   103 => {r[d]=(x|y)^0xffffffffffffffff}
+   106 => {r[d]=if x.to_i64()<y.to_i64() {1} else {0}}
+   107 => {r[d]=if x<y {1} else {0}}
+   109 => {r[d]=x+y}
+   111 => {r[d]=x-y}
+   120 => {r[d]=y<<h}
+   122 => {r[d]=y>>h}
+   123 => {r[d]=(y.to_i64()>>h.to_i64()).to_u64()}
+   124 => {r[d]=y<<(h+32)}
+   126 => {r[d]=y>>(h+32)}
+   127 => {r[d]=(y.to_i64()>>(h+32).to_i64()).to_u64()}
+   1 => {
+    if (t&12)!=0 {ok=false} else {
+     s.branch=at
+     if t>=16 {r[31]=pc+4}
+     if (x.to_i64()>=0)==((t&1)!=0) {next=pc+imm*4;delay=true}
+     else if (t&2)!=0 {pc=next;next=next+4;uPay(mut c,1)}
+     else {delay=true}
+    }
+   }
+   2 => {next=(pc&0xfffffffff0000000)|((op&0x3ffffff)<<2);delay=true;s.branch=at}
+   3 => {r[31]=pc+4;next=(pc&0xfffffffff0000000)|((op&0x3ffffff)<<2);delay=true;s.branch=at}
+   4 => {if x==y {next=pc+imm*4};delay=true;s.branch=at}
+   5 => {if x!=y {next=pc+imm*4};delay=true;s.branch=at}
+   6 => {if x.to_i64()<=0 {next=pc+imm*4};delay=true;s.branch=at}
+   7 => {if x.to_i64()>0 {next=pc+imm*4};delay=true;s.branch=at}
+   20 => {if x==y {next=pc+imm*4;delay=true;s.branch=at} else {pc=next;next=next+4;uPay(mut c,1)}}
+   21 => {if x!=y {next=pc+imm*4;delay=true;s.branch=at} else {pc=next;next=next+4;uPay(mut c,1)}}
+   22 => {if x.to_i64()<=0 {next=pc+imm*4;delay=true;s.branch=at} else {pc=next;next=next+4;uPay(mut c,1)}}
+   23 => {if x.to_i64()>0 {next=pc+imm*4;delay=true;s.branch=at} else {pc=next;next=next+4;uPay(mut c,1)}}
+   8 => {let v=wide32(x+imm);if v==wide32(x)+imm {r[t]=v} else {ok=false}}
+   9 => {r[t]=wide32(x+imm)}
+   10 => {r[t]=if x.to_i64()<imm.to_i64() {1} else {0}}
+   11 => {r[t]=if x<imm {1} else {0}}
+   12 => {r[t]=x&(op&65535)}
+   13 => {r[t]=x|(op&65535)}
+   14 => {r[t]=x^(op&65535)}
+   15 => {r[t]=wide32(op<<16)}
+   25 => {r[t]=x+imm}
+   17 => {
+    let a=(op>>21)&31
+    if (s.cp[12]&0x20000000)==0 {ok=false}
+    else if a>=16 {
+     s.opcode=op
+     let more=if c.timed {fpCost(s,op)} else {0}
+     ok=!ultraFp(mut s,op)
+     if ok {uPayExec(mut c,more);c.held=fpHeld(op)}
+    }
+    else if a==0 {r[t]=wide32(fpRead(s,(op>>11)&31,false));c.held=t}
+    else if a==4 {fpWrite(mut s,(op>>11)&31,y,false);c.held=32+((op>>11)&31)}
+    else if a==8 && t<4 {
+     s.branch=at
+     if ((s.fcr&0x800000)!=0)==((t&1)!=0) {next=pc+imm*4;delay=true}
+     else if (t&2)!=0 {pc=next;next=next+4;uPay(mut c,1)}
+     else {delay=true}
+    } else {ok=false}
+   }
+   32 | 36 => {
+    let a=uReach(s,mut c,x+imm,false)
+    if (a&0x1ffffffff)<8388608 && uLogAccess(s,c,mut undo,x+imm,a,false) {
+     let v=(uGetWord(mut s,mut c,x+imm,a)>>(24-(a&3)*8))&255
+     r[t]=if (op>>26)==32 {((v<<56).to_i64()>>56).to_u64()} else {v}
+     c.held=t
+    } else {ok=false}
+   }
+   33 | 37 => {
+    let a=uReach(s,mut c,x+imm,false)
+    if (a&0x1ffffffff)<8388608 && (a&1)==0 && uLogAccess(s,c,mut undo,x+imm,a,false) {
+     let v=(uGetWord(mut s,mut c,x+imm,a)>>(16-(a&2)*8))&65535
+     r[t]=if (op>>26)==33 {((v<<48).to_i64()>>48).to_u64()} else {v}
+     c.held=t
+    } else {ok=false}
+   }
+   35 => {
+    let a=uReach(s,mut c,x+imm,false)
+    if a==0x4400010 {uPayRead(mut c,a,0);r[t]=wide32(s.line);c.held=t}
+    else if (a&0x1ffffffff)<8388608 && (a&3)==0 && uLogAccess(s,c,mut undo,x+imm,a,false) {r[t]=wide32(uGetWord(mut s,mut c,x+imm,a));c.held=t}
+    else {ok=false}
+   }
+   39 => {
+    let a=uReach(s,mut c,x+imm,false)
+    if (a&0x1ffffffff)<8388608 && (a&3)==0 && uLogAccess(s,c,mut undo,x+imm,a,false) {r[t]=uGetWord(mut s,mut c,x+imm,a);c.held=t}
+    else {ok=false}
+   }
+   55 => {
+    let a=uReach(s,mut c,x+imm,false)
+    if (a&0x1ffffffff)<8388608 && (a&7)==0 && uLogAccess(s,c,mut undo,x+imm,a,false) && uLogAccess(s,c,mut undo,x+imm+4,a+4,false) {
+     let v=(uGetWord(mut s,mut c,x+imm,a)<<32)|uGetNext(mut s,mut c,x+imm+4,a+4)
+     r[t]=v;s.latch=v;c.held=t
+    } else {ok=false}
+   }
+   49 => {
+    let a=uReach(s,mut c,x+imm,false)
+    if (a&0x1ffffffff)<8388608 && (a&3)==0 && (s.cp[12]&0x20000000)!=0 && uLogAccess(s,c,mut undo,x+imm,a,false) {
+     let v=uGetWord(mut s,mut c,x+imm,a);fpWrite(mut s,t,v,false);c.held=32+t
+    } else {ok=false}
+   }
+   53 => {
+    let a=uReach(s,mut c,x+imm,false)
+    if (a&0x1ffffffff)<8388608 && (a&7)==0 && (s.cp[12]&0x20000000)!=0 && uLogAccess(s,c,mut undo,x+imm,a,false) && uLogAccess(s,c,mut undo,x+imm+4,a+4,false) {
+     let v=(uGetWord(mut s,mut c,x+imm,a)<<32)|uGetNext(mut s,mut c,x+imm+4,a+4)
+     s.latch=v;fpWrite(mut s,t,v,true);c.held=32+t
+    } else {ok=false}
+   }
+   40 => {
+    let a=uReach(s,mut c,x+imm,true)
+    if (a&0x1ffffffff)<8388608 && uLogAccess(s,c,mut undo,x+imm,a,true) {
+     let m=24-(a&3)*8;let v=uGetUnder(mut s,mut c,x+imm,a)
+     uSetWord(mut s,mut c,x+imm,a,(v&(0xffffffff^(255<<m)))|((y&255)<<m))
+    } else {ok=false}
+   }
+   41 => {
+    let a=uReach(s,mut c,x+imm,true)
+    if (a&0x1ffffffff)<8388608 && (a&1)==0 && uLogAccess(s,c,mut undo,x+imm,a,true) {
+     let m=16-(a&2)*8;let v=uGetUnder(mut s,mut c,x+imm,a)
+     uSetWord(mut s,mut c,x+imm,a,(v&(0xffffffff^(65535<<m)))|((y&65535)<<m))
+    } else {ok=false}
+   }
+   43 => {
+    let a=uReach(s,mut c,x+imm,true)
+    if (a&0x1ffffffff)<8388608 && (a&3)==0 && uLogAccess(s,c,mut undo,x+imm,a,true) {uSetWord(mut s,mut c,x+imm,a,y)}
+    else {ok=false}
+   }
+   63 => {
+    let a=uReach(s,mut c,x+imm,true)
+    if (a&0x1ffffffff)<8388608 && (a&7)==0 && uLogAccess(s,c,mut undo,x+imm,a,true) && uLogAccess(s,c,mut undo,x+imm+4,a+4,true) {
+     uSetWord(mut s,mut c,x+imm,a,y>>32);uSetNext(mut s,mut c,x+imm+4,a+4,y)
+    } else {ok=false}
+   }
+   57 => {
+    let a=uReach(s,mut c,x+imm,true)
+    if (a&0x1ffffffff)<8388608 && (a&3)==0 && (s.cp[12]&0x20000000)!=0 && uLogAccess(s,c,mut undo,x+imm,a,true) {
+     let v=fpRead(s,t,false);uSetWord(mut s,mut c,x+imm,a,v)
+    } else {ok=false}
+   }
+   61 => {
+    let a=uReach(s,mut c,x+imm,true)
+    if (a&0x1ffffffff)<8388608 && (a&7)==0 && (s.cp[12]&0x20000000)!=0 && uLogAccess(s,c,mut undo,x+imm,a,true) && uLogAccess(s,c,mut undo,x+imm+4,a+4,true) {
+     let v=fpRead(s,t,true);uSetWord(mut s,mut c,x+imm,a,v>>32);uSetNext(mut s,mut c,x+imm+4,a+4,v)
+    } else {ok=false}
+   }
+   _ => {ok=false}
+  }
+  if !ok {return false}
+  r[0]=0
+  if delay && next==at && pc==at+4 && ((at+4)>>12)==(at>>12) && uIdle(s,c,at+4,base|((at+4)&4095)) {return false}
+ }
+ uGiveRegs(mut s,r)
+ s.pc=pc;s.next=next;s.delay=delay;s.opcode=op
+ if c.renew<=n {uRenewed(mut c)}
+ c.k=if c.k>n {c.k-n} else {0}
+ c.renewed=if c.renewed>n {c.renewed-n} else {0}
+ c.hold=if c.hold>n {c.hold-n} else {0}
+ c.queue=if c.queue>n {c.queue-n} else {0}
+ c.quiet=if c.quiet>n {c.quiet-n} else {0}
+ c.last=if c.last>n {c.last-n} else {0}
+ c.beat=(c.beat+n)%3
+ true
+}
+
+// Compute the longest safe independent span within the current scanline, or 0
+// when serial execution is required.
+priv fn ultraParSpan(s:Ultra,f:UPlace,todo:u64)->u64 {
+ if f.cool>0 || s.pace!=4 || (s.io[4]&1)!=0 || s.dpDelay!=0 || s.time.sp!=0 || s.time.sync {return 0}
+ if s.io[196]>=0x100000000 || s.time.io!=0 || s.time.si!=0 {return 0}
+ if (s.time.again|s.time.pair)!=0 || (s.irq&s.mask)!=0 || (s.cp[12]&s.cp[13]&0xff00)!=0 {return 0}
+ if uWaits(s,f.fetch) {return 0}
+ let span=todo-f.done
+ if span<PAR_MIN_SPAN {return 0}
+ if s.time.dp>0 {
+  if s.time.frozen || s.time.dp<=span {return 0}
+ }
+ if s.time.ai>0 && s.time.ai<=span {return 0}
+ let dist=(s.cp[11]+4294967296-s.cp[9])&0xffffffff
+ if dist>0 && dist<=span {return 0}
+ // Align to a multiple of 96 ticks so chunk boundaries match serial ultraSome.
+ span=span/96*96
+ if span<PAR_MIN_SPAN {0} else {span}
+}
+
+// Run RSP and CPU concurrently over a long independent span. Returns true if
+// both completed cleanly without hazards; otherwise rolls back CPU state so
+// the caller falls back to the exact serial slice.
+priv fn ultraSpanCrew(mut s:Ultra,mut f:UPlace,span:u64)->bool needs {std.tasks.Tasks} {
+ if s.plan.len()!=1024 {spRecall(mut s)}
+ f.fetch.beat=2*s.ticks%3
+ uRenewals(s,mut f.fetch)
+ f.fetch.spBusy=0
+ f.fetch.dpBusy=if s.time.dp>0 && !s.time.frozen {2*s.time.dp} else {0}
+ f.fetch.cuts=false
+ let undo=uSaveUndo(s,f.fetch)
+ let box=std.sync.Mutex.new(SpWork{sp:s.sp.clone(),plan:std.mem.replace(mut s.plan,[]),rsp:s.rsp.clone(),skew:s.time.skew})
+ let pace=s.pace
+ let cpuOk=false
+ scope {
+  let t=fork {box.with {mut w => spRunPure(mut w,span,pace)}}
+  cpuOk=uRunPure(mut s,mut f.fetch,2*span,mut undo)
+  std.tasks.Task.join_ok(move t)
+ }
+ let done=std.sync.Mutex.into_inner(move box)
+ s.plan=move done.plan
+ if cpuOk && !done.port {
+  s.sp=move done.sp
+  s.rsp=move done.rsp
+  s.time.skew=done.skew
+  if s.time.ai>0 {aiElapsed(mut s,span)}
+  if s.time.dp>0 {dpElapsed(mut s,span)}
+  s.cp[9]=(s.cp[9]+span)&0xffffffff
+  s.ticks+=span;f.done+=span
+  f.parSpans+=1
+  return true
+ }
+ uRollback(mut s,mut f.fetch,undo)
+ f.cool=8
+ f.parFallbacks+=1
+ false
+}
