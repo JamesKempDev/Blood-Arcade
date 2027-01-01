@@ -408,12 +408,19 @@ priv fn spGo(mut s:Ultra,units:u64,most:u64)->SpRan {
     32 => {v[((op>>11)&31)*8+((op>>8)&7)]=(y&65535).to_i32();dest=0}
     33 => {z=memByte(mem,addr);if z>127 {z|=0xffffff00}}
     34 => {z=memHalf(mem,addr);if z>32767 {z|=0xffff0000}}
-    35 => {if (addr&3)==0 {z=mem[(addr>>2)&1023].to_u64()} else {slow=true}}
+    35 => {
+     if (addr&3)==0 {z=mem[(addr>>2)&1023].to_u64()}
+     else {z=(memByte(mem,addr)<<24)|(memByte(mem,addr+1)<<16)|(memByte(mem,addr+2)<<8)|memByte(mem,addr+3)}
+    }
     36 => {z=memByte(mem,addr)}
     37 => {z=memHalf(mem,addr)}
     38 => {memPut(mut mem,addr,y);dest=0}
     39 => {memPut(mut mem,addr,y>>8);memPut(mut mem,addr+1,y);dest=0}
-    40 => {if (addr&3)==0 {mem[(addr>>2)&1023]=(y&0xffffffff).to_u32()} else {slow=true};dest=0}
+    40 => {
+     if (addr&3)==0 {mem[(addr>>2)&1023]=(y&0xffffffff).to_u32()}
+     else {memPut(mut mem,addr,y>>24);memPut(mut mem,addr+1,y>>16);memPut(mut mem,addr+2,y>>8);memPut(mut mem,addr+3,y)}
+     dest=0
+    }
     41 => {slow=!spLoad(mem,mut v,op,x);dest=0}
     42 => {slow=!spSave(mut mem,v,op,x);dest=0}
     43 => {
@@ -512,15 +519,26 @@ priv fn spLoad(m:Vec<u32>,mut v:Vec<i32>,op:u64,base:u64)->bool {
    return true
   }
  }
- if kind>0 && kind<=5 {
-  let addr=(base+offset*(if kind<4 {1u64<<kind} else {16}))&4095
-  if ((addr|elem)&1)!=0 {return false}
-  let bytes=if kind==4 {16-(addr&15)} else if kind==5 {addr&15} else {1u64<<kind}
+ if kind<=5 {
+  let step=if kind<4 {1u64<<kind} else {16}
+  let addr=(base+offset*step)&4095
+  let bytes=if kind==4 {16-(addr&15)} else if kind==5 {addr&15} else {step}
   let from=if kind==5 {elem+16-bytes} else {elem}
   let start=if kind==5 {addr&4080} else {addr}
-  for j in 0..bytes/2 {
-   let lane=(from>>1)+j
-   if lane<8 {v[reg+lane]=memHalf(m,start+2*j).to_i32()}
+  if kind>0 && ((addr|elem)&1)==0 {
+   for j in 0..bytes/2 {
+    let lane=(from>>1)+j
+    if lane<8 {v[reg+lane]=memHalf(m,start+2*j).to_i32()}
+   }
+   return true
+  }
+  for j in 0..bytes {
+   let at=from+j
+   if at<16 {
+    let lane=reg+(at>>1)
+    let b=memByte(m,start+j).to_i32()
+    if (at&1)==0 {v[lane]=(v[lane]&255)|(b<<8)} else {v[lane]=(v[lane]&65280)|b}
+   }
   }
   return true
  }
@@ -531,6 +549,13 @@ priv fn spLoad(m:Vec<u32>,mut v:Vec<i32>,op:u64,base:u64)->bool {
   let turn=(addr&7)+16-elem
   let shift=if kind==6 {8u64} else {7}
   for j in 0..8 {v[reg+j]=(memByte(m,row+((turn+j)&15))<<shift).to_i32()}
+  return true
+ }
+ if kind==8 {
+  let addr=(base+offset*16)&4095
+  let row=addr&4088
+  let turn=(addr&7)+16-elem
+  for j in 0..8 {v[reg+j]=(memByte(m,row+((turn+j*2)&15))<<7).to_i32()}
   return true
  }
  false
@@ -555,16 +580,24 @@ priv fn spSave(mut m:Vec<u32>,v:Vec<i32>,op:u64,base:u64)->bool {
   return true
  }
  if kind<=5 {
-  let addr=(base+offset*(if kind<4 {1u64<<kind} else {16}))&4095
-  if ((addr|elem)&1)!=0 {return false}
-  let bytes=if kind==4 {16-(addr&15)} else if kind==5 {addr&15} else {1u64<<kind}
+  let step=if kind<4 {1u64<<kind} else {16}
+  let addr=(base+offset*step)&4095
+  let bytes=if kind==4 {16-(addr&15)} else if kind==5 {addr&15} else {step}
   let from=if kind==5 {elem+16-bytes} else {elem}
   let start=if kind==5 {addr&4080} else {addr}
-  for j in 0..bytes/2 {
-   let at=(start+2*j)&4095
-   let shift=(2-(at&2))*8
-   let i=(at>>2)&1023
-   m[i]=((m[i].to_u64()&(0xffffffff^(65535<<shift)))|(v[reg+(((from>>1)+j)&7)].to_u64()<<shift)).to_u32()
+  if ((addr|elem)&1)==0 {
+   for j in 0..bytes/2 {
+    let at=(start+2*j)&4095
+    let shift=(2-(at&2))*8
+    let i=(at>>2)&1023
+    m[i]=((m[i].to_u64()&(0xffffffff^(65535<<shift)))|(v[reg+(((from>>1)+j)&7)].to_u64()<<shift)).to_u32()
+   }
+   return true
+  }
+  for j in 0..bytes {
+   let at=(from+j)&15
+   let b=(v[reg+(at>>1)]>>((1-(at&1))*8).to_i32()).to_u64()
+   memPut(mut m,start+j,b)
   }
   return true
  }
@@ -573,6 +606,18 @@ priv fn spSave(mut m:Vec<u32>,v:Vec<i32>,op:u64,base:u64)->bool {
   for j in 0..8 {
    let at=elem+j
    memPut(mut m,addr+j,(v[reg+(at&7)]>>(if ((at&15)<8)==(kind==6) {8} else {7})).to_u64())
+  }
+  return true
+ }
+ if kind==8 {
+  let addr=(base+offset*16)&4095
+  let row=addr&4088
+  let turn=addr&7
+  for j in 0..8 {
+   let e0=(elem+j*2)&15
+   let b0=(v[reg+(e0>>1)]>>((1-(e0&1))*8).to_i32()).to_u64()&255
+   let b1=if e0==15 {0u64} else {(v[reg+(((e0+1)&15)>>1)]>>((1-((e0+1)&1))*8).to_i32()).to_u64()&255}
+   memPut(mut m,row+((turn+j*2)&15),((b0<<1)|(b1>>7))&255)
   }
   return true
  }

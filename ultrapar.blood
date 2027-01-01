@@ -7,18 +7,18 @@ namespace orbit
 // rolled back and execution falls back to the exact serial slice path.
 
 priv const PAR_MIN_SPAN:u64=384
-priv const PAR_MAX_UNDO:u64=256
+priv const PAR_MAX_UNDO:u64=1024
 
 priv struct SpWork {
  sp:Vec<u32> = [],plan:Vec<u16> = [],rsp:UltraSp=UltraSp{},skew:i64=0,port:bool=false
 }
 
 priv struct CpuUndo {
- r:[u64;32]=[0;32],fp:[u64;32]=[0;32],hi:u64=0,lo:u64=0,pc:u64=0,next:u64=0,
+ r:[u64;32]=[0;32],fp:[u64;32]=[0;32],fcr:u64=0,hi:u64=0,lo:u64=0,pc:u64=0,next:u64=0,
  delay:bool=false,opcode:u64=0,branch:u64=0,latch:u64=0,
  beat:u64=0,k:u64=0,queue:u64=0,quiet:u64=0,rows:[u64;8]=[0;8],last:u64=0,
  renew:u64=U_NEVER,renewed:u64=0,hold:u64=0,held:u64=0,overlap:u64=0,wait:u64=1,
- itag:[u32;512]=[0;512],dtag:[u32;512]=[0;512],data:[u32;2048]=[0;2048],
+ itag:[u32;512]=[0;512],code:[u32;4096]=[0;4096],dtag:[u32;512]=[0;512],data:[u32;2048]=[0;2048],
  ramIdx:Vec<u32> = [],ramVal:Vec<u32> = [],hid0:Vec<u8> = [],hid1:Vec<u8> = []
 }
 
@@ -204,12 +204,19 @@ priv fn spRunPure(mut w:SpWork,n:u64,pace:u64) {
    32 => {v[((op>>11)&31)*8+((op>>8)&7)]=(y&65535).to_i32();dest=0}
    33 => {z=memByte(mem,addr);if z>127 {z|=0xffffff00}}
    34 => {z=memHalf(mem,addr);if z>32767 {z|=0xffff0000}}
-   35 => {if (addr&3)==0 {z=mem[(addr>>2)&1023].to_u64()} else {port=true}}
+   35 => {
+    if (addr&3)==0 {z=mem[(addr>>2)&1023].to_u64()}
+    else {z=(memByte(mem,addr)<<24)|(memByte(mem,addr+1)<<16)|(memByte(mem,addr+2)<<8)|memByte(mem,addr+3)}
+   }
    36 => {z=memByte(mem,addr)}
    37 => {z=memHalf(mem,addr)}
    38 => {memPut(mut mem,addr,y);dest=0}
    39 => {memPut(mut mem,addr,y>>8);memPut(mut mem,addr+1,y);dest=0}
-   40 => {if (addr&3)==0 {mem[(addr>>2)&1023]=(y&0xffffffff).to_u32()} else {port=true};dest=0}
+   40 => {
+    if (addr&3)==0 {mem[(addr>>2)&1023]=(y&0xffffffff).to_u32()}
+    else {memPut(mut mem,addr,y>>24);memPut(mut mem,addr+1,y>>16);memPut(mut mem,addr+2,y>>8);memPut(mut mem,addr+3,y)}
+    dest=0
+   }
    41 => {port=!spLoad(mem,mut v,op,x);dest=0}
    42 => {port=!spSave(mut mem,v,op,x);dest=0}
    44 => {
@@ -252,10 +259,10 @@ priv fn spRunPure(mut w:SpWork,n:u64,pace:u64) {
 
 priv fn uSaveUndo(s:Ultra,c:UFetch)->CpuUndo {
  let u=CpuUndo{
-  hi:s.hi,lo:s.lo,pc:s.pc,next:s.next,delay:s.delay,opcode:s.opcode,branch:s.branch,latch:s.latch,
+  fcr:s.fcr,hi:s.hi,lo:s.lo,pc:s.pc,next:s.next,delay:s.delay,opcode:s.opcode,branch:s.branch,latch:s.latch,
   beat:c.beat,k:c.k,queue:c.queue,quiet:c.quiet,rows:c.rows,last:c.last,
   renew:c.renew,renewed:c.renewed,hold:c.hold,held:c.held,overlap:c.overlap,wait:c.wait,
-  itag:c.itag,dtag:c.dtag,data:c.data
+  itag:c.itag,code:c.code,dtag:c.dtag,data:c.data
  }
  for i in 0..32 {u.r[i]=s.r[i];u.fp[i]=s.fp[i]}
  u
@@ -271,13 +278,13 @@ priv fn uRollback(mut s:Ultra,mut c:UFetch,u:CpuUndo) {
   if hasHid {let h=(idx<<1)&0x3ffffe;s.hidden[h]=u.hid0[i];s.hidden[h+1]=u.hid1[i]}
  }
  for j in 0..32 {s.r[j]=u.r[j];s.fp[j]=u.fp[j]}
- s.hi=u.hi;s.lo=u.lo;s.pc=u.pc;s.next=u.next;s.delay=u.delay;s.opcode=u.opcode;s.branch=u.branch;s.latch=u.latch
+ s.fcr=u.fcr;s.hi=u.hi;s.lo=u.lo;s.pc=u.pc;s.next=u.next;s.delay=u.delay;s.opcode=u.opcode;s.branch=u.branch;s.latch=u.latch
  c.beat=u.beat;c.k=u.k;c.queue=u.queue;c.quiet=u.quiet;c.rows=u.rows;c.last=u.last
  c.renew=u.renew;c.renewed=u.renewed;c.hold=u.hold;c.held=u.held;c.overlap=u.overlap;c.wait=u.wait
  for j in 0..512 {
   if c.itag[j]!=u.itag[j] {
    c.itag[j]=u.itag[j]
-   for w in 0..8 {c.mark[j*8+w]=0}
+   for w in 0..8 {c.code[j*8+w]=u.code[j*8+w];c.mark[j*8+w]=0}
   }
  }
  c.dtag=u.dtag;c.data=u.data
@@ -566,7 +573,7 @@ priv fn uRunPure(mut s:Ultra,mut c:UFetch,most:u64,mut undo:CpuUndo)->bool {
 // Compute the longest safe independent span within the current scanline, or 0
 // when serial execution is required.
 priv fn ultraParSpan(s:Ultra,f:UPlace,todo:u64)->u64 {
- if f.cool>0 || s.pace!=4 || (s.io[4]&1)!=0 || s.dpDelay!=0 || s.time.sp!=0 || s.time.sync {return 0}
+ if f.cool>0 || s.pace<4 || (s.io[4]&1)!=0 || s.dpDelay!=0 || s.time.sp!=0 || s.time.sync {return 0}
  if s.io[196]>=0x100000000 || s.time.io!=0 || s.time.si!=0 {return 0}
  if (s.time.again|s.time.pair)!=0 || (s.irq&s.mask)!=0 || (s.cp[12]&s.cp[13]&0xff00)!=0 {return 0}
  if uWaits(s,f.fetch) {return 0}
@@ -596,10 +603,11 @@ priv fn ultraSpanCrew(mut s:Ultra,mut f:UPlace,span:u64)->bool needs {std.tasks.
  let undo=uSaveUndo(s,f.fetch)
  let box=std.sync.Mutex.new(SpWork{sp:s.sp.clone(),plan:std.mem.replace(mut s.plan,[]),rsp:s.rsp.clone(),skew:s.time.skew})
  let pace=s.pace
+ let steps=if pace==4 {2*span} else {(2*span*pace+s.spare)>>2}
  let cpuOk=false
  scope {
   let t=fork {box.with {mut w => spRunPure(mut w,span,pace)}}
-  cpuOk=uRunPure(mut s,mut f.fetch,2*span,mut undo)
+  cpuOk=uRunPure(mut s,mut f.fetch,steps,mut undo)
   std.tasks.Task.join_ok(move t)
  }
  let done=std.sync.Mutex.into_inner(move box)
@@ -616,7 +624,7 @@ priv fn ultraSpanCrew(mut s:Ultra,mut f:UPlace,span:u64)->bool needs {std.tasks.
   return true
  }
  uRollback(mut s,mut f.fetch,undo)
- f.cool=8
+ f.cool=64
  f.parFallbacks+=1
  false
 }

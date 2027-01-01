@@ -177,6 +177,87 @@ test "N64 multicore RSP repeats identically under scheduling stress" {
   provide {std.tasks.PoolTasks} {ultraFrameCrew(mut run)}
   assert parSame(ref,run)
  }
+ // Boosted CPU/RSP pace (200% = pace 8) must also overlap and match serial bit-for-bit.
+ let boosted=base.clone()
+ boosted.pace=8
+ let refBoost=boosted.clone()
+ ultraFrame(mut refBoost)
+ let runBoost=boosted.clone()
+ let fBoost=uBegin(mut runBoost)
+ provide {std.tasks.PoolTasks} {
+  while ultraSomeCrew(mut runBoost,mut fBoost) {xFlushCrew(mut runBoost)}
+  xFlushCrew(mut runBoost)
+ }
+ uGive(mut runBoost,fBoost.fetch);runBoost.time.over=fBoost.fetch.k;runBoost.time.queue=fBoost.fetch.queue
+ ultraVideo(mut runBoost);uFinish(mut runBoost)
+ assert fBoost.parSpans>=4 && fBoost.parFallbacks==0
+ assert parSame(refBoost,runBoost)
+}
+
+test "N64 multicore RSP rollback restores evicted I-cache lines and FCR bit-for-bit" {
+ // Place a helper at 0x104000 (same I-cache index as 0x100000, 16 KiB apart)
+ // so jumping to it evicts I-cache line 0 before hitting MFC0 Count hazard.
+ let cpuCode:Vec<u64> = [
+  0x24630001, // addiu r3, r3, 1
+  0x3c048010, // lui r4, 0x8010
+  0x34844000, // ori r4, r4, 0x4000 (0x80104000 -> I-cache line 0 eviction)
+  0x0080f809, // jalr r31, r4
+  0x00000000, // nop
+  0x1000fffa, // beq r0, r0, -6
+  0x00000000
+ ]
+ let rspCode:Vec<u64> = [
+  0x24210001,
+  0x1000fffe,
+  0x00000000
+ ]
+ let base=parSetup(cpuCode,rspCode)
+ // At 0x104000: write FCR (c.eq.s f0, f0) then trigger MFC0 Count hazard, then jr r31.
+ let helper:Vec<u64> = [
+  0x46000032, // c.eq.s f0, f0 (sets FCR condition bit)
+  0x40084800, // mfc0 r8, Count (forces uRunPure rollback!)
+  0x03e00008, // jr r31
+  0x00000000
+ ]
+ for i in 0..helper.len() {upoke(mut base,0x104000+4*i,helper[i])}
+ let ref=base.clone()
+ ultraFrame(mut ref)
+ let run=base.clone()
+ provide {std.tasks.PoolTasks} {ultraFrameCrew(mut run)}
+ assert parSame(ref,run)
+}
+
+test "RSP fast-path LBV, LHV, SHV, odd vector and unaligned LW/SW match spStep" {
+ let base=Ultra{}
+ assert loadUltra(mut base,ultraDemo())
+ // Seed DMEM with varied non-zero bytes.
+ for i in 0..128 {base.sp[i]=((i*0x13579bdf+0x2468ace1)&0xffffffff).to_u32()}
+ // RSP program testing unaligned LW/SW, LBV, odd LQV/SQV, LHV, SHV.
+ let prog:Vec<u64> = [
+  0x24010005, // addiu r1, r0, 5 (unaligned base)
+  0x8c220000, // lw r2, 0(r1) (unaligned LW at addr 5)
+  0xac220040, // sw r2, 0x40(r1) (unaligned SW at addr 0x45)
+  0xc8210003, // lbv v1[0], 3(r1) (kind=0, elem=0, offset=3)
+  0xc8210082, // lbv v1[1], 2(r1) (kind=0, elem=1, offset=2)
+  0xc8222181, // lqv v2[3], 16(r1) (kind=4, elem=3, odd addr 21)
+  0xe8222184, // sqv v2[3], 64(r1) (kind=4, elem=3, odd addr 69)
+  0xc8234101, // lhv v3[2], 16(r1) (kind=8, elem=2, offset=1)
+  0xe8234105, // shv v3[2], 80(r1) (kind=8, elem=2, offset=5)
+  0x00000000  // nop
+ ]
+ for i in 0..prog.len() {base.sp[1024+i]=prog[i].to_u32()}
+ base.rsp.pc=0;base.rsp.next=4
+ // Run step-by-step reference using spStep.
+ let ref=base.clone()
+ for _ in 0..prog.len() {spStep(mut ref)}
+ // Run fast-path spGo.
+ let fast=base.clone()
+ spRecall(mut fast)
+ let _=spGo(mut fast,10000,prog.len())
+ assert fast.rsp.pc==ref.rsp.pc && fast.rsp.next==ref.rsp.next
+ for i in 0..32 {assert fast.rsp.r[i]==ref.rsp.r[i]}
+ for i in 0..256 {assert fast.rsp.v[i]==ref.rsp.v[i]}
+ for i in 0..1024 {assert fast.sp[i]==ref.sp[i]}
 }
 
 test "N64 predecoded strip-binned rasteriser matches serial across worker counts 1 to 6" {
