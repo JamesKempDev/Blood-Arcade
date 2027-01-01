@@ -7,6 +7,7 @@ namespace orbit
 // with exact (pc, next, used, count) for spGo / spStep to handle.
 pub extern service Jit {
  fn stamp(@ptr mut ticks:[u64])->i32 = "QueryPerformanceCounter"
+ fn feature(n:u32)->i32 = "IsProcessorFeaturePresent"
  fn alloc(addr:u64,size:u64,kind:u32,prot:u32)->u64 = "VirtualAlloc"
  fn protect(addr:u64,size:u64,prot:u32,@ptr mut old:[u32])->i32 = "VirtualProtect"
  fn free(addr:u64,size:u64,kind:u32)->i32 = "VirtualFree"
@@ -26,13 +27,14 @@ priv struct NativePlan {
 pub struct SpJit {
  timing:bool=false,flush:u64=0,output:u64=0,nativeOps:u64=0,fallbackOps:u64=0,
  saved:Vec<NativePlan> = [],hits:u64=0,builds:u64=0,
- cpu:CpuNative=CpuNative{},
+ cpu:CpuNative=CpuNative{},native:SpNative=SpNative{},
  slab:u64=0,used:u64=0,ready:bool=false,
  code:Vec<u32> = [],entry:Vec<u64> = [],budget:Vec<u64> = []
 }
 
 pub fn jitDrop(mut j:SpJit) needs {Jit} {
  cpuDrop(mut j.cpu)
+ nativeDrop(mut j.native)
  if j.slab!=0 {let _=Jit.free(j.slab,0,0x8000)}
  j.slab=0;j.used=0;j.ready=false;j.saved.clear();j.code.clear();j.entry.clear();j.budget.clear()
 }

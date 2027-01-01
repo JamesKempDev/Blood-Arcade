@@ -281,6 +281,38 @@ priv fn fpCost(s:Ultra,op:u64)->u64 {
   _ => 4
  }
 }
+// Nearly all floating point of games adds, multiplies, compares or moves
+// ordinary singles and rounds to the nearest. This does these at once and
+// returns what fpCost says, or FP_LONG with nothing changed for the rest.
+const FP_LONG:u64=255
+@overflow(wrap)
+priv fn fpQuick(mut s:Ultra,op:u64)->u64 {
+ let f=op&63
+ if ((op>>21)&31)!=16 || (s.fcr&3)!=0 || f>2 && f<48 {return FP_LONG}
+ let p=fpFirst(s,op,false)&0xffffffff
+ let q=fpSecond(s,op,false)&0xffffffff
+ let a=(p>>23)&255
+ let b=(q>>23)&255
+ if a==255 || b==255 || a==0 && (p&0x7fffff)!=0 || b==0 && (q&0x7fffff)!=0 {return FP_LONG}
+ let x=usfloat(p)
+ let y=usfloat(q)
+ if f>=48 {
+  s.fcr=(s.fcr&0xff7c0fff)|if (f&2)!=0 && x==y || (f&4)!=0 && x<y {0x800000} else {0}
+  return 0
+ }
+ let z=if f==1 {0.0-y} else {y}
+ let n=if f==2 {x*y} else if f==1 {x-y} else {x+y}
+ let size=ubits(n)&0x7fffffffffffffff
+ if size!=0 && (size<0x3810000000000000 || size>=0x47e0000000000000) {return FP_LONG}
+ let raw=usbits(n)
+ let bits:u64=0
+ if usfloat(raw)!=n {bits=1}
+ else if f!=2 {let back=n-x;if (x-(n-back))+(z-back)!=0.0 {bits=1}}
+ if (s.fcr&(bits<<7))!=0 {return FP_LONG}
+ s.fcr=(s.fcr&0xfffc0fff)|(bits<<12)|(bits<<2)
+ s.fp[(op>>6)&31]=raw
+ if f==2 {if (p&0x7fffff)==0 || (q&0x7fffff)==0 {1} else {4}} else if a==0 || b==0 {1} else {2}
+}
 // The register that the next instruction would have to wait for, or 0.
 priv fn fpHeld(op:u64)->u64 {
  let a=(op>>21)&31

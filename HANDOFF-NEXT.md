@@ -1,4 +1,6 @@
-# Blood Arcade — Technical Handoff (0.21.7.32, 1 January 2027)
+# Blood Arcade — Technical Handoff (0.21.7.33, 1 January 2027)
+
+0.21.7.33 follows 0.21.7.32 in the same pull request. See its section at the end of CLAUDE.md. Next: how Conker runs on the real PC, then the flicker in World Driver Championship and Banjo-Tooie stalling on load.
 
 0.21.7.32 follows e31a49a. See its section at the end of CLAUDE.md. Next: time the profiled build with `--window64 standard 1200 CARTRIDGE` on the real card with nothing else running, then look at the late frames that spend their time in Core. The .31 notes follow.
 

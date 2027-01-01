@@ -23,7 +23,7 @@ priv fn playerStep64(mut m:Session,mut g:Glass,input:u64,show:bool,mut t:PlayerT
 priv struct WindowRun {
  stats:Bench64=Bench64{},rewind:bool=true,fastGpu:bool=false,
  saves:u64=0,checkpointMaxUs:u64=0,readUs:u64=0,saveUs:u64=0,submitUs:u64=0,swapUs:u64=0,
- lateCoreUs:u64=0,lateSubmitUs:u64=0,lateSwapUs:u64=0,nativeOps:u64=0,fallbackOps:u64=0,planHits:u64=0,blocks:u64=0,reused:u64=0,gpuUs:u64=0,wideFrames:u64=0,rdpCommands:u64=0,peakWidth:u64=0
+ lateCoreUs:u64=0,lateSubmitUs:u64=0,lateSwapUs:u64=0,nativeOps:u64=0,fallbackOps:u64=0,planHits:u64=0,blocks:u64=0,nativeRuns:u64=0,handedBack:u64=0,programs:u64=0,reused:u64=0,gpuUs:u64=0,wideFrames:u64=0,rdpCommands:u64=0,peakWidth:u64=0
 }
 // Use the real Win32 context, player checkpoint policy, OpenGL draw and
 // SwapBuffers. Keep the window hidden, with no input, saves or frame limiter.
@@ -98,6 +98,7 @@ priv fn window64(args:Vec<str>) needs {Win,Gl,Card,Paint,PaintText,Jit,std.tasks
  b.trims=m.ultra.metrics.overruns;b.reserved=m.ultra.metrics.reserved
  b.shortFrames=m.ultra.metrics.shortFrames;b.skipped=m.ultra.metrics.skipped
  r.nativeOps=m.spJit.nativeOps;r.fallbackOps=m.spJit.fallbackOps
+ r.nativeRuns=m.spJit.native.calls;r.handedBack=m.spJit.native.slow;r.programs=m.spJit.native.builds
  r.planHits=m.spJit.hits;r.blocks=m.spJit.builds;r.reused=g.painter.reused;r.rdpCommands=m.ultra.dp.commands;r.gpuUs=m.ultra.card.took
  benchStats(mut b,mut ns)
  if b.frames>0 {

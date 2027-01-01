@@ -1,0 +1,915 @@
+namespace orbit
+
+// A whole program of the signal processor as machine code for PCs with AVX2.
+// Eight lanes fit one register, and the accumulator and the flags stay in
+// registers, so calculations follow each other without going through spGo.
+// Every instruction has an address of its own (image.pc), because a slice may
+// end or begin at any of them. Time is counted down after each one. Ports,
+// stops and rare transfers leave for spGo, which also stays the description
+// that --native-check and the tests compare this with.
+priv const NATIVE_SLAB:u64=16777216
+priv const NATIVE_PLANS:u64=64
+// What lies at the start of the slab, shared by all programs.
+priv const G_FULL:u64=32
+priv const G_MOST:u64=64
+priv const G_LEAST:u64=96
+priv const G_HALF:u64=128
+priv const G_WIDE:u64=160
+priv const G_INVERSE:u64=256
+priv const G_ROOT:u64=1280
+priv const G_LOAD:u64=4096
+priv const G_ROW:u64=20480
+priv const G_STORE:u64=53248
+priv const G_PUT:u64=69632
+priv const G_BYTES:u64=102400
+priv const G_PICK:u64=110592
+priv const G_PLACE:u64=112640
+priv const G_SIZE:u64=114688
+// Places in state, in units of eight bytes.
+priv const N_REASON:u64=8
+priv const N_PC:u64=16
+priv const N_NEXT:u64=24
+priv const N_VALID:u64=32
+priv const N_CARRY:u64=40
+priv const N_COND:u64=48
+priv const N_EXTRA:u64=56
+priv const N_BUS:u64=64
+priv const N_DIV:u64=72
+priv const N_HIGH:u64=80
+priv const N_LONG:u64=88
+priv const N_MEM:u64=96
+priv const N_RAM:u64=104
+priv const N_TURNED:u64=112
+priv const N_PORTS:u64=128
+priv const N_SEEN:u64=256
+
+priv struct NativeImage {code:Vec<u32> = [],addr:u64=0,seen:u64=0}
+pub struct SpNative {
+ checked:bool=false,able:bool=false,slab:u64=0,used:u64=0,
+ images:Vec<NativeImage> = [],now:u64=0,ready:bool=false,
+ state:Vec<i64> = [],calls:u64=0,slow:u64=0,ports:u64=0,plain:u64=0,builds:u64=0
+}
+pub fn nativeDrop(mut j:SpNative) needs {Jit} {
+ if j.slab!=0 {let _=Jit.free(j.slab,0,0x8000)}
+ j.slab=0;j.used=0;j.images.clear();j.ready=false
+}
+priv fn nativeAble(mut j:SpNative)->bool needs {Jit} {
+ if !j.checked {
+  j.checked=true
+  if Jit.feature(40)!=0 {
+   j.slab=Jit.alloc(0,NATIVE_SLAB,0x3000,0x04)
+   if j.slab!=0 {
+    let g=nativeTables()
+    let _=Jit.copy(j.slab,g,g.len())
+    j.used=G_SIZE;j.able=true;j.state=Vec.filled<i64>(64,0)
+   }
+  }
+ }
+ j.able
+}
+
+// Tables. Bytes of the processor's memory lie as in big-endian words, so the
+// byte at a is found at a^3 on the PC. A lane is 32 bits with a zero upper half.
+priv fn nt32(mut t:Vec<u8>,at:u64,v:u64) {for i in 0..4 {t[at+i]=((v>>(8*i))&255).to_u8()}}
+@overflow(wrap)
+priv fn nativeTables()->Vec<u8> {
+ let t=Vec.filled<u8>(G_SIZE,0)
+ for i in 0..8 {
+  nt32(mut t,4*i,1<<i);nt32(mut t,G_FULL+4*i,65535);nt32(mut t,G_MOST+4*i,32767)
+  nt32(mut t,G_LEAST+4*i,0xffff8000);nt32(mut t,G_HALF+4*i,0x4000);nt32(mut t,G_WIDE+4*i,65536)
+ }
+ for i in 0..512 {
+  let a=spInverse(i)
+  let b=spRoot(i)
+  t[G_INVERSE+2*i]=(a&255).to_u8();t[G_INVERSE+2*i+1]=(a>>8).to_u8()
+  t[G_ROOT+2*i]=(b&255).to_u8();t[G_ROOT+2*i+1]=(b>>8).to_u8()
+ }
+ for elem in 0..16 {
+  for kind in 0..6 {
+   for al in 0..(if kind<4 {4u64} else {16}) {
+    // First byte within the window, number of bytes, first byte of the register.
+    let n=if kind<4 {1u64<<kind} else if kind==4 {16-al} else {al}
+    let first=if kind==5 {0u64} else {al}
+    let from=if kind==5 {elem+16-al} else {elem}
+    let load=if kind<4 {G_LOAD+((kind*16+elem)*4+al)*64} else {G_ROW+((kind-4)*256+elem*16+al)*64}
+    let store=if kind<4 {G_STORE+((kind*16+elem)*4+al)*64} else {G_PUT+((kind-4)*256+elem*16+al)*64}
+    for k in 0..8 {
+     t[load+4*k]=128;t[load+4*k+1]=128;t[load+4*k+2]=128;t[load+4*k+3]=128
+     t[load+32+4*k]=255;t[load+32+4*k+1]=255
+    }
+    for k in 0..32 {t[store+k]=128}
+    for k in 0..16 {t[store+32+k]=255}
+    for j in 0..n {
+     if first+j<16 {
+      let p=from+j
+      if p<16 {
+       let at=(p>>1)*4+1-(p&1)
+       t[load+at]=((first+j)^3).to_u8();t[load+32+at]=0
+      }
+      let q=p&15
+      let lane=q>>1
+      t[store+(lane>>2)*16+((first+j)^3)]=((lane&3)*4+1-(q&1)).to_u8()
+      t[store+32+((first+j)^3)]=0
+     }
+    }
+   }
+  }
+  // Packed bytes, one to a lane, in the upper half of its 16 bits.
+  for al in 0..8 {
+   for kind in 0..2 {
+    let at=G_BYTES+(kind*128+elem*8+al)*32
+    for k in 0..8 {
+     for i in 0..4 {t[at+4*k+i]=128}
+     t[at+4*k+1]=(((al+16-elem+k*(1+kind))&15)^3).to_u8()
+    }
+   }
+  }
+  for kind in 0..2 {
+   let at=G_PICK+(kind*16+elem)*64
+   for k in 0..8 {
+    let e=(elem+k)&15
+    nt32(mut t,at+4*k,e&7);nt32(mut t,at+32+4*k,if (e<8)==(kind==0) {8} else {7})
+   }
+  }
+ }
+ for al in 0..4 {
+  let at=G_PLACE+al*64
+  for k in 0..32 {t[at+k]=128}
+  for k in 0..16 {t[at+32+k]=255}
+  for k in 0..8 {t[at+(k>>2)*16+((al+k)^3)]=((k&3)*4).to_u8();t[at+32+((al+k)^3)]=0}
+ }
+ t
+}
+
+// The assembler. Bytes are written from the left, n of them.
+priv fn ox(mut b:Vec<u8>,v:u64,n:u64) {
+ let i=n
+ while i>0 {i-=1;b.push(((v>>(8*i))&255).to_u8())}
+}
+// VEX instructions. w is the width bit, l one for 256 bits, at 2 or 3 the map
+// beyond the first, pp 1 for 66, 2 for f3 and 3 for f2.
+priv fn vx(mut b:Vec<u8>,map:u64,pp:u64,w:u64,l:u64,op:u64,d:u64,a:u64,m:u64) {
+ emit8(mut b,0xc4)
+ emit8(mut b,((1-(d>>3))<<7)|64|((1-(m>>3))<<5)|map)
+ emit8(mut b,(w<<7)|((15-a)<<3)|(l<<2)|pp)
+ emit8(mut b,op);emit8(mut b,0xc0|((d&7)<<3)|(m&7))
+}
+// The same with memory at a base register, neither rsp nor r12.
+priv fn vm(mut b:Vec<u8>,map:u64,pp:u64,w:u64,l:u64,op:u64,d:u64,a:u64,base:u64,at:u64) {
+ emit8(mut b,0xc4)
+ emit8(mut b,((1-(d>>3))<<7)|64|((1-(base>>3))<<5)|map)
+ emit8(mut b,(w<<7)|((15-a)<<3)|(l<<2)|pp)
+ emit8(mut b,op);emit8(mut b,0x80|((d&7)<<3)|(base&7));emit32(mut b,at)
+}
+// And with a base and an index, which is one of the first eight.
+priv fn vi(mut b:Vec<u8>,map:u64,pp:u64,l:u64,op:u64,d:u64,a:u64,base:u64,index:u64,at:u64) {
+ emit8(mut b,0xc4)
+ emit8(mut b,((1-(d>>3))<<7)|64|((1-(base>>3))<<5)|map)
+ emit8(mut b,((15-a)<<3)|(l<<2)|pp)
+ emit8(mut b,op);emit8(mut b,0x84|((d&7)<<3));emit8(mut b,(index<<3)|(base&7));emit32(mut b,at)
+}
+// Lanes of 32 bits: 1 for the second map, 2 for the third.
+priv fn v1(mut b:Vec<u8>,op:u64,d:u64,a:u64,m:u64) {vx(mut b,1,1,0,1,op,d,a,m)}
+priv fn v2(mut b:Vec<u8>,op:u64,d:u64,a:u64,m:u64) {vx(mut b,2,1,0,1,op,d,a,m)}
+// Registers that are always there.
+priv const RT:u64=6
+priv const RL:u64=7
+priv const RC:u64=8
+priv const RD:u64=9
+priv const RS:u64=10
+priv const RM:u64=11
+priv const RZ:u64=12
+priv const RF:u64=13
+priv const RH:u64=14
+priv const RN:u64=15
+priv fn vAdd(mut b:Vec<u8>,d:u64,a:u64,m:u64) {v1(mut b,0xfe,d,a,m)}
+priv fn vSub(mut b:Vec<u8>,d:u64,a:u64,m:u64) {v1(mut b,0xfa,d,a,m)}
+priv fn vAnd(mut b:Vec<u8>,d:u64,a:u64,m:u64) {v1(mut b,0xdb,d,a,m)}
+priv fn vAndNot(mut b:Vec<u8>,d:u64,a:u64,m:u64) {v1(mut b,0xdf,d,a,m)}
+priv fn vOr(mut b:Vec<u8>,d:u64,a:u64,m:u64) {v1(mut b,0xeb,d,a,m)}
+priv fn vXor(mut b:Vec<u8>,d:u64,a:u64,m:u64) {v1(mut b,0xef,d,a,m)}
+priv fn vSame(mut b:Vec<u8>,d:u64,a:u64,m:u64) {v1(mut b,0x76,d,a,m)}
+priv fn vOver(mut b:Vec<u8>,d:u64,a:u64,m:u64) {v1(mut b,0x66,d,a,m)}
+priv fn vClear(mut b:Vec<u8>,d:u64) {vXor(mut b,d,d,d)}
+priv fn vOnes(mut b:Vec<u8>,d:u64) {vSame(mut b,d,d,d)}
+// Shifts: 2 is right, 4 right with the sign, 6 left.
+priv fn vShift(mut b:Vec<u8>,kind:u64,d:u64,a:u64,n:u64) {vx(mut b,1,1,0,1,0x72,kind,d,a);emit8(mut b,n)}
+// yes where the mask is set, otherwise no.
+priv fn vPick(mut b:Vec<u8>,d:u64,mask:u64,yes:u64,no:u64) {vx(mut b,3,1,0,1,0x4c,d,no,yes);emit8(mut b,mask<<4)}
+priv fn vTake(mut b:Vec<u8>,d:u64,base:u64,at:u64) {vm(mut b,1,2,0,1,0x6f,d,0,base,at)}
+priv fn vPut(mut b:Vec<u8>,d:u64,base:u64,at:u64) {vm(mut b,1,2,0,1,0x7f,d,0,base,at)}
+// A copy that knows nothing of the upper half of each lane but its sign.
+priv fn vSigned(mut b:Vec<u8>,d:u64,a:u64) {vShift(mut b,6,d,a,16);vShift(mut b,4,d,d,16)}
+// The limits of spLimit, spUpper and spLowest. The result is in 0, 4 is lost.
+priv fn vLimit(mut b:Vec<u8>,a:u64) {v2(mut b,0x39,0,a,RH);v2(mut b,0x3d,0,0,RN);vAnd(mut b,0,0,RF)}
+priv fn vUpper(mut b:Vec<u8>) {vOver(mut b,4,RT,RH);v2(mut b,0x3d,0,RT,RZ);vPick(mut b,0,4,RF,0)}
+priv fn vLowest(mut b:Vec<u8>) {vOver(mut b,4,RN,RT);vAndNot(mut b,0,4,RL);vOver(mut b,4,RT,RH);vPick(mut b,0,4,RF,0)}
+
+// Jumps within one instruction, and those to its way out.
+priv fn skip8(mut b:Vec<u8>,jump:u64)->u64 {emit8(mut b,jump);emit8(mut b,0);b.len()-1}
+priv fn land8(mut b:Vec<u8>,at:u64) {
+ let n=b.len()-at-1
+ assert n<128
+ b[at]=n.to_u8()
+}
+// A way out: where the jump is, the place of the instruction, the one after it
+// (4096 for the next, 8192 if the place is already noted) and the reason.
+@derive(Copy)
+priv struct NativeOut {at:u64=0,pc:u64=0,next:u64=4096,why:u64=0}
+@derive(Copy)
+priv struct NativeLink {at:u64=0,to:u64=0}
+priv struct NativeJob {
+ b:Vec<u8> = [],outs:Vec<NativeOut> = [],links:Vec<NativeLink> = [],pc:Vec<u64> = []
+}
+// The place a program is at while one instruction is written.
+@derive(Copy)
+priv struct NativeAt {pc:u64=0,next:u64=4096}
+// jump is the second byte of a long conditional jump.
+priv fn outIf(mut j:NativeJob,jump:u64,p:NativeAt,why:u64) {
+ emit8(mut j.b,0x0f);emit8(mut j.b,jump)
+ j.outs.push(NativeOut{at:j.b.len(),pc:p.pc,next:p.next,why:why});emit32(mut j.b,0)
+}
+priv fn outNow(mut j:NativeJob,p:NativeAt,why:u64) {
+ emit8(mut j.b,0xe9)
+ j.outs.push(NativeOut{at:j.b.len(),pc:p.pc,next:p.next,why:why});emit32(mut j.b,0)
+}
+priv fn goTo(mut j:NativeJob,to:u64) {
+ emit8(mut j.b,0xe9)
+ j.links.push(NativeLink{at:j.b.len(),to:to});emit32(mut j.b,0)
+}
+// Time passes, and the slice may be over: sub rdi, n; jle out.
+priv fn spend64(mut j:NativeJob,n:i64,after:NativeAt) {
+ if n==0 {return}
+ ox(mut j.b,0x4881ef,3);emit32(mut j.b,n.to_u64())
+ outIf(mut j,0x8e,after,0)
+}
+priv fn nativeGap(plan:Vec<u16>,pc:u64)->i64 {(((plan[(pc&4092)>>2].to_u64()>>8)&127)*SP_STEP).to_i64()}
+
+// Everything but jumps. False if only spGo knows it.
+@overflow(wrap)
+priv fn nativeOne(mut j:NativeJob,op:u64,kind:u64,p:NativeAt)->bool {
+ let rt=(op>>16)&31
+ let rd=(op>>11)&31
+ if kind>=64 {nativeMath(mut j.b,op,kind);return true}
+ if kind==41 {return nativeLoad(mut j,op,p)}
+ if kind==42 {return nativeStore(mut j,op,p)}
+ let imm=op&65535
+ let wide=((imm<<48).to_i64()>>48).to_u64()&0xffffffff
+ if kind==34 || kind==37 || kind==39 {
+  // Half words at even places.
+  if kind!=39 && rt==0 {return true}
+  emitDmemAddr(mut j.b,(op>>21)&31,wide)
+  ox(mut j.b,0xa801,2);outIf(mut j,0x85,p,1)
+  ox(mut j.b,0x83f002,3)
+  if kind==39 {emitLoadEcx(mut j.b,rt);ox(mut j.b,0x66890c02,4)}
+  else {ox(mut j.b,if kind==34 {0x0fbf0402} else {0x0fb70402},4);emitStoreEax(mut j.b,rt)}
+  return true
+ }
+ if jitScalarOk(kind) {return emitScalar(mut j.b,op,kind)}
+ if kind==31 {
+  if rt!=0 {ox(mut j.b,0x410fbf80,4);emit32(mut j.b,rd*32+((op>>8)&7)*4);emitStoreEax(mut j.b,rt)}
+  return true
+ }
+ if kind==32 {
+  // vmovd and a broadcast, then one lane of the register.
+  emitLoadEax(mut j.b,rt);ox(mut j.b,0x0fb7c0,3)
+  vx(mut j.b,1,1,0,0,0x6e,0,0,0);nativeLane(mut j.b,rd*32,(op>>8)&7)
+  return true
+ }
+ if kind==43 {
+  if rd==12 {outNow(mut j,p,2);return true}
+  ox(mut j.b,0x490fba61,4);emit8(mut j.b,N_VALID);emit8(mut j.b,rd)
+  outIf(mut j,0x83,p,2)
+  ox(mut j.b,0x418b81,3);emit32(mut j.b,N_PORTS+8*rd)
+  emitStoreEax(mut j.b,rt)
+  return true
+ }
+ if kind==44 {
+  let d=rd&3
+  if d==2 {ox(mut j.b,0x418b41,3);emit8(mut j.b,N_EXTRA)}
+  else {
+   vx(mut j.b,1,0,0,1,0x50,0,0,if d==0 {RC} else {RS})
+   vx(mut j.b,1,0,0,1,0x50,1,0,if d==0 {RD} else {RM})
+   ox(mut j.b,0xc1e10809c8,5)
+  }
+  // The bus keeps 16 bits, the register their sign.
+  ox(mut j.b,0x0fb7c8,3);ox(mut j.b,0x498949,3);emit8(mut j.b,N_BUS)
+  if d<2 {ox(mut j.b,0x0fbfc0,3)}
+  emitStoreEax(mut j.b,rt)
+  return true
+ }
+ if kind==45 {
+  emitLoadEax(mut j.b,rt)
+  emit8(mut j.b,0x25);emit32(mut j.b,if (rd&1)==0 {8191} else {0xffffff})
+  ox(mut j.b,0x498941,3);emit8(mut j.b,if (rd&1)==0 {N_MEM} else {N_RAM})
+  return true
+ }
+ false
+}
+// The lowest lane of 0 into one lane of the register at reg.
+priv fn nativeLane(mut b:Vec<u8>,reg:u64,lane:u64) {
+ v2(mut b,0x58,0,0,0)
+ vTake(mut b,1,8,reg)
+ vx(mut b,3,1,0,1,0x02,0,1,0);emit8(mut b,1<<lane)
+ vPut(mut b,0,8,reg)
+}
+// The registers of an instruction: the first into 0, the second into 1.
+priv fn nativeSecond(mut b:Vec<u8>,op:u64) {
+ let t=((op>>16)&31)*32
+ let e=(op>>21)&15
+ if e<2 {vTake(mut b,1,8,t)}
+ else if e>7 {vm(mut b,2,1,0,1,0x58,1,0,8,t+4*(e&7))}
+ else {vm(mut b,1,1,0,1,0x70,1,0,8,t);emit8(mut b,if e==2 {0xa0} else if e==3 {0xf5} else {(e&3)*0x55})}
+}
+@overflow(wrap)
+priv fn nativeMath(mut b:Vec<u8>,op:u64,kind:u64) {
+ let dest=((op>>6)&31)*32
+ let e=(op>>21)&15
+ if kind==119 {return}
+ if kind==93 {
+  if e==8 {vShift(mut b,2,0,RT,16)} else if e==9 {vAnd(mut b,0,RT,RF)} else if e==10 {vPut(mut b,RL,8,dest);return} else {vClear(mut b,0)}
+  vPut(mut b,0,8,dest);return
+ }
+ nativeSecond(mut b,op)
+ if kind>=112 {nativeSingle(mut b,op,kind-64);return}
+ vTake(mut b,0,8,((op>>11)&31)*32)
+ let u=kind==69 || kind==77 || kind==80 || kind==81 || kind==83 || kind==96 || kind==99 || kind==101 || kind==102
+ let w=kind==70 || kind==78 || kind==80 || kind==81 || kind==83 || kind==96 || kind==99 || kind==101 || kind==102
+ if u {vSigned(mut b,2,0)}
+ if w {vSigned(mut b,3,1)}
+ // Where the result is, if not in 0.
+ let out:u64=0
+ match kind {
+  64 | 65 => {
+   v1(mut b,0xf5,2,0,1);vm(mut b,1,1,0,1,0xfe,2,2,14,G_HALF)
+   vShift(mut b,4,RT,2,15);vAdd(mut b,2,2,2);vAnd(mut b,RL,2,RF)
+   if kind==64 {vLimit(mut b,RT)} else {vUpper(mut b)}
+  }
+  68 => {v1(mut b,0xe4,RL,0,1);vClear(mut b,RT);out=RL}
+  69 => {v2(mut b,0x40,2,2,1);vShift(mut b,4,RT,2,16);vAnd(mut b,RL,2,RF);vLimit(mut b,RT)}
+  70 => {v2(mut b,0x40,2,0,3);vShift(mut b,4,RT,2,16);vAnd(mut b,RL,2,RF);out=RL}
+  71 => {v1(mut b,0xf5,RT,0,1);vClear(mut b,RL);vLimit(mut b,RT)}
+  72 | 73 => {
+   v1(mut b,0xf5,2,0,1);vAnd(mut b,3,2,RH);vAdd(mut b,3,3,3);vAdd(mut b,RL,RL,3)
+   vShift(mut b,4,2,2,15);vAdd(mut b,RT,RT,2);vShift(mut b,2,3,RL,16);vAdd(mut b,RT,RT,3);vAnd(mut b,RL,RL,RF)
+   if kind==72 {vLimit(mut b,RT)} else {vUpper(mut b)}
+  }
+  76 => {v1(mut b,0xe4,2,0,1);vAdd(mut b,RL,RL,2);vShift(mut b,2,3,RL,16);vAdd(mut b,RT,RT,3);vAnd(mut b,RL,RL,RF);vLowest(mut b)}
+  77 | 78 => {
+   if kind==77 {v2(mut b,0x40,2,2,1)} else {v2(mut b,0x40,2,0,3)}
+   vAnd(mut b,3,2,RF);vAdd(mut b,RL,RL,3);vShift(mut b,4,2,2,16);vAdd(mut b,RT,RT,2)
+   vShift(mut b,2,3,RL,16);vAdd(mut b,RT,RT,3);vAnd(mut b,RL,RL,RF)
+   if kind==77 {vLimit(mut b,RT)} else {vLowest(mut b)}
+  }
+  79 => {v1(mut b,0xf5,2,0,1);vAdd(mut b,RT,RT,2);vLimit(mut b,RT)}
+  80 | 81 => {
+   if kind==80 {vAdd(mut b,2,2,3);vSub(mut b,2,2,RC)} else {vSub(mut b,2,2,3);vAdd(mut b,2,2,RC)}
+   vAnd(mut b,RL,2,RF);vLimit(mut b,2);vClear(mut b,RC);vClear(mut b,RD)
+  }
+  83 => {v2(mut b,0x0a,2,3,2);vAnd(mut b,RL,2,RF);v2(mut b,0x39,0,2,RH);vAnd(mut b,0,0,RF)}
+  84 => {vAdd(mut b,2,0,1);vAnd(mut b,RL,2,RF);vOver(mut b,RC,2,RF);vClear(mut b,RD);out=RL}
+  85 => {vSub(mut b,2,0,1);vAnd(mut b,RL,2,RF);vOver(mut b,RC,RZ,2);vSame(mut b,RD,2,RZ);vOnes(mut b,3);vXor(mut b,RD,RD,3);out=RL}
+  96 => {
+   vSame(mut b,4,0,1);vAnd(mut b,4,4,RC);vAnd(mut b,4,4,RD);vOver(mut b,RS,3,2);vOr(mut b,RS,RS,4)
+   nativeChosen(mut b);out=RL
+  }
+  97 => {vSame(mut b,4,0,1);vAndNot(mut b,RS,RD,4);nativeChosen(mut b);out=RL}
+  98 => {vSame(mut b,4,0,1);vOnes(mut b,5);vXor(mut b,4,4,5);vOr(mut b,RS,4,RD);nativeChosen(mut b);out=RL}
+  99 => {
+   vSame(mut b,4,0,1);vAnd(mut b,5,RC,RD);vAndNot(mut b,4,5,4);vOver(mut b,RS,2,3);vOr(mut b,RS,RS,4)
+   nativeChosen(mut b);out=RL
+  }
+  100 => {
+   vAdd(mut b,2,0,1);vAnd(mut b,3,2,RF);vSame(mut b,3,3,RZ);vOver(mut b,4,2,RF);vOnes(mut b,5);vXor(mut b,4,4,5)
+   // A flag of its own for each lane, as 0 or all ones.
+   vm(mut b,2,1,0,1,0x58,5,0,9,N_EXTRA);vTake(mut b,2,14,0);vAnd(mut b,5,5,2);vSame(mut b,5,5,2)
+   vOr(mut b,2,3,4);vAnd(mut b,3,3,4);vPick(mut b,5,5,2,3)
+   vOver(mut b,2,1,0);vOnes(mut b,3);vXor(mut b,2,2,3)
+   vPick(mut b,3,RD,RS,5);vPick(mut b,RS,RC,3,RS)
+   vPick(mut b,3,RD,RM,2);vPick(mut b,RM,RC,RM,3)
+   vSub(mut b,2,RZ,1);vAnd(mut b,2,2,RF);vPick(mut b,2,RS,2,0);vPick(mut b,3,RM,1,0);vPick(mut b,RL,RC,2,3)
+   nativeNoExtra(mut b);out=RL
+  }
+  101 => {
+   vOver(mut b,4,RZ,3);vAdd(mut b,5,2,3);vXor(mut b,RC,2,3);vOver(mut b,RC,RZ,RC);vOnes(mut b,RL)
+   vOver(mut b,RD,5,RZ);vXor(mut b,RD,RD,RL);vPick(mut b,RS,RC,RD,4)
+   vOver(mut b,RD,3,2);vXor(mut b,RD,RD,RL);vPick(mut b,RM,RC,4,RD)
+   vXor(mut b,RD,1,RF);vSame(mut b,RD,RD,0);vXor(mut b,RD,RD,RL)
+   vSame(mut b,4,5,RZ);vSame(mut b,2,2,3);vPick(mut b,4,RC,4,2);vAndNot(mut b,RD,4,RD)
+   vSame(mut b,4,5,RL);vAnd(mut b,4,4,RC);vx(mut b,1,0,0,1,0x50,0,0,4);ox(mut b,0x498941,3);emit8(mut b,N_EXTRA)
+   vSub(mut b,2,RZ,1);vAnd(mut b,2,2,RF);vPick(mut b,2,RS,2,0);vPick(mut b,3,RM,1,0);vPick(mut b,RL,RC,2,3)
+   out=RL
+  }
+  102 => {
+   vOver(mut b,4,RZ,3);vXor(mut b,5,2,3);vOver(mut b,5,RZ,5)
+   vAdd(mut b,RL,2,3);vOver(mut b,RL,RZ,RL);vPick(mut b,RS,5,RL,4)
+   vOver(mut b,RL,3,2);vOnes(mut b,RC);vXor(mut b,RL,RL,RC);vPick(mut b,RM,5,4,RL)
+   vXor(mut b,2,1,RF);vPick(mut b,2,RS,2,0);vPick(mut b,3,RM,1,0);vPick(mut b,RL,5,2,3)
+   nativeNoExtra(mut b);out=RL
+  }
+  103 => {vPick(mut b,RL,RS,0,1);vClear(mut b,RC);vClear(mut b,RD);out=RL}
+  104 | 105 => {vAnd(mut b,RL,0,1);if kind==105 {vXor(mut b,RL,RL,RF)};out=RL}
+  106 | 107 => {vOr(mut b,RL,0,1);if kind==107 {vXor(mut b,RL,RL,RF)};out=RL}
+  _ => {vXor(mut b,RL,0,1);if kind==109 {vXor(mut b,RL,RL,RF)};out=RL}
+ }
+ vPut(mut b,out,8,dest)
+}
+priv fn nativeChosen(mut b:Vec<u8>) {vPick(mut b,RL,RS,0,1);vClear(mut b,RC);vClear(mut b,RD);vClear(mut b,RM)}
+priv fn nativeNoExtra(mut b:Vec<u8>) {vClear(mut b,RC);vClear(mut b,RD);ox(mut b,0x49c741,3);emit8(mut b,N_EXTRA);emit32(mut b,0)}
+// Reciprocals, roots and moves of one lane, as in spOne.
+@overflow(wrap)
+priv fn nativeSingle(mut b:Vec<u8>,op:u64,f:u64) {
+ let t=((op>>16)&31)*32
+ let e=(op>>21)&15
+ let lane=(op>>11)&7
+ let dest=((op>>6)&31)*32
+ // movzx eax, the lane that is read
+ ox(mut b,0x410fb780,4);emit32(mut b,t+4*(if f==51 {spLane(e,lane)&7} else {e&7}))
+ v1(mut b,0x6f,RL,0,1)
+ if f==50 || f==54 {
+  ox(mut b,0x498941,3);emit8(mut b,N_HIGH)
+  ox(mut b,0x49c741,3);emit8(mut b,N_LONG);emit32(mut b,1)
+  ox(mut b,0x410fb741,4);emit8(mut b,N_DIV+2)
+ } else if f!=51 {
+  if (f&1)!=0 {
+   // The high half counts if one came before.
+   ox(mut b,0x0fbfc8,3)
+   ox(mut b,0x458b51,3);emit8(mut b,N_HIGH)
+   ox(mut b,0x41c1e2104109c2,7)
+   ox(mut b,0x498379,3);emit8(mut b,N_LONG);emit8(mut b,0)
+   ox(mut b,0x410f45ca,4);ox(mut b,0x89c8,2)
+  } else {ox(mut b,0x0fbfc0,3)}
+  ox(mut b,0x49c741,3);emit8(mut b,N_LONG);emit32(mut b,0)
+  // r10d: the sign as 0 or all ones. eax: the size.
+  ox(mut b,0x4189c241c1fa1f,7)
+  ox(mut b,0x85c0,2);let some=skip8(mut b,0x75)
+  ox(mut b,0xb8ffffff7f,5);let a=skip8(mut b,0xeb)
+  land8(mut b,some)
+  ox(mut b,0x3d0080ffff,5);let plain=skip8(mut b,0x75)
+  ox(mut b,0xb80000ffff,5);let c=skip8(mut b,0xeb)
+  land8(mut b,plain)
+  // Flags still say how the number compares with -32768.
+  ox(mut b,0x0f9fc1,3);ox(mut b,0x0fb6c9,3);ox(mut b,0x4421d1,3);ox(mut b,0x4431d0,3);ox(mut b,0x01c8,2)
+  // ecx: leading zeros. r11d: the place in the table.
+  ox(mut b,0x0fbdc883f11f,6)
+  ox(mut b,0x4189c341d3e3,6)
+  ox(mut b,0x41c1eb16,4);ox(mut b,0x4181e3ff010000,7)
+  if f>=52 {
+   ox(mut b,0x4181e3fe010000,7);ox(mut b,0x89c883e0014109c3,8)
+   ox(mut b,0x430fb7845e,5);emit32(mut b,G_ROOT)
+  } else {ox(mut b,0x430fb7845e,5);emit32(mut b,G_INVERSE)}
+  ox(mut b,0x0d00000100c1e00e,8)
+  ox(mut b,0x83f11f,3)
+  if f>=52 {ox(mut b,0xd1e9,2)}
+  ox(mut b,0xd3e8,2);ox(mut b,0x4431d0,3)
+  land8(mut b,a);land8(mut b,c)
+  ox(mut b,0x498941,3);emit8(mut b,N_DIV)
+  ox(mut b,0x0fb7c0,3)
+ }
+ vx(mut b,1,1,0,0,0x6e,0,0,0);nativeLane(mut b,dest,lane)
+}
+
+// The place in memory that a transfer begins at, in eax.
+@overflow(wrap)
+priv fn nativePlace(mut b:Vec<u8>,op:u64,step:u64) {
+ let offset=if (op&64)!=0 {(op&127)-128} else {op&63}
+ emitDmemAddr(mut b,(op>>21)&31,(offset*step)&0xffffffff)
+}
+// ecx = (eax & mask) << shift, then eax goes down to the start of the window.
+priv fn nativeWindow(mut b:Vec<u8>,mask:u64,shift:u64) {
+ ox(mut b,0x89c183e1,4);emit8(mut b,mask);ox(mut b,0xc1e1,2);emit8(mut b,shift)
+ ox(mut b,0x83e0,2);emit8(mut b,255-mask)
+}
+// Bytes from 0 into a register, the others of which stay.
+priv fn nativeMerge(mut b:Vec<u8>,reg:u64,table:u64) {
+ vi(mut b,2,1,1,0x00,0,0,14,1,table)
+ vi(mut b,1,2,1,0x6f,1,0,14,1,table+32)
+ vm(mut b,1,1,0,1,0xdb,1,1,8,reg)
+ vOr(mut b,0,0,1);vPut(mut b,0,8,reg)
+}
+@overflow(wrap)
+priv fn nativeLoad(mut j:NativeJob,op:u64,p:NativeAt)->bool {
+ let kind=(op>>11)&31
+ let elem=(op>>7)&15
+ let reg=((op>>16)&31)*32
+ if kind==0 || kind==1 {
+  nativePlace(mut j.b,op,1u64<<kind)
+  if kind==1 {ox(mut j.b,0xa801,2);outIf(mut j,0x85,p,1)}
+  nativeWindow(mut j.b,3,6)
+  vi(mut j.b,2,1,1,0x58,0,0,2,0,0)
+  nativeMerge(mut j.b,reg,G_LOAD+(kind*16+elem)*256)
+  return true
+ }
+ if kind==2 || kind==3 {
+  let size=1u64<<kind
+  let table=G_LOAD+(kind*16+elem)*256
+  nativePlace(mut j.b,op,size)
+  ox(mut j.b,0xa803,2);let odd=skip8(mut j.b,0x75)
+  if kind==3 {emit8(mut j.b,0x3d);emit32(mut j.b,4096-size);outIf(mut j,0x87,p,1)}
+  vi(mut j.b,2,1,1,if kind==2 {0x58} else {0x59},0,0,2,0,0)
+  vm(mut j.b,2,1,0,1,0x00,0,0,14,table)
+  vTake(mut j.b,1,14,table+32);vm(mut j.b,1,1,0,1,0xdb,1,1,8,reg);vOr(mut j.b,0,0,1);vPut(mut j.b,0,8,reg)
+  let done=skip8(mut j.b,0xeb)
+  land8(mut j.b,odd)
+  emit8(mut j.b,0x3d);emit32(mut j.b,4083);outIf(mut j,0x87,p,1)
+  nativeWindow(mut j.b,3,6)
+  vi(mut j.b,2,1,1,0x5a,0,0,2,0,0)
+  nativeMerge(mut j.b,reg,table)
+  land8(mut j.b,done)
+  return true
+ }
+ if kind==4 || kind==5 {
+  nativePlace(mut j.b,op,16)
+  nativeWindow(mut j.b,15,6)
+  vi(mut j.b,2,1,1,0x5a,0,0,2,0,0)
+  nativeMerge(mut j.b,reg,G_ROW+((kind-4)*16+elem)*1024)
+  return true
+ }
+ if kind>=6 && kind<=8 {
+  nativePlace(mut j.b,op,if kind==8 {16} else {8})
+  emit8(mut j.b,0x3d);emit32(mut j.b,4087);outIf(mut j,0x87,p,1)
+  nativeWindow(mut j.b,7,5)
+  vi(mut j.b,2,1,1,0x5a,0,0,2,0,0)
+  vi(mut j.b,2,1,1,0x00,0,0,14,1,G_BYTES+((if kind==8 {16u64} else {0})+elem)*256)
+  if kind>6 {vShift(mut j.b,2,0,0,1)}
+  vPut(mut j.b,0,8,reg)
+  return true
+ }
+ false
+}
+// Bytes of 0 into the window at eax, the others of which stay.
+priv fn nativeBlend(mut b:Vec<u8>,table:u64) {
+ vi(mut b,2,1,1,0x00,0,0,14,1,table)
+ vx(mut b,3,1,0,1,0x39,0,0,1);emit8(mut b,1)
+ vx(mut b,1,1,0,0,0xeb,0,0,1)
+ vi(mut b,1,2,0,0x6f,1,0,14,1,table+32)
+ vi(mut b,1,1,0,0xdb,1,1,2,0,0)
+ vx(mut b,1,1,0,0,0xeb,0,0,1)
+ vi(mut b,1,2,0,0x7f,0,0,2,0,0)
+}
+// A register in 0 to memory at eax, size 4, 8 or 16 bytes that begin at a
+// multiple of four (or sixteen).
+priv fn nativeWhole(mut b:Vec<u8>,size:u64,table:u64) {
+ vm(mut b,2,1,0,1,0x00,0,0,14,table)
+ vx(mut b,3,1,0,1,0x39,0,0,1);emit8(mut b,1)
+ vx(mut b,1,1,0,0,0xeb,0,0,1)
+ if size==16 {vi(mut b,1,2,0,0x7f,0,0,2,0,0)} else {vi(mut b,1,1,0,if size==4 {0x7e} else {0xd6},0,0,2,0,0)}
+}
+@overflow(wrap)
+priv fn nativeStore(mut j:NativeJob,op:u64,p:NativeAt)->bool {
+ let kind=(op>>11)&31
+ let elem=(op>>7)&15
+ let reg=((op>>16)&31)*32
+ if kind==0 {
+  nativePlace(mut j.b,op,1)
+  ox(mut j.b,0x410fb688,4);emit32(mut j.b,reg+(elem>>1)*4+1-(elem&1))
+  ox(mut j.b,0x83f003880c02,6)
+  return true
+ }
+ if kind==1 && (elem&1)==0 {
+  nativePlace(mut j.b,op,2)
+  ox(mut j.b,0xa801,2);outIf(mut j,0x85,p,1)
+  ox(mut j.b,0x410fb788,4);emit32(mut j.b,reg+elem*2)
+  ox(mut j.b,0x83f00266890c02,7)
+  return true
+ }
+ if kind==2 || kind==3 || kind==6 || kind==7 {
+  let size=if kind==2 {4u64} else {8}
+  let table=if kind>5 {G_PLACE} else {G_STORE+(kind*16+elem)*256}
+  nativePlace(mut j.b,op,size)
+  // One byte of each lane, moved to its bottom.
+  let pick=G_PICK+((if kind==7 {16u64} else {0})+elem)*64
+  ox(mut j.b,0xa803,2);let odd=skip8(mut j.b,0x75)
+  if size==8 {emit8(mut j.b,0x3d);emit32(mut j.b,4088);outIf(mut j,0x87,p,1)}
+  if kind>5 {nativeBytes(mut j.b,reg,pick)} else {vTake(mut j.b,0,8,reg)}
+  nativeWhole(mut j.b,size,table)
+  let done=skip8(mut j.b,0xeb)
+  land8(mut j.b,odd)
+  emit8(mut j.b,0x3d);emit32(mut j.b,4083);outIf(mut j,0x87,p,1)
+  if kind>5 {nativeBytes(mut j.b,reg,pick)} else {vTake(mut j.b,0,8,reg)}
+  nativeWindow(mut j.b,3,6)
+  nativeBlend(mut j.b,table)
+  land8(mut j.b,done)
+  return true
+ }
+ if kind==4 || kind==5 {
+  let table=G_PUT+((kind-4)*16+elem)*1024
+  nativePlace(mut j.b,op,16)
+  vTake(mut j.b,0,8,reg)
+  let done:u64=0
+  if kind==4 {
+   ox(mut j.b,0xa80f,2);let odd=skip8(mut j.b,0x75)
+   nativeWhole(mut j.b,16,table)
+   done=skip8(mut j.b,0xeb)
+   land8(mut j.b,odd)
+  }
+  nativeWindow(mut j.b,15,6)
+  nativeBlend(mut j.b,table)
+  if kind==4 {land8(mut j.b,done)}
+  return true
+ }
+ false
+}
+priv fn nativeBytes(mut b:Vec<u8>,reg:u64,pick:u64) {
+ vTake(mut b,0,14,pick);vm(mut b,2,1,0,1,0x36,0,0,8,reg)
+ vm(mut b,2,1,0,1,0x45,0,0,14,pick+32)
+}
+
+// The registers that a waiting loop writes (spTurns has looked at the rest).
+priv fn nativeWrites(mem:Vec<u32>,from:u64,branch:u64)->u64 {
+ let all:u64=0
+ for i in from..branch+2 {
+  if i!=branch {
+   let op=mem[1024+i].to_u64()
+   let kind=spKind(op)
+   all|=1<<(if kind<17 {(op>>11)&31} else {(op>>16)&31})
+  }
+ }
+ all&0xfffffffe
+}
+// A jump that is taken: the time, the instruction behind it, the rest.
+@overflow(wrap)
+priv fn nativeTaken(mut j:NativeJob,mem:Vec<u32>,plan:Vec<u16>,pc:u64,to:u64) {
+ let slot=(pc+4)&4095
+ let p=NativeAt{pc:slot,next:to}
+ let gap=nativeGap(plan,slot)
+ // What a jump costs depends on what it leads to.
+ spend64(mut j,nativeGap(plan,pc)+(2*SP_STEP).to_i64()-nativeGap(plan,to),p)
+ let op=mem[1024+(slot>>2)].to_u64()
+ let kind=plan[slot>>2].to_u64()&255
+ if jitBranchOk(kind) || !nativeOne(mut j,op,kind,p) {outNow(mut j,p,1);return}
+ if kind==43 && ((op>>11)&31)==12 {return}
+ spend64(mut j,gap,NativeAt{pc:to})
+ if plan[pc>>2]>=0x8000 {
+  // If a whole round changed nothing, leave out all that still fit.
+  let from=to>>2
+  let writes=nativeWrites(mem,from,pc>>2)
+  let round=(2*SP_STEP).to_i64()-nativeGap(plan,to)+gap
+  for i in from..(pc>>2)+1 {round+=nativeGap(plan,4*i)}
+  ox(mut j.b,0x498179,3);emit8(mut j.b,N_TURNED);emit32(mut j.b,pc+1)
+  let first=Vec.new<u64>()
+  ox(mut j.b,0x0f85,2);first.push(j.b.len());emit32(mut j.b,0)
+  let k:u64=0
+  for r in 1..32 {
+   if ((writes>>r)&1)!=0 {
+    emitLoadEax(mut j.b,r)
+    ox(mut j.b,0x413b81,3);emit32(mut j.b,N_SEEN+8*k);k+=1
+    ox(mut j.b,0x0f85,2);first.push(j.b.len());emit32(mut j.b,0)
+   }
+  }
+  // edx holds the memory, so it waits in r11.
+  ox(mut j.b,0x8d47ff4989d331d2,8);emit8(mut j.b,0xb9);emit32(mut j.b,round.to_u64())
+  ox(mut j.b,0xf7f18d7a014c89da,8)
+  ox(mut j.b,0x49c741,3);emit8(mut j.b,N_TURNED);emit32(mut j.b,0)
+  goTo(mut j,to)
+  for at in first {patch32(mut j.b,at,j.b.len()-at-4)}
+  k=0
+  for r in 1..32 {
+   if ((writes>>r)&1)!=0 {
+    emitLoadEax(mut j.b,r)
+    ox(mut j.b,0x498981,3);emit32(mut j.b,N_SEEN+8*k);k+=1
+   }
+  }
+  ox(mut j.b,0x49c741,3);emit8(mut j.b,N_TURNED);emit32(mut j.b,pc+1)
+ }
+ goTo(mut j,to)
+}
+@overflow(wrap)
+priv fn nativeJump(mut j:NativeJob,mem:Vec<u32>,plan:Vec<u16>,pc:u64,op:u64,kind:u64) {
+ let rs=(op>>21)&31
+ let rt=(op>>16)&31
+ let imm=op&65535
+ let wide=((imm<<48).to_i64()>>48).to_u64()
+ let back=(pc+8)&4095
+ if kind==18 || kind==19 {
+  if kind==19 {emitLoadImmEax(mut j.b,back);emitStoreEax(mut j.b,31)}
+  nativeTaken(mut j,mem,plan,pc,(op<<2)&4092);return
+ }
+ let slot=(pc+4)&4095
+ if kind==7 || kind==8 {
+  // The place is noted in state, and its time comes from a table.
+  let p=NativeAt{pc:slot,next:8192}
+  emitLoadEax(mut j.b,rs);emit8(mut j.b,0x25);emit32(mut j.b,4092)
+  ox(mut j.b,0x498941,3);emit8(mut j.b,N_NEXT)
+  if kind==8 {emitLoadImmEax(mut j.b,back);emitStoreEax(mut j.b,(op>>11)&31);ox(mut j.b,0x498b41,3);emit8(mut j.b,N_NEXT)}
+  // mov ecx, [r13+rax+4096], the time of the instruction at rax.
+  ox(mut j.b,0x418b8c05,4);emit32(mut j.b,4096)
+  ox(mut j.b,0x4881ef,3);emit32(mut j.b,(nativeGap(plan,pc)+(2*SP_STEP).to_i64()).to_u64())
+  ox(mut j.b,0x4801cf,3);ox(mut j.b,0x4885ff,3);outIf(mut j,0x8e,p,0)
+  let next=mem[1024+(slot>>2)].to_u64()
+  let what=plan[slot>>2].to_u64()&255
+  if jitBranchOk(what) || !nativeOne(mut j,next,what,p) {outNow(mut j,p,1);return}
+  if what==43 && ((next>>11)&31)==12 {return}
+  // The way out from here goes through the place that was noted.
+  ox(mut j.b,0x4881ef,3);emit32(mut j.b,nativeGap(plan,slot).to_u64())
+  ox(mut j.b,0x498b41,3);emit8(mut j.b,N_NEXT)
+  ox(mut j.b,0x4885ff,3)
+  outIf(mut j,0x8e,NativeAt{pc:4096},0)
+  ox(mut j.b,0x418b4c0500,5);ox(mut j.b,0x4c01e9ffe1,5)
+  return
+ }
+ // The jump is decided before the instruction behind it runs.
+ emitLoadEax(mut j.b,rs)
+ let not:u64=0
+ if kind==20 || kind==21 {
+  if rt==0 {ox(mut j.b,0x85c0,2)} else {emitLoadEcx(mut j.b,rt);ox(mut j.b,0x39c8,2)}
+  not=if kind==20 {0x85} else {0x84}
+ } else {
+  ox(mut j.b,0x85c0,2)
+  not=if kind==22 {0x8f} else if kind==23 {0x8e} else if (rt&1)==0 {0x89} else {0x88}
+  if kind==17 && rt>=16 {
+   // mov leaves the flags alone.
+   ox(mut j.b,0xb8,1);emit32(mut j.b,back);emitStoreEax(mut j.b,31)
+  }
+ }
+ ox(mut j.b,0x0f,1);emit8(mut j.b,not);let at=j.b.len();emit32(mut j.b,0)
+ nativeTaken(mut j,mem,plan,pc,(pc+4+wide*4)&4092)
+ patch32(mut j.b,at,j.b.len()-at-4)
+ if plan[pc>>2]>=0x8000 {ox(mut j.b,0x49c741,3);emit8(mut j.b,N_TURNED);emit32(mut j.b,0)}
+ spend64(mut j,nativeGap(plan,pc),NativeAt{pc:slot})
+}
+
+// One program: 1024 places and 1024 times, the way in, the code, the ways out.
+@overflow(wrap)
+priv fn nativeBuild(mem:Vec<u32>,plan:Vec<u16>)->Vec<u8> {
+ let j=NativeJob{}
+ j.b=Vec.filled<u8>(8192,0)
+ // rcx registers, rdx memory, r8 vectors, r9 state, accumulator on the stack.
+ ox(mut j.b,0x53565741554156,7)
+ ox(mut j.b,0x4881ec,3);emit32(mut j.b,160)
+ for i in 0..10 {
+  // vmovdqu [rsp+16*i], xmm6+i
+  nativeStack(mut j.b,6+i,16*i,0x7f)
+ }
+ ox(mut j.b,0x4889ce,3)
+ // rbx: the accumulator. 160 kept, five registers, the return and 32 more.
+ ox(mut j.b,0x488b9c24,4);emit32(mut j.b,160+40+40)
+ ox(mut j.b,0x498b39,3)
+ // lea r13, the start of this program. r14: what all programs share.
+ ox(mut j.b,0x4c8d2d,3);emit32(mut j.b,0-(j.b.len()+4))
+ ox(mut j.b,0x4d8b71,3);emit8(mut j.b,N_REASON)
+ vClear(mut j.b,RZ)
+ vTake(mut j.b,RF,14,G_FULL);vTake(mut j.b,RH,14,G_MOST);vTake(mut j.b,RN,14,G_LEAST)
+ vTake(mut j.b,0,3,0);vTake(mut j.b,1,3,32)
+ // Lanes 0, 1, 4, 5 and 2, 3, 6, 7 of the lowest halves, then in order.
+ vx(mut j.b,1,0,0,1,0xc6,RL,0,1);emit8(mut j.b,0x88);vx(mut j.b,3,1,1,1,0x00,RL,0,RL);emit8(mut j.b,0xd8);vAnd(mut j.b,RL,RL,RF)
+ vx(mut j.b,1,1,0,1,0x73,2,0,0);emit8(mut j.b,16);vx(mut j.b,1,1,0,1,0x73,2,1,1);emit8(mut j.b,16)
+ vx(mut j.b,1,0,0,1,0xc6,RT,0,1);emit8(mut j.b,0x88);vx(mut j.b,3,1,1,1,0x00,RT,0,RT);emit8(mut j.b,0xd8)
+ vTake(mut j.b,0,14,0)
+ for i in 0..4 {
+  vm(mut j.b,2,1,0,1,0x58,RC+i,0,9,(if i<2 {N_CARRY} else {N_COND}))
+  if i%2==1 {vShift(mut j.b,2,RC+i,RC+i,8)}
+  vAnd(mut j.b,RC+i,RC+i,0);vSame(mut j.b,RC+i,RC+i,0)
+ }
+ ox(mut j.b,0x418b41,3);emit8(mut j.b,N_PC)
+ ox(mut j.b,0x418b4c0500,5);ox(mut j.b,0x4c01e9ffe1,5)
+ for i in 0..1024 {
+  let pc=4*i
+  nt32(mut j.b,pc,j.b.len());nt32(mut j.b,4096+pc,nativeGap(plan,pc).to_u64())
+  let op=mem[1024+i].to_u64()
+  let kind=plan[i].to_u64()&255
+  let p=NativeAt{pc:pc}
+  if jitBranchOk(kind) {nativeJump(mut j,mem,plan,pc,op,kind)}
+  else if kind==0 || !nativeOne(mut j,op,kind,p) {outNow(mut j,p,1)}
+  else if kind!=43 || ((op>>11)&31)!=12 {spend64(mut j,nativeGap(plan,pc),NativeAt{pc:(pc+4)&4095})}
+ }
+ goTo(mut j,0)
+ // Ways out: eax the place, ecx the reason.
+ let ends=Vec.new<u64>()
+ for o in j.outs {
+  patch32(mut j.b,o.at,j.b.len()-o.at-4)
+  if o.pc<4096 {emit8(mut j.b,0xb8);emit32(mut j.b,o.pc)}
+  emit8(mut j.b,0xb9);emit32(mut j.b,o.why)
+  if o.next<4096 {ox(mut j.b,0x49c741,3);emit8(mut j.b,N_NEXT);emit32(mut j.b,o.next)}
+  if o.next==4096 {ox(mut j.b,0x448d5004,4);ox(mut j.b,0x4181e2fc0f0000,7);ox(mut j.b,0x4d8951,3);emit8(mut j.b,N_NEXT)}
+  emit8(mut j.b,0xe9);ends.push(j.b.len());emit32(mut j.b,0)
+ }
+ for at in ends {patch32(mut j.b,at,j.b.len()-at-4)}
+ ox(mut j.b,0x498941,3);emit8(mut j.b,N_PC);ox(mut j.b,0x498949,3);emit8(mut j.b,N_REASON)
+ // The accumulator as eight numbers of 64 bits again.
+ for h in 0..2 {
+  vx(mut j.b,3,1,0,1,0x39,RT,0,0);emit8(mut j.b,h);vx(mut j.b,3,1,0,1,0x39,RL,0,1);emit8(mut j.b,h)
+  vx(mut j.b,2,1,0,1,0x25,0,0,0);vx(mut j.b,2,1,0,1,0x35,1,0,1)
+  vx(mut j.b,1,1,0,1,0x73,6,0,0);emit8(mut j.b,16);vOr(mut j.b,0,0,1);vPut(mut j.b,0,3,32*h)
+ }
+ for h in 0..2 {
+  vx(mut j.b,1,0,0,1,0x50,0,0,RC+2*h);vx(mut j.b,1,0,0,1,0x50,1,0,RD+2*h)
+  ox(mut j.b,0xc1e10809c8,5);ox(mut j.b,0x498941,3);emit8(mut j.b,if h==0 {N_CARRY} else {N_COND})
+ }
+ ox(mut j.b,0xc5f877,3)
+ for i in 0..10 {nativeStack(mut j.b,6+i,16*i,0x6f)}
+ ox(mut j.b,0x4889f8,3)
+ ox(mut j.b,0x4881c4,3);emit32(mut j.b,160)
+ ox(mut j.b,0x415e415d5f5e5bc3,8)
+ for l in j.links {
+  let to=mem32(j.b,l.to)
+  patch32(mut j.b,l.at,to-l.at-4)
+ }
+ move j.b
+}
+priv fn mem32(b:Vec<u8>,at:u64)->u64 {b[at].to_u64()|(b[at+1].to_u64()<<8)|(b[at+2].to_u64()<<16)|(b[at+3].to_u64()<<24)}
+priv fn nativeStack(mut b:Vec<u8>,x:u64,at:u64,op:u64) {
+ // VEX.128.F3: the place is rsp and a distance.
+ emit8(mut b,0xc4);emit8(mut b,((1-(x>>3))<<7)|0x61);emit8(mut b,0x7a);emit8(mut b,op)
+ emit8(mut b,0x84|((x&7)<<3));emit8(mut b,0x24);emit32(mut b,at)
+}
+
+// Finds the machine code of the loaded program. The first time a program is
+// seen it only gets a place here, as some are replaced before they run.
+priv fn nativeSync(mut j:SpNative,mem:Vec<u32>,plan:Vec<u16>) needs {Jit} {
+ let found=j.images.len()
+ let i=found
+ while i>0 {
+  i-=1
+  if j.images[i].code[32]==mem[1056] && j.images[i].code.view_of()[0..1024]==mem.view_of()[1024..2048] {found=i;break}
+ }
+ if found==j.images.len() {
+  if found>=NATIVE_PLANS {j.images.clear();j.used=G_SIZE;found=0}
+  j.images.push(NativeImage{code:mem.slice(1024,2048)})
+ }
+ j.now=found;j.ready=true
+ j.images[found].seen+=1
+ if j.images[found].seen>1 {nativeMake(mut j,plan)}
+}
+priv fn nativeMake(mut j:SpNative,plan:Vec<u16>) needs {Jit} {
+ let now=j.now
+ if j.images[now].addr!=0 {return}
+ let whole=Vec.filled<u32>(1024,0)
+ for v in j.images[now].code {whole.push(v)}
+ let b=nativeBuild(whole,plan)
+ let at=(j.used+4095)&0xfffffffffffff000
+ if at+b.len()>NATIVE_SLAB {
+  // All the others make room. They come back when they are needed.
+  for i in 0..j.images.len() {j.images[i].addr=0}
+  at=(G_SIZE+4095)&0xfffffffffffff000
+ }
+ let old=[0u32]
+ if Jit.protect(j.slab+at,b.len(),0x04,mut old)==0 {j.able=false;return}
+ let _=Jit.copy(j.slab+at,b,b.len())
+ if Jit.protect(j.slab+at,b.len(),0x20,mut old)==0 || Jit.flush(0xffffffffffffffff,j.slab+at,b.len())==0 {j.able=false;return}
+ j.used=at+b.len();j.images[now].addr=j.slab+at;j.builds+=1
+}
+// As spRun, but through machine code wherever there is some.
+@overflow(wrap)
+priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
+ let skew=s.time.skew
+ let pace=s.pace.to_i64()
+ let all=n.to_i64()*pace+skew
+ if all<=0 {s.time.skew=all;return n}
+ if s.plan.len()!=1024 {spRecall(mut s);j.ready=false}
+ if !j.ready || j.now>=j.images.len() || j.images[j.now].code[0]!=s.sp[1024] {nativeSync(mut j,s.sp,s.plan)}
+ else if j.images[j.now].addr==0 {
+  // One that stays is worth the work too.
+  j.images[j.now].seen+=1
+  if j.images[j.now].seen>200 {nativeMake(mut j,s.plan)}
+ }
+ let code=j.images[j.now].addr
+ if code==0 {j.plain+=1;return spRun(mut s,n)}
+ code+=8192
+ let used:i64=0
+ let port=false
+ j.state[14]=0;j.state[4]=0
+ while used<all && !port {
+  let pc=s.rsp.pc&4092
+  let line=(s.rsp.next&4092)==((pc+4)&4092)
+  let why:i64=1
+  if line {
+   j.state[0]=all-used;j.state[1]=j.slab.to_i64();j.state[2]=pc.to_i64()
+   j.state[5]=s.rsp.carry.to_i64();j.state[6]=s.rsp.cond.to_i64();j.state[7]=s.rsp.extra.to_i64();j.state[8]=s.rsp.bus.to_i64()
+   j.state[9]=s.rsp.div.to_i64();j.state[10]=s.rsp.high.to_i64();j.state[11]=if s.rsp.long {1} else {0}
+   j.state[12]=s.time.spMem.to_i64();j.state[13]=s.time.spRam.to_i64()
+   used=all-Jit.call(code,mut s.rsp.r,mut s.sp,mut s.rsp.v,mut j.state,mut s.rsp.acc)
+   j.calls+=1
+   why=j.state[1];s.rsp.pc=j.state[2].to_u64();s.rsp.next=j.state[3].to_u64()
+   s.rsp.carry=j.state[5].to_u64();s.rsp.cond=j.state[6].to_u64();s.rsp.extra=j.state[7].to_u64();s.rsp.bus=j.state[8].to_u64()
+   s.rsp.div=j.state[9].to_u64();s.rsp.high=j.state[10].to_u64();s.rsp.long=j.state[11]!=0
+   s.time.spMem=j.state[12].to_u64();s.time.spRam=j.state[13].to_u64()
+   if why==0 {continue}
+   pc=s.rsp.pc
+  }
+  let op=s.sp[1024+(pc>>2)].to_u64()
+  if (s.plan[pc>>2]&255)==43 {
+   // Ports stand still during a slice, apart from the clock.
+   let d=(op>>11)&31
+   let z=uread(s,if d<8 {0x4040000+4*d} else {0x4100000+4*(d-8)})
+   j.ports+=1
+   if d==12 {z=(z+used.to_u64()/3)&0xffffff}
+   else {j.state[4]|=(1<<d).to_i64();j.state[16+d]=z.to_i64()}
+   let t=(op>>16)&31
+   if t!=0 {s.rsp.r[t]=z&0xffffffff}
+   used+=nativeGap(s.plan,pc)
+   s.rsp.pc=s.rsp.next;s.rsp.next=(s.rsp.next+4)&4095
+   continue
+  }
+  let r=spGo(mut s,(all-used).to_u64(),1)
+  j.slow+=1
+  used+=r.used
+  port=r.port
+ }
+ if !port {s.time.skew=all-used;return n}
+ let ran:i64=(used-skew+pace-1)/pace
+ if ran<1 {ran=1}
+ if ran>n.to_i64() {ran=n.to_i64()}
+ s.time.skew=skew+pace*ran-used
+ ran.to_u64()
+}

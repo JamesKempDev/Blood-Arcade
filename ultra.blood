@@ -440,6 +440,7 @@ priv fn ultraFrameCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks}
 }
 priv fn uRunCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks} {
  let f=uBegin(mut s)
+ let _=nativeAble(mut jit.native)
  jit.flush=0
  loop {
   let again=ultraSomeCrewJit(mut s,mut f,mut jit)
@@ -471,7 +472,8 @@ priv fn ultraSliceJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit,todo:u64) needs {Ji
    let under=s.time.sp>0
    let draws=s.time.dp>0
    let most=uSooner(left,s.time.sp)
-   let ran=spRunJit(mut s,mut jit,if s.time.sync {uSooner(most,dpNext(s))} else {most})
+   if s.time.sync {most=uSooner(most,dpNext(s))}
+   let ran=if jit.native.able {spRunNative(mut s,mut jit.native,most)} else {spRunJit(mut s,mut jit,most)}
    if s.time.sp>0 {spElapsed(mut s,if under {ran} else {1})}
    sp=if sp>ran {sp-ran} else {0}
    left-=ran
@@ -528,7 +530,7 @@ priv fn ultraSomeCrewJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit)->bool needs {Ji
    let span=ultraParSpan(s,f,todo)
    // A speculative worker can rebuild the plan even if the CPU rolls back.
    // Preserve the IMEM invalidation before it consumes that signal.
-   if span>0 {jitBeforeSpan(mut jit,s)}
+   if span>0 {if jit.native.able {if s.plan.len()!=1024 {jit.native.ready=false}} else {jitBeforeSpan(mut jit,s)}}
    if span>0 && ultraSpanCrew(mut s,mut f,span) {continue}
    if f.cool>0 {f.cool-=1}
    ultraSliceJit(mut s,mut f,mut jit,todo)

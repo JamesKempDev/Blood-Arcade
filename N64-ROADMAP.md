@@ -277,3 +277,7 @@ From 2e9a8ed on perf/n64-0.21.7.31. See CLAUDE.md for the full validation record
 ## 0.21.7.32 checkpoint
 
 From e31a49a. Native RSP plans survive task switches, the card gets less work and the window thread is timed. See CLAUDE.md for the record. The accuracy score is unchanged at 1,157/1,544. Open: a timing of the profiled build on the real card, and the second private case, where 185 of 1,200 frames are late because of the processors. The four points of the .31 checkpoint still stand.
+
+## 0.21.7.33 checkpoint
+
+Signal processor programs as AVX2 machine code, a quick way for ordinary floating point, and one stall less in uRun. Conker's Bad Fur Day, 1,200 frames from a cold start at 200%, on the cloud build machine: 95th percentile 38.1 ms before and 29.3 after, with the same picture and sound checksums. uRun is now the largest part of a heavy frame.
