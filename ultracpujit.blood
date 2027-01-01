@@ -10,7 +10,7 @@ namespace orbit
 // non-KSEG0 access, exception, or rare opcode exits cleanly before modifying
 // state so uRun / uCachedStep handles it with bit-exact timing.
 
-priv const CPU_SLAB:u64=16777216
+priv const CPU_SLAB:u64=67108864
 priv const CPU_DISP_BYTES:u64=16777216
 priv const CPU_MAX_OPS:u64=48
 
@@ -51,7 +51,8 @@ priv struct CpuBlockInfo {p:u32=0,len:u8=0,hash:u64=0}
 priv struct CpuNative {
  enabled:bool=true,slab:u64=0,disp:u64=0,used:u64=0,
  trampAddr:u64=0,exitAddr:u64=0,dispAddr:u64=0,
- executed:u64=0,blocks:u64=0,lastFrame:u64=0xffffffffffffffff,
+ executed:u64=0,blocks:u64=0,clears:u64=0,revals:u64=0,evicted:u64=0,slabFull:u64=0,
+ lastFrame:u64=0xffffffffffffffff,
  state:Vec<u64> = [],touched:Vec<CpuBlockInfo> = [],zeroLine:Vec<u8> = [],
  lineHash:Vec<u32> = []
 }
@@ -248,6 +249,7 @@ priv fn cpuBuildStubs(mut j:CpuNative)->bool needs {Jit} {
 
 priv fn cpuClearDisp(mut j:CpuNative) needs {Jit} {
  if j.disp==0 {return}
+ j.clears+=1
  for info in j.touched {
   let _=Jit.copy(j.disp+info.p.to_u64()*2,j.zeroLine,8)
   let l0=info.p.to_u64()>>5
@@ -276,11 +278,13 @@ priv fn cpuHashRam(s:Ultra,p:u64,len:u64)->u64 {
 
 // Revalidates all compiled blocks against s.ram when actual SMC/overlay changes occur.
 priv fn cpuRevalidate(mut j:CpuNative,s:Ultra) needs {Jit} {
+ j.revals+=1
  let kept=Vec.with_capacity<CpuBlockInfo>(j.touched.len())
  for info in j.touched {
   if cpuHashRam(s,info.p.to_u64(),info.len.to_u64())==info.hash {
    kept.push(info)
   } else {
+   j.evicted+=1
    let _=Jit.copy(j.disp+info.p.to_u64()*2,j.zeroLine,8)
    let l0=info.p.to_u64()>>5
    let l1=(info.p.to_u64()+info.len.to_u64()*4-4)>>5
@@ -1670,6 +1674,7 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,flags:u64)-
 
  // 5. Copy directly to RWX slab (no VirtualProtect kernel TLB shootdowns!).
  if j.used+b.len()+16>CPU_SLAB {
+  j.slabFull+=1
   cpuClearDisp(mut j)
   j.used=4096
   return 0
@@ -1758,6 +1763,7 @@ priv fn cpuParityCheck(a0:Ultra,slices:Vec<u64>)->u64 needs {Jit} {
   assert c.k==d.k && c.held==d.held && c.overlap==d.overlap && c.wait==d.wait
   assert c.dtag==d.dtag && c.data==d.data && c.itag==d.itag
  }
+ assert j.blocks<=10
  j.executed
 }
 
@@ -1883,8 +1889,20 @@ test "VR4300 JIT rejects stale code after I-cache replacement" {
   uFillCode(mut a,mut c,0,0x4000)
   a.pc=0xffffffff80004000;a.next=0xffffffff80004004;c.wait=1;c.k=0
   let _=cpuRunJit(mut a,mut c,mut j,192)
-  assert a.r[2]==77
+  assert a.r[2]==77 && j.blocks<=4
  }}
+}
+
+test "VR4300 JIT keeps block count bounded across 30 frames of Ion Run" {
+ provide {std.Unsafe} {provide {Jit} {provide {std.tasks.PoolTasks} {
+  let s=Ultra{}
+  loadUltra(mut s,ultraDemo())
+  s.exact=true
+  let jit=SpJit{}
+  defer jitDrop(mut jit)
+  for _ in 0..30 {ultraFrameCrewJit(mut s,mut jit)}
+  assert jit.cpu.executed>100000 && jit.cpu.blocks<200
+ }}}
 }
 
 test "VR4300 JIT Phase 2: COP1 conversions (CVT.S.W/TRUNC.W.S/CVT.W.S/CVT.D.S/MOV.D/CVT.S.D) match uRun bit-for-bit" {
