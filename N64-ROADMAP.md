@@ -1,8 +1,17 @@
 # N64 performance and accuracy roadmap
 
-Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). This is the cross-agent plan for work after 0.21.7.20 (a456012). The 0.21.7.21 branch is `perf/accu64-investigation`. The 0.21.7.22 branch is `perf/n64-memory-0.21.7.22`, based on 578f6a0. The 0.21.7.23 branch is `feat/n64-bus-icache-0.21.7.23`, based on b6d4ff7. The 0.21.7.24 branch is `feat/n64-events-0.21.7.24`, based on bac1109. The next proposed experiment is **0.21.7.25**. Check the current branch and upstream before changing anything. Preserve the old installation and any uncommitted work. Use a separate worktree and keep changes off main until the user requests a merge.
+Start with [AGENTS.md](AGENTS.md) and [CLAUDE.md](CLAUDE.md). This is the cross-agent plan for work after 0.21.7.20 (a456012). The 0.21.7.21 branch is `perf/accu64-investigation`. The 0.21.7.22 branch is `perf/n64-memory-0.21.7.22`, based on 578f6a0. The 0.21.7.23 branch is `feat/n64-bus-icache-0.21.7.23`, based on b6d4ff7. The 0.21.7.24 branch is `feat/n64-events-0.21.7.24`, based on bac1109. The 0.21.7.25 branch is `perf/n64-multicore-rsp-0.21.7.25`, based on 6695dad. The next proposed experiment is **0.21.7.26**. Check the current branch and upstream before changing anything. Preserve the old installation and any uncommitted work. Use a separate worktree and keep changes off main until the user requests a merge.
 
 The target is 100% on every applicable default Accu64 test, with the best sustainable frame times we can get on real workloads. Keep all new work in Blood. Ask before adding any shader or other language. The existing graphics card path includes shader code. No test detection in emulation, timing values fitted to IDs, skips to boost scores, game patches, imported cores or changes to guest clock speed. The optional result reader lives outside the emulator.
+
+## 0.21.7.25 multicore RSP
+
+Implemented in Blood across `ultrapar.blood`, `ultra.blood` and `ultrapartest.blood`:
+
+- **Safe span detection (`ultraParSpan`)**: Only forks when the RSP is active, the CPU is not idle, `pace == 4`, `span >= 384` ticks (aligned to 96-tick chunks within the scanline), no SP/PI/SI DMA is active, no AI/Compare/DP-sync IRQ falls inside `span`, and adaptive cooldown `f.cool == 0`.
+- **Isolated worker & guarded CPU (`spRunPure`, `uRunPure`, `uRollback`)**: The RSP worker owns an isolated `SpWork` copy of DMEM/IMEM and RSP registers and stops before any COP0 port, DMA, `BREAK`, or slow fallback. The main thread runs guarded `uRunPure` with a compact RDRAM/cache undo log (`CpuUndo`, capped at 256 words). Any hazard rolls back CPU state and falls back to exact serial `ultraSlice` with `f.cool = 8`. Serial `ultraFrame` is unchanged.
+
+Validation passed 424/424 Windows release tests (including 3 new multicore RSP parity, hazard rollback, and scheduling stress tests in `ultrapartest.blood`), `blood check --all-errors`, `blood lint`, all 16 system demos (120 frames, 0 need review), and Accu64 `8a194410` (260/260, frame 716). Ion Run `--bench64 exact` and `--bench64 crew` produced bit-identical 600-frame video/audio checksums (`513848636` / `531867776`; crew `2,334 µs/frame`, 428 FPS, 0 late, 0 short audio). Commercial games, PGO and `--card-check` were not run.
 
 ## 0.21.7.24 event scheduling and SI read burst timeline
 

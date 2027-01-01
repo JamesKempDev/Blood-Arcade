@@ -1,0 +1,180 @@
+namespace orbit
+
+// Build a synthetic N64 state where both the main CPU (running cached RDRAM
+// arithmetic + memory stores/loads) and the RSP (running vector + scalar loops
+// in DMEM/IMEM) are simultaneously active.
+priv fn parSetup(cpuCode:Vec<u64>,rspCode:Vec<u64>)->Ultra {
+ let s=Ultra{}
+ let _=loadUltra(mut s,ultraDemo())
+ s.cp[12]=0x34000000
+ s.cp[11]=0x7fffffff
+ for i in 0..128 {upoke(mut s,0x4000+4*i,if i<cpuCode.len() {cpuCode[i]} else {0})}
+ s.pc=0xffffffff80004000;s.next=s.pc+4
+ s.r[1]=0xffffffff80010000;s.r[2]=0xffffffffa0014000;s.r[3]=7;s.r[4]=13
+ for i in 0..1024 {s.sp[1024+i]=if i<rspCode.len() {rspCode[i].to_u32()} else {0}}
+ for i in 0..64 {s.sp[i]=(0x11000000+i*0x101).to_u32()}
+ for i in 0..256 {s.rsp.v[i]=((i*17+3)&65535).to_i32()}
+ s.rsp.pc=0;s.rsp.next=4
+ // Unhalt the RSP so it runs concurrently with the CPU.
+ s.io[4]=0
+ s.plan=[]
+ s
+}
+
+priv fn parSame(a:Ultra,b:Ultra)->bool {
+ if a.pc!=b.pc || a.next!=b.next || a.delay!=b.delay || a.hi!=b.hi || a.lo!=b.lo {return false}
+ if a.r!=b.r || a.fp!=b.fp || a.cp!=b.cp {return false}
+ if a.rsp.pc!=b.rsp.pc || a.rsp.next!=b.rsp.next || a.rsp.r!=b.rsp.r || a.rsp.v!=b.rsp.v || a.rsp.acc!=b.rsp.acc {return false}
+ if a.rsp.carry!=b.rsp.carry || a.rsp.cond!=b.rsp.cond || a.rsp.extra!=b.rsp.extra {return false}
+ if a.sp!=b.sp || a.io!=b.io || a.irq!=b.irq || a.time.skew!=b.time.skew || a.time.over!=b.time.over || a.time.queue!=b.time.queue {return false}
+ if a.cache!=b.cache {return false}
+ for i in 0x4000..0x5400 {if a.ram[i]!=b.ram[i] {return false}}
+ true
+}
+
+test "N64 multicore RSP matches serial bit-for-bit on long independent spans" {
+ // CPU: cached loop mutating registers and D-cache lines (with evictions across 8 KiB).
+ let cpuCode:Vec<u64> = [
+  0x24630001, // addiu r3, r3, 1
+  0x00642021, // addu r4, r3, r4
+  0xac240000, // sw r4, 0(r1)
+  0xac232000, // sw r3, 0x2000(r1) (same D-cache index -> dirty eviction)
+  0x8c250000, // lw r5, 0(r1)
+  0x00a42026, // xor r4, r5, r4
+  0x1000fff9, // beq r0, r0, -7
+  0x00000000  // nop
+ ]
+ // RSP: pure vector + scalar loop in DMEM/IMEM (no ports, no BREAK).
+ let rspCode:Vec<u64> = [
+  0x24210001, // addiu r1, r1, 1
+  0x4a0208c4, // vmulf v3, v1, v2
+  0x4a031105, // vmulu v4, v2, v3
+  0x4a04194d, // vmacf v5, v3, v4
+  0xac010000, // sw r1, 0(r0)
+  0x1000fffa, // beq r0, r0, -6
+  0x00000000  // nop
+ ]
+ let a=parSetup(cpuCode,rspCode)
+ let b=a.clone()
+ let fa=uBegin(mut a)
+ let fb=uBegin(mut b)
+ provide {std.tasks.PoolTasks} {
+  // Run 4 scanlines serially vs multicore.
+  for _ in 0..4 {
+   let todo:u64=1488
+   while fa.done<todo {ultraSlice(mut a,mut fa,todo)}
+   fa.done=0;fa.line+=1
+   while fb.done<todo {
+    let span=ultraParSpan(b,fb,todo)
+    if span>0 && ultraSpanCrew(mut b,mut fb,span) {continue}
+    if fb.cool>0 {fb.cool-=1}
+    ultraSlice(mut b,mut fb,todo)
+   }
+   fb.done=0;fb.line+=1
+  }
+ }
+ uGive(mut a,fa.fetch);a.time.over=fa.fetch.k;a.time.queue=fa.fetch.queue
+ uGive(mut b,fb.fetch);b.time.over=fb.fetch.k;b.time.queue=fb.fetch.queue
+ assert fb.parSpans>=4 && fb.parFallbacks==0
+ assert parSame(a,b)
+}
+
+test "N64 multicore RSP rolls back cleanly on RSP BREAK and CPU MMIO hazards" {
+ // Case 1: RSP hits BREAK mid-span while CPU is doing uncached + cached RDRAM stores.
+ let cpuStore:Vec<u64> = [
+  0x24630001, // addiu r3, r3, 1
+  0xac430000, // sw r3, 0(r2) (uncached RDRAM store -> logs undo word)
+  0xac230000, // sw r3, 0(r1)
+  0xac232000, // sw r3, 0x2000(r1) (dirty eviction -> logs 4 undo words)
+  0x1000fffb, // beq r0, r0, -5
+  0x00000000
+ ]
+ let rspBreak:Vec<u64> = [
+  0x24210001, // addiu r1, r1, 1
+  0x28220030, // slti r2, r1, 48
+  0x1440fffd, // bne r2, r0, -3
+  0x00000000,
+  0x0000000d  // break (hazard mid-span!)
+ ]
+ let a1=parSetup(cpuStore,rspBreak)
+ let b1=a1.clone()
+ let fa1=uBegin(mut a1)
+ let fb1=uBegin(mut b1)
+ provide {std.tasks.PoolTasks} {
+  let todo:u64=1488
+  while fa1.done<todo {ultraSlice(mut a1,mut fa1,todo)}
+  while fb1.done<todo {
+   let span=ultraParSpan(b1,fb1,todo)
+   if span>0 && ultraSpanCrew(mut b1,mut fb1,span) {continue}
+   if fb1.cool>0 {fb1.cool-=1}
+   ultraSlice(mut b1,mut fb1,todo)
+  }
+ }
+ uGive(mut a1,fa1.fetch);a1.time.over=fa1.fetch.k;a1.time.queue=fa1.fetch.queue
+ uGive(mut b1,fb1.fetch);b1.time.over=fb1.fetch.k;b1.time.queue=fb1.fetch.queue
+ assert fb1.parFallbacks>=1 && (a1.io[4]&3)==3
+ assert parSame(a1,b1)
+
+ // Case 2: CPU hits CP0 MFC0 Count hazard mid-span while RSP runs pure compute.
+ let cpuHazard:Vec<u64> = [
+  0x24630001, // addiu r3, r3, 1
+  0xac230000, // sw r3, 0(r1)
+  0x40054800, // mfc0 r5, Count (slow hazard!)
+  0x00a31821, // addu r3, r5, r3
+  0x1000fffb, // beq r0, r0, -5
+  0x00000000
+ ]
+ let rspPure:Vec<u64> = [
+  0x24210001,
+  0x4a0208c4,
+  0x1000fffd,
+  0x00000000
+ ]
+ let a2=parSetup(cpuHazard,rspPure)
+ let b2=a2.clone()
+ let fa2=uBegin(mut a2)
+ let fb2=uBegin(mut b2)
+ provide {std.tasks.PoolTasks} {
+  let todo:u64=1488
+  while fa2.done<todo {ultraSlice(mut a2,mut fa2,todo)}
+  while fb2.done<todo {
+   let span=ultraParSpan(b2,fb2,todo)
+   if span>0 && ultraSpanCrew(mut b2,mut fb2,span) {continue}
+   if fb2.cool>0 {fb2.cool-=1}
+   ultraSlice(mut b2,mut fb2,todo)
+  }
+ }
+ uGive(mut a2,fa2.fetch);a2.time.over=fa2.fetch.k;a2.time.queue=fa2.fetch.queue
+ uGive(mut b2,fb2.fetch);b2.time.over=fb2.fetch.k;b2.time.queue=fb2.fetch.queue
+ assert fb2.parFallbacks>=1
+ assert parSame(a2,b2)
+}
+
+test "N64 multicore RSP repeats identically under scheduling stress" {
+ let cpuCode:Vec<u64> = [
+  0x24630003,
+  0x00642021,
+  0xac240000,
+  0xac232000,
+  0x8c250000,
+  0x00a42026,
+  0x1000fff9,
+  0x00000000
+ ]
+ let rspCode:Vec<u64> = [
+  0x24210001,
+  0x4a0208c4,
+  0x4a031105,
+  0xac010004,
+  0x1000fffb,
+  0x00000000
+ ]
+ let base=parSetup(cpuCode,rspCode)
+ let ref=base.clone()
+ ultraFrame(mut ref)
+ for _ in 0..4 {
+  let run=base.clone()
+  provide {std.tasks.PoolTasks} {ultraFrameCrew(mut run)}
+  assert parSame(ref,run)
+ }
+}
