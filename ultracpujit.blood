@@ -1,0 +1,124 @@
+namespace orbit
+
+// Experimental VR4300 integer block compiler. Only enter a hot cached
+// KSEG0 line at a slice boundary. No guest memory, branch, exception,
+// interlock or page lookup is allowed inside a block.
+priv struct CpuNative {
+ enabled:bool=false,slab:u64=0,used:u64=0,executed:u64=0,
+ entries:Vec<u64> = [],counts:Vec<u8> = [],visits:Vec<u8> = [],image:Vec<u32> = []
+}
+priv fn cpuDrop(mut j:CpuNative) needs {Jit} {
+ if j.slab!=0 {let _=Jit.free(j.slab,0,0x8000)}
+ j=CpuNative{}
+}
+// Win64 leaf, RCX is the guest register file. Only RAX is scratch.
+// Word results have to be sign extended even on unsigned ADDU/SUBU.
+priv fn cpuEmit(mut b:Vec<u8>,op:u64)->bool {
+ let k=op>>26
+ let f=op&63
+ let rs=(op>>21)&31
+ let rt=(op>>16)&31
+ let rd=if k==0 {(op>>11)&31} else {rt}
+ let word=k==9 || k==15 || k==0 && (f==33 || f==35 || f==0 || f==2)
+ if k==0 {
+  if !(f==0 || f==2 || f==33 || f==35 || f>=36 && f<=39 || f==45 || f==47) {return false}
+ } else if !(k==9 || k>=12 && k<=15 || k==25) {return false}
+ if rd==0 {return true}
+ if k==15 {emitLoadImmEax(mut b,(op&65535)<<16)}
+ else {
+  let shift=k==0 && (f==0 || f==2)
+  emit8(mut b,0x48);emit8(mut b,0x8b);emit8(mut b,0x81);emit32(mut b,8*(if shift {rt} else {rs}))
+  if shift {
+   emit8(mut b,0xc1);emit8(mut b,if f==0 {0xe0} else {0xe8});emit8(mut b,(op>>6)&31)
+  } else if k==0 {
+   if !word {emit8(mut b,0x48)}
+   emit8(mut b,match f {33 | 45=>3,35 | 47=>0x2b,36=>0x23,38=>0x33,_=>0x0b})
+   emit8(mut b,0x81);emit32(mut b,8*rt)
+   if f==39 {emit8(mut b,0x48);emit8(mut b,0xf7);emit8(mut b,0xd0)}
+  } else {
+   if !word {emit8(mut b,0x48)}
+   emit8(mut b,match k {12=>0x25,13=>0x0d,14=>0x35,_=>5})
+   let imm=op&65535
+   emit32(mut b,if (k==9 || k==25) && imm>=32768 {imm|0xffff0000} else {imm})
+  }
+ }
+ if word {emit8(mut b,0x48);emit8(mut b,0x98)}
+ emit8(mut b,0x48);emit8(mut b,0x89);emit8(mut b,0x81);emit32(mut b,rd*8)
+ true
+}
+priv fn cpuCompile(mut j:CpuNative,c:UFetch,i:u64) needs {Jit} {
+ let b=Vec.new<u8>()
+ let n:u64=0
+ while n<8-(i&7) {
+  let op=c.code[i+n]
+  j.image[i*8+n]=op
+  if !cpuEmit(mut b,op.to_u64()) {break}
+  n+=1
+ }
+ j.counts[i]=n.to_u8()
+ if n<2 {return}
+ emit8(mut b,0xc3)
+ if j.slab==0 {j.slab=Jit.alloc(0,JIT_SLAB,0x3000,4)}
+ if j.slab==0 || j.used+b.len()>JIT_SLAB {return}
+ let old=[0u32]
+ if Jit.protect(j.slab,JIT_SLAB,4,mut old)==0 {return}
+ let addr=j.slab+j.used
+ let _=Jit.copy(addr,b,b.len())
+ if Jit.protect(j.slab,JIT_SLAB,0x20,mut old)==0 {cpuDrop(mut j);return}
+ if Jit.flush(0xffffffffffffffff,addr,b.len())==0 {return}
+ j.entries[i]=addr;j.used+=b.len()
+}
+priv fn cpuPrefix(mut s:Ultra,mut c:UFetch,mut j:CpuNative,steps:u64) needs {Jit} {
+ if !j.enabled || s.delay || c.wait==s.pc || c.held!=0 || c.k>=steps || s.pc<0xffffffff80000000 || s.pc>=0xffffffff80800000 || s.next!=s.pc+4 || (s.pc&3)!=0 || s.r.len()!=32 || s.r[0]!=0 {return}
+ uKeep(s,mut c)
+ if (c.mode&62)!=0 || c.itag[(s.pc>>5)&511].to_u64()!=((s.pc&0x7ff000)|1) {return}
+ let i=(s.pc>>2)&4095
+ if j.entries.is_empty() {
+  j.entries=Vec.filled<u64>(4096,0);j.counts=Vec.filled<u8>(4096,0)
+  j.visits=Vec.filled<u8>(4096,0);j.image=Vec.filled<u32>(32768,0)
+ }
+ if j.visits[i]<8 {
+  j.visits[i]+=1
+  if j.visits[i]<8 {return}
+  cpuCompile(mut j,c,i)
+  if !j.enabled {return}
+ }
+ let n=j.counts[i].to_u64()
+ // Match the actual cached words, including after cache invalidation,
+ // code replacement or a restored checkpoint at the same virtual PC.
+ if n<2 || j.entries[i]==0 {
+  if j.image[i*8]!=c.code[i] || n>0 && i%8<7 && j.image[i*8+1]!=c.code[i+1] {j.visits[i]=0}
+  return
+ }
+ if n>=steps-c.k {return}
+ for k in 0..n {
+  if j.image[i*8+k]!=c.code[i+k] {j.entries[i]=0;j.visits[i]=0;return}
+ }
+ let _=Jit.runCpu(j.entries[i],mut s.r)
+ c.k+=n;c.overlap=0;c.wait=1
+ s.opcode=c.code[i+n-1].to_u64()
+ s.pc+=4*n;s.next=s.pc+4
+ j.executed+=n
+}
+
+test "VR4300 native cached integer prefixes preserve word signs and reject stale code" {
+ provide {std.Unsafe} {provide {Jit} {
+  let a=rawTest()
+  a.pc=0xffffffff80001000;a.next=a.pc+4;a.cp[16]=3
+  let c=uTake(a)
+  c.itag[128]=0x1001
+  let j=CpuNative{enabled:true}
+  defer cpuDrop(mut j)
+  let ops=[0x3c018000u32,0x2422ffff,0x6423ffff,0x00222025,0x00642827,0x00053042,0x00263821,0x00e3402f]
+  for i in 0..8 {c.code[1024+i]=ops[i]}
+  let b=a.clone()
+  for _ in 0..8 {cpuPrefix(mut b,mut c,mut j,9)}
+  assert j.executed==8 && c.k==8
+  let ref=c.clone();ref.k=0
+  uRun(mut a,mut ref,8)
+  assert a.r==b.r && a.pc==b.pc && a.next==b.next
+  b.pc-=32;b.next-=32;c.k=0;c.code[1027]=0
+  cpuPrefix(mut b,mut c,mut j,9)
+  assert j.executed==8 && c.k==0 && j.entries[1024]==0
+ }}
+}

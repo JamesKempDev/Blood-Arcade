@@ -1,4 +1,6 @@
-# Blood Arcade 0.21.7.30 for Windows x64
+# Blood Arcade 0.21.7.31 for Windows x64
+
+If Rogue Squadron stopped during startup on 0.21.7.30, choose **Details → Restart**. A resume or quick save taken during the stall can restore the same waiting state. Keep your existing saves.
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. The one exception are three small programs for the graphics card, which draw Nintendo 64 pictures with a higher resolution and have to be in the language of the card (GLSL). Without a suitable card the same work is done in Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 

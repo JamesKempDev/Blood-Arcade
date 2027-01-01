@@ -478,13 +478,14 @@ priv fn ultraSliceJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit,todo:u64) needs {Ji
  f.fetch.dpBusy=if s.time.dp>0 && !s.time.frozen {2*s.time.dp} else {0}
  f.fetch.cuts=s.pace==4 && (s.io[4]&1)!=0 && s.dpDelay==0 && drawn==0
  let draws=s.time.dp>0 || !f.fetch.cuts
+ if jit.cpu.enabled {cpuPrefix(mut s,mut f.fetch,mut jit.cpu,steps)}
  uRun(mut s,mut f.fetch,steps)
  if f.fetch.cuts && f.fetch.ran<steps {n=f.fetch.ran/2;if sp>n {sp=n}}
  s.time.cut=false
  if pi>=0x100000000 {piElapsed(mut s,n)}
  else if s.io[196]>=0x100000000 && n>s.time.piAt {piElapsed(mut s,n-s.time.piAt)}
  if io {s.time.io=if s.time.io>n {s.time.io-n} else {0}}
- if si {siElapsed(mut s,n)}
+ if si {siBusElapsed(mut s,mut f.fetch,n)}
  if ai {aiElapsed(mut s,n)}
  if s.time.dp>0 && draws && n>drawn {dpElapsed(mut s,n-drawn)}
  if sp>0 {spElapsed(mut s,sp)}
@@ -512,6 +513,9 @@ priv fn ultraSomeCrewJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit)->bool needs {Ji
   while f.done<todo && !s.bad {
    if s.queueDue {return true}
    let span=ultraParSpan(s,f,todo)
+   // A speculative worker can rebuild the plan even if the CPU rolls back.
+   // Preserve the IMEM invalidation before it consumes that signal.
+   if span>0 {jitBeforeSpan(mut jit,s)}
    if span>0 && ultraSpanCrew(mut s,mut f,span) {continue}
    if f.cool>0 {f.cool-=1}
    ultraSliceJit(mut s,mut f,mut jit,todo)
@@ -594,7 +598,7 @@ priv fn ultraSlice(mut s:Ultra,mut f:UPlace,todo:u64) {
  if pi>=0x100000000 {piElapsed(mut s,n)}
  else if s.io[196]>=0x100000000 && n>s.time.piAt {piElapsed(mut s,n-s.time.piAt)}
  if io {s.time.io=if s.time.io>n {s.time.io-n} else {0}}
- if si {siElapsed(mut s,n)}
+ if si {siBusElapsed(mut s,mut f.fetch,n)}
  if ai {aiElapsed(mut s,n)}
  if s.time.dp>0 && draws && n>drawn {dpElapsed(mut s,n-drawn)}
  if sp>0 {spElapsed(mut s,sp)}

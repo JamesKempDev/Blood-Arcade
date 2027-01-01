@@ -264,3 +264,12 @@ Longer term, consider a Blood-written native block compiler only after profiling
 3. Validate every performance change against the original and expanded reports, both graphics modes, all demos and full-run picture and audio checksums for the same mode. Check the new run actually finished. Preserve older runs privately before launching another.
 4. For accuracy changes, build a minimal generated fixture and record the hardware evidence and intentional differences. Recheck nearby passing cases and previously sensitive IDs 399, 964, 1146 and 2525. Do not rebaseline a discrepancy merely because it is repeatable.
 5. If an input has repeated short audio or appears stalled, check a frame sequence and diagnostics with permission before using it for speed comparisons. CPU or GPU speed cannot be inferred from a stopped game.
+
+## 0.21.7.31 checkpoint
+
+From 2e9a8ed on perf/n64-0.21.7.31. See CLAUDE.md for the full validation record. The first six vector logic operations and six aligned transfers are native. RSP task invalidation and short slices have regressions. The new VR4300 compiler is available only through --bench64 cpujit. Compare against jit and exact at the same pace and verify nativeCpuOps before attributing any speed change. Ion Run matched across all three. The expanded score rose by one to 1,157/1,544 (74.94%). No existing passes were lost.
+
+1. Trace AI DMA data and the audio task in Rogue Squadron. Check active gameplay and frame times on the 4x renderer at 200% with permission.
+2. Profile vector multiply/accumulate and carry operations. Check intermediate 48-bit accumulator and flags against the interpreter for each new opcode.
+3. Investigate refill phase in 700–714 and 748–754, the MDU1 secondary sweep in 777 and mixed packing in 796. Compare all per-ID outcomes.
+4. Measure VR4300 block reuse and compilation cost. Require parity on self-modifying code, exceptions and checkpoint reloads before turning it on in the player.

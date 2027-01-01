@@ -1,0 +1,132 @@
+namespace orbit
+
+// SSE2 operates on four zero-extended 16-bit lanes at once. Keep both
+// halves live until all source reads finish, including aliased broadcasts.
+priv fn jitLogic(kind:u64)->bool {kind>=104 && kind<=109}
+priv fn emitLogic(mut b:Vec<u8>,op:u64,kind:u64) {
+ let a=((op>>11)&31)*32
+ let t=((op>>16)&31)*32
+ let dest=((op>>6)&31)*32
+ let e=(op>>21)&15
+ let logic=if kind<106 {0xdbu64} else if kind<108 {0xeb} else {0xef}
+ if (kind&1)!=0 {
+  // pcmpeqd xmm3,xmm3 and psrld xmm3,16 form 0x0000ffff.
+  emit32(mut b,0xdb760f66);emit32(mut b,0xd3720f66);emit8(mut b,16)
+ }
+ for h in 0..2 {
+  // movdqu xmm0/1, [r8 + VS] and xmm2, [r8 + VT]
+  emit8(mut b,0xf3);emit8(mut b,0x41);emit8(mut b,15);emit8(mut b,0x6f);emit8(mut b,0x80+8*h);emit32(mut b,a+h*16)
+  emit8(mut b,0xf3);emit8(mut b,0x41);emit8(mut b,15);emit8(mut b,0x6f);emit8(mut b,0x90);emit32(mut b,t+(spLane(e,h*4)/4)*16)
+  if e>=2 {
+   let lanes:u64=0
+   for i in 0..4 {lanes|=(spLane(e,h*4+i)&3)<<(2*i)}
+   emit32(mut b,0xd2700f66);emit8(mut b,lanes)
+  }
+  emit8(mut b,0x66);emit8(mut b,15);emit8(mut b,logic);emit8(mut b,0xc2+h*8)
+  if (kind&1)!=0 {emit8(mut b,0x66);emit8(mut b,15);emit8(mut b,0xef);emit8(mut b,0xc3+h*8)}
+ }
+ // Fifth Win64 argument is at entry RSP+40, plus three saved registers.
+ // Write just the low halfword of each 48-bit accumulator.
+ emit32(mut b,0x24448b48);emit8(mut b,64)
+ for h in 0..2 {
+  emit8(mut b,0xf3);emit8(mut b,0x41);emit8(mut b,15);emit8(mut b,0x7f);emit8(mut b,0x80+h*8);emit32(mut b,dest+h*16)
+  for i in 0..4 {
+   emit8(mut b,0x66);emit8(mut b,15);emit8(mut b,0xc5);emit8(mut b,0xc8+h);emit8(mut b,2*i)
+   emit8(mut b,0x66);emit8(mut b,0x89);emit8(mut b,0x48);emit8(mut b,32*h+8*i)
+  }
+ }
+}
+
+test "N64 SSE2 RSP logical blocks match every element selector with source aliasing" {
+ provide {std.Unsafe} {provide {Jit} {
+  let a=rawTest()
+  let j=SpJit{}
+  defer jitDrop(mut j)
+  for kind in 40..46 {
+   for e in 0..16 {
+    a.sp[1024]=(0x4a000000|(e<<21)|(2<<16)|(1<<11)|(2<<6)|kind).to_u32()
+    a.sp[1025]=13;a.plan=[];a.io[4]=0;a.rsp.pc=0;a.rsp.next=4;a.time.skew=0
+    for i in 0..8 {
+     a.rsp.v[8+i]=(0x8001+i*199).to_i32();a.rsp.v[16+i]=(0xfff0-i*7001).to_i32()
+     a.rsp.acc[i]=0-123456789
+    }
+    let b=a.clone()
+    let n=spRun(mut a,100)
+    assert spRunJit(mut b,mut j,100)==n
+    assert j.entry[0]>1 && b.rsp.acc==a.rsp.acc && b.rsp.v==a.rsp.v && b.rsp.pc==a.rsp.pc && b.time.skew==a.time.skew
+   }
+  }
+ }}
+}
+
+// Naturally aligned whole-word vector transfers. An unaligned access or
+// partial quadword exits before touching memory, leaving spGo to handle it.
+priv fn jitTransfer(kind:u64,op:u64)->bool {
+ let size=(op>>11)&31
+ return (kind==41 || kind==42) && size>=2 && size<=4 && (op&0x780)==0
+}
+@overflow(wrap)
+priv fn emitVectorTransfer(mut b:Vec<u8>,op:u64,kind:u64,pc:u64,prior:u64) {
+ let dest=((op>>16)&31)*32
+ let size=1u64<<((op>>11)&31)
+ let offset=if (op&64)!=0 {(op&127)-128} else {op&63}
+ emitDmemAddr(mut b,(op>>21)&31,offset*size)
+ emit8(mut b,0xa8);emit8(mut b,size-1)
+ emit8(mut b,0x74);let skip=b.len();emit8(mut b,0)
+ // Negative instruction count requests interpreter fallback at this PC.
+ emit8(mut b,0x48);emit8(mut b,0x81);emit8(mut b,0xc7);emit32(mut b,prior)
+ emit8(mut b,0x48);emit8(mut b,0xc7);emit8(mut b,0xc3);emit32(mut b,0xffffffff)
+ emitExitConst(mut b,pc,pc+4)
+ b[skip]=(b.len()-skip-1).to_u8()
+ if kind==41 {
+  // movd, movq or movdqu from [rdx+rax]. Reverse the two halfwords
+  // within each big-endian DMEM word, then widen the lanes.
+  emit8(mut b,if size==4 {0x66} else {0xf3});emit8(mut b,15)
+  emit8(mut b,if size==4 {0x6e} else if size==8 {0x7e} else {0x6f})
+  emit8(mut b,4);emit8(mut b,2)
+  emit32(mut b,0xc0700ff2);emit8(mut b,0xb1)
+  if size==16 {emit32(mut b,0xc0700ff3);emit8(mut b,0xb1)}
+  emit32(mut b,0xd2ef0f66)
+  if size==16 {
+   emit32(mut b,0xc86f0f66);emit32(mut b,0xca690f66)
+   emit8(mut b,0xf3);emit8(mut b,0x41);emit8(mut b,15);emit8(mut b,0x7f);emit8(mut b,0x88);emit32(mut b,dest+16)
+  }
+  emit32(mut b,0xc2610f66)
+  emit8(mut b,if size==4 {0x66} else {0xf3});emit8(mut b,0x41);emit8(mut b,15)
+  emit8(mut b,if size==4 {0xd6} else {0x7f});emit8(mut b,0x80);emit32(mut b,dest)
+ } else {
+  // Sign extend each halfword before packssdw to avoid saturation.
+  for h in 0..(if size==16 {2u64} else {1}) {
+   emit8(mut b,0xf3);emit8(mut b,0x41);emit8(mut b,15);emit8(mut b,0x6f);emit8(mut b,0x80+8*h);emit32(mut b,dest+h*16)
+   emit32(mut b,0xf0720f66+(h<<24));emit8(mut b,16)
+   emit32(mut b,0xe0720f66+(h<<24));emit8(mut b,16)
+  }
+  emit32(mut b,if size==16 {0xc16b0f66} else {0xc06b0f66})
+  emit32(mut b,0xc0700ff2);emit8(mut b,0xb1)
+  if size==16 {emit32(mut b,0xc0700ff3);emit8(mut b,0xb1)}
+  emit8(mut b,if size==16 {0xf3} else {0x66});emit8(mut b,15)
+  emit8(mut b,if size==4 {0x7e} else if size==8 {0xd6} else {0x7f})
+  emit8(mut b,4);emit8(mut b,2)
+ }
+}
+
+test "N64 RSP native LLV LDV LQV and stores preserve signed lanes, alignment and wrap" {
+ provide {std.Unsafe} {provide {Jit} {
+  let j=SpJit{}
+  defer jitDrop(mut j)
+  for size in 2..5 {
+   for offset in [0u64,1,4,4095] {
+    let a=rawTest()
+    a.io[4]=0;a.rsp.r[1]=offset;a.rsp.r[2]=offset+32
+    for i in 0..16 {a.sp[i]=(0x8001fffe+i*65537).to_u32()}
+    for i in 0..8 {a.rsp.v[8+i]=65535}
+    a.sp[1024]=(0xc8210000|(size<<11)).to_u32()
+    a.sp[1025]=(0xe8410000|(size<<11)).to_u32()
+    a.sp[1026]=13
+    let b=a.clone()
+    assert spRun(mut a,100)==spRunJit(mut b,mut j,100)
+    assert j.entry[0]>1 && a.rsp.v==b.rsp.v && a.sp==b.sp && a.time.skew==b.time.skew
+   }
+  }
+ }}
+}
