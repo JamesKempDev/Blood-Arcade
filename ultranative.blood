@@ -354,7 +354,18 @@ priv fn nativeOne(mut j:NativeJob,op:u64,kind:u64,p:NativeAt)->bool {
  }
  if jitScalarOk(kind) {return emitScalar(mut j.b,op,kind)}
  if kind==31 {
-  if rt!=0 {ox(mut j.b,0x410fbf80,4);emit32(mut j.b,rd*32+((op>>8)&7)*4);emitStoreEax(mut j.b,rt)}
+  if rt!=0 {
+   let lane=(op>>8)&7
+   if (op&128)==0 {
+    ox(mut j.b,0x410fbf80,4);emit32(mut j.b,rd*32+lane*4)
+   } else {
+    ox(mut j.b,0x410fb680,4);emit32(mut j.b,rd*32+lane*4) // movzx eax, byte [r8+rd*32+lane*4]
+    ox(mut j.b,0xc1e008,3) // shl eax, 8
+    ox(mut j.b,0x410fb688,4);emit32(mut j.b,rd*32+((lane+1)&7)*4+1) // movzx ecx, byte [r8+rd*32+next*4+1]
+    ox(mut j.b,0x09c8,2);ox(mut j.b,0x0fbfc0,3) // or eax, ecx; movsx eax, ax
+   }
+   emitStoreEax(mut j.b,rt)
+  }
   return true
  }
  if kind==32 {

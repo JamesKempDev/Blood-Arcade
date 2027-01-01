@@ -82,7 +82,7 @@ priv fn spKind(op:u64)->u64 {
    return 0
   }
   if a==2 {return if ((op>>11)&3)==3 {0} else {44}}
-  if (op&128)==0 && a==0 {return 31}
+  if a==0 {return 31}
   if (op&128)==0 && a==4 {return 32}
   return 0
  }
@@ -409,7 +409,13 @@ priv fn spGo(mut s:Ultra,units:u64,most:u64)->SpRan {
     28 => {z=x|imm}
     29 => {z=x^imm}
     30 => {z=imm<<16}
-    31 => {z=v[((op>>11)&31)*8+((op>>8)&7)].to_u64();if z>32767 {z|=0xffff0000}}
+    31 => {
+     let b=((op>>11)&31)*8
+     let lane=(op>>8)&7
+     z=if (op&128)==0 {v[b+lane].to_u64()}
+     else {((v[b+lane].to_u64()&255)<<8)|((v[b+((lane+1)&7)].to_u64()>>8)&255)}
+     if z>32767 {z|=0xffff0000}
+    }
     32 => {v[((op>>11)&31)*8+((op>>8)&7)]=(y&65535).to_i32();dest=0}
     33 => {z=memByte(mem,addr);if z>127 {z|=0xffffff00}}
     34 => {z=memHalf(mem,addr);if z>32767 {z|=0xffff0000}}
