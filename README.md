@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.33 for Windows x64
+# Blood Arcade 0.21.7.34 for Windows x64
 
 If Rogue Squadron stopped during startup on 0.21.7.30, choose **Details → Restart**. A resume or quick save taken during the stall can restore the same waiting state. Keep your existing saves.
 

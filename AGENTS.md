@@ -2,8 +2,9 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## Where things stand (0.21.7.33, 1 January 2027)
+## Where things stand (0.21.7.34, 1 January 2027)
 
+- 0.21.7.34 fixes flicker with Fast GPU where pictures overlap (World Driver Championship) and starts a game anew if its session stopped before the first picture (Banjo-Tooie).
 - 0.21.7.33 runs whole programs of the Nintendo 64 signal processor as AVX2 machine code (ultranative.blood), has a quick way for ordinary floating point and removes a stall in uRun. Run `--native-check` after changing any of it. See the last section of CLAUDE.md.
 - 0.21.7.32 follows e31a49a. It keeps native RSP plans across task switches, sends less to the graphics card and times the window thread (F3, F12 and `--window64`). See CLAUDE.md for tests and open points.
 - 0.21.7.31 on perf/n64-0.21.7.31 follows 2e9a8ed. Use Details → Restart for a stalled Rogue Squadron session. Preserve jitBeforeSpan before speculative RSP plan recall. The first IMEM word can match across different tasks. See CLAUDE.md for tests, startup limits and silent audio. The VR4300 compiler is benchmark-only. Keep serial execution authoritative.
