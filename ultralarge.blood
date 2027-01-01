@@ -55,12 +55,12 @@ priv fn largeColor(h:u64,extra:u64)->u32 {
 // place of the copy in the list.
 priv fn largeTake(mut v:ULarge,mut job:LJob,to:u64,ram:Vec<u32>,hidden:Vec<u8>,rows:u64) {
  let want=if rows>L_MOST {L_MOST} else {rows}
+ let prior=v.tall
  if v.tall<want {
   let more=want-v.tall
   job.fresh.push(LFresh{at:to,wide:v.wide*v.scale,lines:want*v.scale,keep:v.tall>0})
   v.was.append_move(Vec.filled<u32>(v.wide*more,0))
-  // Lines that are new hold nothing yet, whatever they seem to say.
-  for i in v.wide*v.tall..v.wide*want {v.was[i]=largeWord(ram,v,i)^1}
+  // Imported below unconditionally, even when the new RAM is zero.
   v.tall=want
  }
  for y in 0..want {
@@ -68,7 +68,7 @@ priv fn largeTake(mut v:ULarge,mut job:LJob,to:u64,ram:Vec<u32>,hidden:Vec<u8>,r
   let x:u64=0
   while x<v.wide {
    let end=if x+8<v.wide {x+8} else {v.wide}
-   let same=for i in row+x..row+end {if v.was[i]!=largeWord(ram,v,i) {break false}} else {true}
+   let same=y<prior && largeEqual(v,ram,row+x,end-x)
    if !same {
     job.takes.push((to|(v.scale<<8)|((end-x)<<16)).to_u32());job.takes.push(y.to_u32());job.takes.push(x.to_u32())
     for i in row+x..row+end {
@@ -84,6 +84,20 @@ priv fn largeTake(mut v:ULarge,mut job:LJob,to:u64,ram:Vec<u32>,hidden:Vec<u8>,r
    x=end
   }
  }
+}
+// Match aligned eight-dot runs two pixels per word. A stale marker must
+// remain distinguishable from all real halfwords, even when its low bits match.
+@inline
+priv fn largeEqual(v:ULarge,ram:Vec<u32>,i:u64,n:u64)->bool {
+ if v.size==2 && n==8 && ((v.at+2*i)&2)==0 {
+  for k in 0..4 {
+   let a=tWord(ram,v.at+2*i+4*k)
+   if v.was[i+2*k].to_u64()!=a>>16 || v.was[i+2*k+1].to_u64()!=(a&65535) {return false}
+  }
+ } else {
+  for k in i..i+n {if v.was[k]!=largeWord(ram,v,k) {return false}}
+ }
+ true
 }
 // The place of a copy in the list, made if there is none yet.
 priv fn largeFind(mut s:Ultra,at:u64,wide:u64,size:u64,deep:bool,spare:u64)->u64 {

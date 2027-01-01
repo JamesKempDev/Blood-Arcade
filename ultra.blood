@@ -413,6 +413,11 @@ priv fn uRunCrew(mut s:Ultra) needs {std.tasks.Tasks} {
  xFlushCrew(mut s)
  uGive(mut s,f.fetch);s.time.over=f.fetch.k;s.time.queue=f.fetch.queue
 }
+priv fn jitStamp()->u64 needs {Jit} {
+ let a=[0u64]
+ let _=Jit.stamp(mut a)
+ a[0]
+}
 priv fn ultraFrameCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks} {
  if s.jobs.is_empty() {uRunCrewJit(mut s,mut jit)} else {
   let cardOn=s.card.on
@@ -428,13 +433,21 @@ priv fn ultraFrameCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks}
   s.back=std.sync.Mutex.into_inner(move back)
   s.card=std.sync.Mutex.into_inner(move card)
  }
+ let at=if jit.timing {jitStamp()} else {0}
  ultraVideoCrew(mut s)
  uFinish(mut s)
+ if jit.timing {jit.output=jitStamp()-at}
 }
 priv fn uRunCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks} {
  let f=uBegin(mut s)
- while ultraSomeCrewJit(mut s,mut f,mut jit) {xFlushCrew(mut s)}
- xFlushCrew(mut s)
+ jit.flush=0
+ loop {
+  let again=ultraSomeCrewJit(mut s,mut f,mut jit)
+  let at=if jit.timing {jitStamp()} else {0}
+  xFlushCrew(mut s)
+  if jit.timing {jit.flush+=jitStamp()-at}
+  if !again {break}
+ }
  uGive(mut s,f.fetch);s.time.over=f.fetch.k;s.time.queue=f.fetch.queue
 }
 priv fn ultraSliceJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit,todo:u64) needs {Jit} {

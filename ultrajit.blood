@@ -6,6 +6,7 @@ namespace orbit
 // All unsupported instructions (remaining vector math, COP0 ports, BREAK) exit cleanly
 // with exact (pc, next, used, count) for spGo / spStep to handle.
 pub extern service Jit {
+ fn stamp(@ptr mut ticks:[u64])->i32 = "QueryPerformanceCounter"
  fn alloc(addr:u64,size:u64,kind:u32,prot:u32)->u64 = "VirtualAlloc"
  fn protect(addr:u64,size:u64,prot:u32,@ptr mut old:[u32])->i32 = "VirtualProtect"
  fn free(addr:u64,size:u64,kind:u32)->i32 = "VirtualFree"
@@ -18,7 +19,13 @@ pub extern service Jit {
 priv const JIT_SLAB:u64=262144
 priv const JIT_MAX_OPS:u64=32
 
+priv const RSP_SLAB:u64=16*JIT_SLAB
+priv struct NativePlan {
+ code:Vec<u32> = [],entry:Vec<u64> = [],budget:Vec<u64> = []
+}
 pub struct SpJit {
+ timing:bool=false,flush:u64=0,output:u64=0,nativeOps:u64=0,fallbackOps:u64=0,
+ saved:Vec<NativePlan> = [],hits:u64=0,builds:u64=0,
  cpu:CpuNative=CpuNative{},
  slab:u64=0,used:u64=0,ready:bool=false,
  code:Vec<u32> = [],entry:Vec<u64> = [],budget:Vec<u64> = []
@@ -27,7 +34,7 @@ pub struct SpJit {
 pub fn jitDrop(mut j:SpJit) needs {Jit} {
  cpuDrop(mut j.cpu)
  if j.slab!=0 {let _=Jit.free(j.slab,0,0x8000)}
- j.slab=0;j.used=0;j.ready=false;j.code.clear();j.entry.clear();j.budget.clear()
+ j.slab=0;j.used=0;j.ready=false;j.saved.clear();j.code.clear();j.entry.clear();j.budget.clear()
 }
 
 priv fn emit8(mut b:Vec<u8>,v:u64) {b.push((v&255).to_u8())}
@@ -515,7 +522,7 @@ priv fn jitCompileBlock(mem:Vec<u32>,plan:Vec<u16>,startPc:u64,mut budget:u64)->
 
 priv fn jitEnsureSlab(mut j:SpJit)->bool needs {Jit} {
  if j.slab!=0 {return true}
- j.slab=Jit.alloc(0,JIT_SLAB,0x3000,0x04)
+ j.slab=Jit.alloc(0,RSP_SLAB,0x3000,0x04)
  j.used=0
  j.slab!=0
 }
@@ -529,9 +536,28 @@ priv fn jitSyncImem(mut j:SpJit,mem:Vec<u32>) {
   for i in 0..1024 {if j.code[i]!=mem[1024+i] {same=false;break}}
  }
  if same {return}
- j.code=mem.slice(1024,2048)
- j.entry=Vec.filled<u64>(1024,0)
- j.used=0
+ // Keep addresses only while their backing code is still live. Never
+ // key by the entry word alone, as audio and graphics tasks can share it.
+ let found=NativePlan{}
+ let i=j.saved.len()
+ while i>0 {
+  i-=1
+  if j.saved[i].code[32]==mem[1056] && j.saved[i].code[512]==mem[1536] && j.saved[i].code.view_of()[0..1024]==mem.view_of()[1024..2048] {
+   found=j.saved.remove(i) ?? NativePlan{}
+   break
+  }
+ }
+ if j.ready && j.code.len()==1024 {
+  if j.saved.len()>=64 {let _=j.saved.remove(0) ?? NativePlan{}}
+  j.saved.push(NativePlan{code:std.mem.replace(mut j.code,[]),entry:std.mem.replace(mut j.entry,[]),budget:std.mem.replace(mut j.budget,[])})
+ }
+ if found.code.is_empty() {
+  j.code=mem.slice(1024,2048)
+  j.entry=Vec.filled<u64>(1024,0)
+ } else {
+  j.hits+=1
+  j.code=move found.code;j.entry=move found.entry;j.budget=move found.budget
+ }
  j.ready=true
 }
 
@@ -546,21 +572,23 @@ priv fn jitGet(mut j:SpJit,mem:Vec<u32>,plan:Vec<u16>,pc:u64)->u64 needs {Jit} {
  if bytes.is_empty() {j.entry[slot]=1;return 0}
  if !jitEnsureSlab(mut j) {j.entry[slot]=1;return 0}
  let aligned=(j.used+15)&0xfffffffffffffff0
- if aligned+bytes.len()>JIT_SLAB {
-  // Slab full: reset and recompile on demand.
+ if aligned+bytes.len()>RSP_SLAB {
+  // Every address in every saved plan aliases this slab.
+  j.saved.clear()
   j.entry=Vec.filled<u64>(1024,0)
   j.used=0
   aligned=0
  }
  let old=[0u32]
- if Jit.protect(j.slab,JIT_SLAB,0x04,mut old)==0 {return 0}
+ if Jit.protect(j.slab+aligned,bytes.len(),0x04,mut old)==0 {return 0}
  let _=Jit.copy(j.slab+aligned,bytes,bytes.len())
- if Jit.protect(j.slab,JIT_SLAB,0x20,mut old)==0 {jitDrop(mut j);return 0}
+ if Jit.protect(j.slab+aligned,bytes.len(),0x20,mut old)==0 {jitDrop(mut j);return 0}
  if Jit.flush(0xffffffffffffffff,j.slab+aligned,bytes.len())==0 {return 0}
  let addr=j.slab+aligned
  j.used=aligned+bytes.len()
  if j.budget.len()!=1024 {j.budget=Vec.filled<u64>(1024,0)}
  j.budget[slot]=need
+ j.builds+=1
  j.entry[slot]=addr
  addr
 }
@@ -588,6 +616,7 @@ priv fn spRunJit(mut s:Ultra,mut j:SpJit,n:u64)->u64 needs {Jit} {
     state[0]=end-used-j.budget[pc>>2].to_i64()+1
     state[1]=0;state[2]=0;state[3]=0
     let ran=Jit.call(fnPtr,mut s.rsp.r,mut s.sp,mut s.rsp.v,mut state,mut s.rsp.acc)
+    if state[1]>0 {j.nativeOps+=state[1].to_u64()}
     used+=ran
     s.rsp.pc=state[2].to_u64()&4092
     s.rsp.next=state[3].to_u64()&4092
@@ -598,6 +627,7 @@ priv fn spRunJit(mut s:Ultra,mut j:SpJit,n:u64)->u64 needs {Jit} {
   // Hand the entire remaining slice to spGo so vector-heavy microcodes stay
   // inside spGo's hot SIMD loop without unpacking/repacking every single op!
   let r=spGo(mut s,(end-used).to_u64(),0xffffffff)
+  j.fallbackOps+=r.count
   used+=r.used
   port=r.port
  }

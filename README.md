@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.7.31 for Windows x64
+# Blood Arcade 0.21.7.32 for Windows x64
 
 If Rogue Squadron stopped during startup on 0.21.7.30, choose **Details → Restart**. A resume or quick save taken during the stall can restore the same waiting state. Keep your existing saves.
 
@@ -6,7 +6,7 @@ Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade appli
 
 ## Diagnostics
 
-**F3** toggles the live meter. Wider pictures include process CPU usage (100% is one logical CPU) and the peak of generated audio before volume adjustment. The meter samples twice a second. **F8** pauses play for a snapshot with the main processor address, frame number, audio queue and possible stalls. A still picture and repeated addresses are clues. Menus and waiting for input can look the same.
+**F3** toggles the live meter. Wider pictures include process CPU usage (100% is one logical CPU) and the peak of generated audio before volume adjustment. With Nintendo 64 exact graphics, a second line shows the time for emulation (Core) and for sending work to the graphics card (Submit), and the slowest 1% of frames (P99). **F12** has the full breakdown. The meter samples twice a second. **F8** pauses play for a snapshot with the main processor address, frame number, audio queue and possible stalls. A still picture and repeated addresses are clues. Menus and waiting for input can look the same.
 
 - **F12** or **Save report** replaces Diagnostics.local.txt beside the program. It contains measurements and replay results. It omits game names, identifiers, paths, pictures, sound, inputs and saves. Nothing is uploaded.
 - **1** starts recording and resumes play. Open F8 and press 1 to stop early. **2** runs a muted replay on a private copy, comparing picture and audio checksums, processor address and fault status every frame. **3** frees it. The original game stays where you left it. The copy uses extra memory and needs the same disc available.

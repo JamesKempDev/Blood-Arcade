@@ -840,6 +840,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
   regressionCommand(args)?
   return
  }
+ if !args.is_empty() && args[0]=="--window64" {window64(args)?;return}
  if !args.is_empty() && args[0]=="--bench64" {bench64(args)?;return}
  if !args.is_empty() && args[0]=="--accuracy64" {accuracy64(args)?;return}
  if !args.is_empty() && args[0]=="--card-check" {cardCheck()?;return}
@@ -884,7 +885,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.7.31  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.7.32  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -1063,6 +1064,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
    if p.click {click=true}
   }
   if large && a.paused && (edge&PAD_B)!=0 {a.full=false;a.expanded=false;edge&=PAD_B^0xffffffff}
+  a.lab.profile.current=PlayerTimes{}
   let previousFrames=machine.frames
   let priorHealth=if library {""} else {health(a.lab.monitor.data,machine)}
   if a.active<0 {
@@ -1375,10 +1377,19 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
      let filled=(machine.history.count*1000/machine.history.capacity).to_i32()
      noteGlass(mut glass,out,(area.w-bar)/2,area.h-60,bar,41,rewindNote(machine),0xffffff,filled)
     } else if a.display.overlay && r.w>=185 {
-     noteGlass(mut glass,out,r.x-area.x+10,r.y-area.y+10,if r.w>=420 {400} else {166},32,overlayLine(meter,a.lab,a.paused,a.rewinding,r.w>=420),meterTone(meter,a.paused || a.rewinding),-1)
+     let lines=overlayLine(meter,a.lab,a.paused,a.rewinding,r.w>=420)
+     let details=machine.kind==.N64 && machine.ultra.exact && !a.lab.profile.summary.is_empty() && r.w>=420 && r.h>=80
+     if details {lines.push("\n${a.lab.profile.summary}")}
+     noteGlass(mut glass,out,r.x-area.x+10,r.y-area.y+10,if r.w>=420 {400} else {166},if details {54} else {32},lines,meterTone(meter,a.paused || a.rewinding),-1)
     }
+    let swap=preciseTime()
     showGlass(mut glass)
+    a.lab.profile.current.swap=preciseTime()-swap
     if !glass.ready {painted=""}
+   }
+   if a.lab.profile.current.start!=0 && machine.frames==previousFrames+1 && !machine.fault {
+    let mode=machine.ultra.fine*1000+machine.ultra.pace*10+cBit(machine.ultra.card.on,0)+cBit(machine.ultra.fastGpu,1)
+    playerDone(mut a.lab.profile,preciseTime(),hz,machine.ultra.pal,mode,a.lab.monitor.data.still==0)
    }
   }
   if !carded && !library && !modal && a.rewinding && machine.history.capacity>0 {
@@ -1585,9 +1596,9 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32,mut glass:
     if a.swapPads {input=other}
    }
    let frameInput=if a.lab.recording {traceInput(m,input,two)} else {TraceFrame{}}
-   if m.history.capacity>0 && m.history.phase==0 {paintFetch(mut glass,mut m.ultra)}
-   advanceCrew(mut m,input,0,1)
-   if m.ultra.card.on {paintAll(mut glass,mut m.ultra,a.lab.recording || turn+1==turns)}
+   if m.kind==.N64 && m.ultra.exact {
+    playerStep64(mut m,mut glass,input,a.lab.recording || turn+1==turns,mut a.lab.profile.current)
+   } else {advanceCrew(mut m,input,0,1)}
    if a.lab.recording {
     paintFetch(mut glass,mut m.ultra)
     finishTrace(mut a.lab,m,frameInput)}

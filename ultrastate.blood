@@ -14,7 +14,10 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  let jobs=std.mem.replace(mut u.jobs,[])
  let back=std.mem.replace(mut u.back,LBack{})
  let card=std.mem.replace(mut u.card,LCard{})
+ // A scaled checkpoint replaces pixels with the downsampled GPU image.
+ let pixels=if u.wideW>0 {std.mem.replace(mut u.pixels,[])} else {[]}
  let state=u.clone()
+ if u.wideW>0 {u.pixels=move pixels}
  u.large=move large;u.jobs=move jobs;u.back=move back;u.card=move card
  if u.wideW>0 {
   // Saves hold the picture in the size that exact graphics have.
@@ -27,13 +30,18 @@ priv fn ultraPoint(mut u:Ultra)->Ultra {
  u.texels=move texels
  u.hidden=move hidden
  u.rom=move rom;u.pcm=move audio
+ // Allocate exactly once for the nonempty pages, including their headers.
+ let pages=Vec.with_capacity<u32>(2048)
  for i in 0..2048 {
   let first=i*1024
   let used=for k in first..first+1024 {if ram[k]!=0 {break true}} else {false}
-  if used {
-   state.packed.push(i.to_u32())
-   for k in first..first+1024 {state.packed.push(ram[k])}
-  }
+  if used {pages.push(i.to_u32())}
+ }
+ state.packed=Vec.with_capacity<u32>(pages.len()*1025)
+ for page in pages {
+  let first=page.to_u64()*1024
+  state.packed.push(page)
+  for k in first..first+1024 {state.packed.push(ram[k])}
  }
  u.ram=move ram
  state

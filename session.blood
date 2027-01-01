@@ -534,11 +534,14 @@ pub fn advanceCrew(mut session:Session,buttons:u64,palette:i32,count:u64) needs 
  for _ in 0..count {
   if session.fault {break}
   rememberFrame(mut session)
+  runExact64(mut session,buttons)
+ }
+}
+priv fn runExact64(mut session:Session,buttons:u64) needs {Jit,std.tasks.Tasks} {
   session.ultra.pad=buttons
   ultraFrameCrewJit(mut session.ultra,mut session.spJit)
   fitPicture(mut session)
   session.frames+=1;session.fault=session.ultra.bad
- }
 }
 pub fn advance(mut session:Session,buttons:u64,palette:i32,count:u64) {
  for i in 0..count {

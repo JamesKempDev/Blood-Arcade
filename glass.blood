@@ -9,6 +9,7 @@ priv extern service Gl {
  fn copyText(@ptr mut out:[u8],from:u64,n:i32)->u64 = "lstrcpynA"
  fn choose(d:u64,@ptr p:[u32])->i32 = "ChoosePixelFormat"
  fn format(d:u64,n:i32,@ptr p:[u32])->i32 = "SetPixelFormat"
+ @indirect fn interval(f:u64,n:i32)->i32
  fn swap(d:u64)->i32 = "SwapBuffers"
  fn bits(d:u64,b:u64,from:u32,n:u32,@ptr mut out:[u32],@ptr info:[u32],use:u32)->i32 = "GetDIBits"
  fn context(d:u64)->u64 = "wglCreateContext"
@@ -217,7 +218,7 @@ priv fn drawGlass(mut g:Glass,kept:bool,area:Viewport,r:Viewport,pixels:[u32],w:
  Gl.off(0xbe2)
  Gl.tint(1.0,1.0,1.0,1.0)
  Gl.clear(0x4000)
- if kept {Gl.bind(TEX,g.names[0])} else {upload(mut g,0,w,h,pixels)}
+ if kept {Gl.bind(TEX,g.names[0])} else {g.painter.display.clear();upload(mut g,0,w,h,pixels)}
  // A picture with more dots than its place on the screen is made smaller.
  let least:i32=if w>r.w || h>r.h {0x2601} else {0x2600}
  Gl.setting(TEX,0x2801,least)
@@ -281,7 +282,10 @@ priv fn noteGlass(mut g:Glass,out:u64,x:i32,y:i32,w:i32,h:i32,text:str,tone:u32,
   Win.mode(d,1)
   let _=Win.fill(d,0,0,w,h,0x42)
   box(d,0,0,w-1,h-1,10,0x12141e)
-  label(d,11,if bar<0 {6} else {4},if bar<0 {16} else {15},tone,text)
+  if bar<0 && text.contains("\n") {
+   let lines=text.lines()
+   if lines.len()>=2 {label(d,11,5,16,tone,lines[0]);label(d,11,27,15,0xffffff,lines[1])}
+  } else {label(d,11,if bar<0 {6} else {4},if bar<0 {16} else {15},tone,text)}
   if bar>=0 {
    box(d,8,h-12,w-16,5,4,0x393945)
    box(d,8,h-12,(w-16)*bar/1000,5,4,0xff5372)
