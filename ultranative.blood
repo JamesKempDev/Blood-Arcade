@@ -1109,10 +1109,27 @@ priv fn spRunNative(mut s:Ultra,mut j:SpNative,n:u64)->u64 needs {Jit} {
   j.lastSlow=opSlow.to_u32()
   j.slow+=1
   if pk==0 {
-   // Fast direct spStep for kind==0 (MTC0 DMA/DP_END, BREAK, etc.): avoids spGo reg/SIMD pack+unpack!
+   // Fast direct dispatch for hot hardware DMA/RDP MTC0 kicks (bypassing spGo + spStep + uwrite).
    used+=nativeGap(s.plan,pc)
-   spStep(mut s)
-   port=(opSlow>>26)==16 || (opSlow>>26)==0
+   let top6=opSlow>>26
+   if top6==16 && ((opSlow>>21)&6)==4 {
+    let reg=(opSlow>>11)&15
+    if reg==2 || reg==3 || reg==8 || reg==9 {
+     let y=s.rsp.r[(opSlow>>16)&31]
+     s.rsp.pc=s.rsp.next;s.rsp.next=(s.rsp.next+4)&4095
+     if reg==2 {s.time.cut=true;spAsk(mut s,y,true)}
+     else if reg==3 {s.time.cut=true;spAsk(mut s,y,false)}
+     else if reg==8 {dpStart(mut s,y&0xfffff8)}
+     else {s.time.cut=true;dpEnd(mut s,y&0xfffff8)}
+     port=true
+    } else {
+     spStep(mut s)
+     port=true
+    }
+   } else {
+    spStep(mut s)
+    port=top6==16 || top6==0
+   }
   } else {
    let r=spGo(mut s,(all-used).to_u64(),1)
    used+=r.used

@@ -12,8 +12,10 @@ priv fn dpList(mut s:Ultra,end:u64) {
  let at=s.io[34]&0xfffff8
  let begun=at
  let work:u64=0
+ let xbus=(s.io[35]&1)!=0
  while at<end && work<32768 && !s.bad {
-  let a=dpValue(s,at)
+  let w0=at>>2
+  let a=if xbus {s.sp[w0&1023].to_u64()} else {s.ram[w0&0x1fffff].to_u64()}
   let op=a>>24&63
   let n=xLength(op)
   if at+n>end {break}
@@ -21,7 +23,14 @@ priv fn dpList(mut s:Ultra,end:u64) {
   else {
    if s.queue.is_empty() {s.queueDp=s.dp.clone()}
    let from=s.queue.len()
-   for i in 0..n/4 {s.queue.push(dpValue(s,at+4*i).to_u32())}
+   s.queue.push(a.to_u32())
+   let words=n>>2
+   if xbus {
+    for i in 1..words {s.queue.push(s.sp[(w0+i)&1023])}
+   } else {
+    for i in 1..words {s.queue.push(s.ram[(w0+i)&0x1fffff])}
+   }
+   let b=s.queue[from+1].to_u64()
    if xDraws(op) {
     let pixels=xSize(s.dp,s.queue,from)
     s.drawWork+=pixels
@@ -30,8 +39,9 @@ priv fn dpList(mut s:Ultra,end:u64) {
    } else {
     // Waits of a fixed length (n64brew.dev, Reality Display Processor).
     if op==38 {dpBusy(mut s,19)} else if op==39 {dpBusy(mut s,37)} else if op==40 {dpBusy(mut s,25)}
-    else if op==48 || op==51 || op==52 {dpLoads(mut s,xLoaded(s.dp,s.queue[from].to_u64(),s.queue[from+1].to_u64(),op))}
-    dpSet(mut s.dp,op,a,s.queue[from+1].to_u64())}
+    else if op==48 || op==51 || op==52 {dpLoads(mut s,xLoaded(s.dp,a,b,op))}
+    dpSet(mut s.dp,op,a,b)
+   }
    if s.queue.len()>=X_QUEUE {s.queueDue=true}
   }
   at+=n;s.dp.commands+=1;work+=1

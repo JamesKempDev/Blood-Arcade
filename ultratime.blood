@@ -210,21 +210,35 @@ priv fn dpElapsed(mut s:Ultra,n:u64) {
  dpPast(mut s)
  // States of older versions only know that one is due.
  if s.time.sync {s.time.sync=false;s.irq|=32;s.time.awake=false}
- s.time.syncs=[]
+ s.time.syncs.clear()
 }
-// Forgets the lists that are done by now.
+// Forgets the lists that are done by now (in-place, zero heap allocations).
 priv fn dpPast(mut s:Ultra) {
  let done=s.time.asked-s.time.dp
  if s.time.dp>0 && !s.time.syncs.is_empty() && s.time.syncs[0]<=done {
   s.irq|=32
-  s.time.syncs=s.time.syncs.slice(1,s.time.syncs.len())
-  if s.time.syncs.is_empty() {s.time.sync=false}
+  let slen=s.time.syncs.len()
+  if slen<=1 {s.time.syncs.clear();s.time.sync=false}
+  else {
+   for i in 1..slen {s.time.syncs[i-1]=s.time.syncs[i]}
+   let _=s.time.syncs.pop() catch {NotFound{}=>0}
+  }
  }
- let n:u64=0
- while n<s.time.ends.len() && (s.time.ends[n]<=done || s.time.dp==0) {n+=1}
- if n>0 {
-  s.time.lists=s.time.lists.slice(n,s.time.lists.len())
-  s.time.ends=s.time.ends.slice(n,s.time.ends.len())
+ let len=s.time.ends.len()
+ if len>0 {
+  if s.time.dp==0 {
+   s.time.lists.clear();s.time.ends.clear()
+  } else {
+   let n:u64=0
+   while n<len && s.time.ends[n]<=done {n+=1}
+   if n==len {
+    s.time.lists.clear();s.time.ends.clear()
+   } else if n>0 {
+    let rem=len-n
+    for i in 0..rem {s.time.lists[i]=s.time.lists[i+n];s.time.ends[i]=s.time.ends[i+n]}
+    for _ in 0..n {let _=s.time.lists.pop() catch {NotFound{}=>0};let _=s.time.ends.pop() catch {NotFound{}=>0}}
+   }
+  }
  }
  if s.time.turn<=done || s.time.dp==0 {s.time.turn=0}
 }

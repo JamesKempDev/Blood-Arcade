@@ -11,13 +11,36 @@ priv fn spTransfer(mut s:Ultra,v:u64,read:bool) {
  // The gap comes in steps of eight bytes and only between rows.
  let skips=(v>>20)&4088
  let rows=((v>>12)&255)+1
+ let words=n>>2
+ let hasHidden=!read && s.hidden.len()==4194304
  for row in 0..rows {
-  for j in 0..n/4 {
-   let index=((local&4096)|((local+4*j)&4095))>>2
-   // Nothing answers above the memory.
-   if (ram&0xffffff)>=8388608 {if read {s.sp[index]=0}}
-   else if read {s.sp[index]=uram(s,ram).to_u32()} else {upoke(mut s,ram,s.sp[index].to_u64())}
-   ram+=4
+  let rOff=ram&0xffffff
+  if rOff+n<=8388608 && (local&4095)+n<=4096 {
+   let spBase=local>>2
+   let ramBase=rOff>>2
+   if read {
+    let src=s.ram.view_of()[ramBase..ramBase+words]
+    let dst=s.sp.items.slice_mut(spBase,spBase+words)
+    for j in 0..words {dst[j]=src[j]}
+   } else {
+    let src=s.sp.view_of()[spBase..spBase+words]
+    let dst=s.ram.items.slice_mut(ramBase,ramBase+words)
+    for j in 0..words {dst[j]=src[j]}
+    if hasHidden {
+     let hBase=rOff>>1
+     let hDst=s.hidden.items.slice_mut(hBase,hBase+2*words)
+     for j in 0..2*words {hDst[j]=0}
+    }
+   }
+   ram+=n
+  } else {
+   for j in 0..words {
+    let index=((local&4096)|((local+4*j)&4095))>>2
+    // Nothing answers above the memory.
+    if (ram&0xffffff)>=8388608 {if read {s.sp[index]=0}}
+    else if read {s.sp[index]=uram(s,ram).to_u32()} else {upoke(mut s,ram,s.sp[index].to_u64())}
+    ram+=4
+   }
   }
   if row+1<rows {ram+=skips}
   local=(local&4096)|((local+n)&4095)
