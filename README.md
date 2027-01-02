@@ -1,4 +1,4 @@
-# Blood Arcade 0.22.3 for Windows x64
+# Blood Arcade 0.22.4 for Windows x64
 
 [Download Blood Arcade.exe](https://raw.githubusercontent.com/JamesKempDev/Blood-Arcade/main/Downloads/Blood%20Arcade.exe) and run it from a writable folder. Existing players can use Settings → Updates.
 

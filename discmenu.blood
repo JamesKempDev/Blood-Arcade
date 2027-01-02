@@ -291,15 +291,15 @@ priv fn discPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
   if station {m.psx.quick= !fast} else if rings {m.sat.b.fast= !fast} else if turbo {m.pce.cd.fast= !fast} else {m.mega.cd.fast= !fast}
   a.status=if fast {"Original loading speed"} else {HURRY}
  }
- if rings {
+ if rings || station {
   let extra=extraFor(a.extras,a.nes.key)
   let paceLabel=if extra.pace==6 {"150%"} else if extra.pace==8 {"200%"} else if extra.pace==12 {"300%"} else {"Original"}
-  if settingsButton(p,324,"SH-2 clock",paceLabel) {
+  if settingsButton(p,324,if rings {"SH-2 clock"} else {"Console speed"},paceLabel) {
    extra.pace=if extra.pace==0 {6} else if extra.pace==6 {8} else if extra.pace==8 {12} else {0}
    keepExtra(mut a.extras,extra)
    changedSetup(mut a,mut m)
   }
- } else if settingsButton(p,324,"Quick start",if a.quickStart {"On"} else {"Off"}) {a.quickStart= !a.quickStart;if station {m.psx.brief=a.quickStart} else if turbo {m.pce.cd.bios.brief=a.quickStart} else {m.mega.cd.bios.quick=a.quickStart}}
+ } else if settingsButton(p,324,"Quick start",if a.quickStart {"On"} else {"Off"}) {a.quickStart= !a.quickStart;if turbo {m.pce.cd.bios.brief=a.quickStart} else {m.mega.cd.bios.quick=a.quickStart}}
  let size=biosSize(m.system)
  let chosen=biosOf(a,size)
  if settingsButton(p,382,"Start-up",if chosen.is_empty() {"Blood Arcade"} else {clip(chosen,13)}) {

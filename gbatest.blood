@@ -202,3 +202,29 @@ test "GBA ZIP keeps cartridge identity and control bindings" {
  assert binds[6].mask==1024 && binds[7].mask==2048
  assert busyPad("Game Boy Advance") && !bulky("large.gba",33554432)
 }
+
+test "GBA nested IRQ return does not re-halt an active VBlankIntrWait handler" {
+ let g=Gba{}
+ assert loadGba(mut g,gbaDemo())
+ // Enter SWI 5 (VBlankIntrWait) from PC 0x08001000.
+ g.r[15]=0x08001000
+ gbaBios(mut g,5)
+ assert g.halt && g.waiting==1 && g.waitPc==0x08001000
+ // Simulate outer VBlank IRQ invoking handler at 0x03000100, which re-enables IRQs
+ // and gets interrupted by a nested HBlank IRQ at 0x0801FBDC.
+ gaSet(mut g.fast,32764,4,0x03000100)
+ g.halt=false
+ gaIrq(mut g,1)
+ // Outer handler switches to System mode with IRQs enabled and reaches 0x0801FBDC.
+ gaStatus(mut g,0x0000003f)
+ g.r[15]=0x0801fbdc
+ // Nested HBlank IRQ fires and returns via gaReturn: must NOT re-halt at 0x0801FBDC!
+ gaIrq(mut g,2)
+ gaReturn(mut g)
+ assert g.r[15]==0x0801fbdc && !g.halt && g.waiting==1
+ // Outer VBlank handler finishes, sets BIOS VBlank flag (0x3007FF8 |= 1), and returns.
+ gaSet(mut g.fast,32760,2,1)
+ gaStatus(mut g,0x00000092)
+ gaReturn(mut g)
+ assert g.r[15]==0x08001000 && !g.halt && g.waiting==0
+}

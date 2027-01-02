@@ -11,19 +11,26 @@ pub fn neoPoint(mut g:Mega)->Mega {
 pub fn installNeo(mut now:Mega,move s:Mega) {
  let board=std.mem.replace(mut now.fixed,MegaParts{})
  let sound=std.mem.replace(mut now.side.fixed,SegaParts{})
+ let fine=now.fine
+ let pace=now.pace
  now=move s
+ now.fine=fine
+ now.pace=pace
  now.fixed=move board;now.side.fixed=move sound
  now.side.fixed.pcm.clear()
  // States from before the watchdog say nothing about it.
  now.neo.fed=now.ticks
  now.changed=true
+ if now.fine>1 {scaleMegaSerial(now.neo.pixels,320,224,now.fine,mut now.fixed.mid,mut now.fixed.wide)}
+ else if !now.fixed.wide.is_empty() {now.fixed.wide=[];now.fixed.mid=[]}
 }
 pub fn validNeo(now:Mega,s:Mega)->bool {
  if !s.neo.on || s.neo.arcade!=now.neo.arcade || s.name!=now.name || s.neo.identity!=now.neo.identity {return false}
  if s.side.board!=9 || s.cpu.r.len()!=16 || s.side.cpu.r.len()!=8 || s.side.cpu.other.len()!=8 || s.side.banks.len()!=4 {return false}
  if s.size!=0 || s.ram.len()!=65536 || s.sram.len()!=71713 || s.side.ram.len()!=2048 || s.neo.vram.len()!=34816 {return false}
  if s.neo.palette.len()!=8192 || s.neo.colors>4096 || s.neo.pixels.len()!=71680 || s.side.ym.regs.len()!=512 || s.side.ym.voices.len()!=7 || s.side.ym.tones.len()!=3 {return false}
- s.side.fm.ops.len()==24 && s.side.fm.voices.len()==6 && s.side.fm.extra.len()==6 && s.fixed.cart.program.is_empty() && s.side.fixed.rom.is_empty()
+ s.side.fm.ops.len()==24 && s.side.fm.voices.len()==6 && s.side.fm.extra.len()==6 && s.fixed.cart.program.is_empty() && s.side.fixed.rom.is_empty() &&
+ s.fine<=4 && (s.pace==0 || s.pace==4 || s.pace==6 || s.pace==8 || s.pace==12) && s.spare<12
 }
 pub fn saveNeo(mut s:Mega,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
  let point=neoPoint(mut s)

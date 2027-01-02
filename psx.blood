@@ -18,7 +18,8 @@ pub struct Psx {
  letter:u8=65,
  // name is the save key, mark the disc that is in and cardAt where the memory
  // cards are kept, if not under the name. show counts pictures of the start.
- name:str="", mark:str="", cardAt:str="", show:u64=0, brief:bool=false
+ name:str="", mark:str="", cardAt:str="", show:u64=0, brief:bool=false,
+ pace:u64=4, spare:u64=0
 }
 // Left out of snapshots.
 @derive(std.Json)
@@ -76,7 +77,25 @@ pub fn psxFrame(mut p:Psx) {
   return
  }
  while !p.done {
-  while p.ticks<p.due {stepMips(mut p)}
+  if p.pace<=4 {
+   while p.ticks<p.due {stepMips(mut p)}
+  } else {
+   while p.ticks<p.due {
+    let before=p.ticks
+    stepMips(mut p)
+    if p.ticks>before {
+     let raw=p.ticks-before
+     if raw<=64 {
+      let total=raw*4+p.spare
+      let scaled=total/p.pace
+      p.spare=total%p.pace
+      p.ticks=before+scaled
+      for i in 0..3 {if p.timers[i].at>p.ticks {p.timers[i].at=p.ticks}}
+      if p.gpu.last>p.ticks {p.gpu.last=p.ticks}
+     }
+    }
+   }
+  }
   psCatch(mut p)
  }
 }

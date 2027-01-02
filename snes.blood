@@ -14,11 +14,12 @@ pub struct Snes {
  dma:Vec<u64> = [], lineOn:u64=0, alive:u64=0, going:u64=0,
  ramAt:u64=0, mulA:u64=255, divide:u64=65535, quotient:u64=0, product:u64=0, lines:u64=255, fast:bool=false, bus:u64=0,
  pad:u64=0, pad2:u64=0, strobe:bool=false, shift1:u64=0, shift2:u64=0, auto1:u64=0, auto2:u64=0,
- european:bool=false, keeps:bool=false, done:bool=false, ended:bool=false, high:u64=0, size:u64=0, changed:bool=false, name:str=""
+ european:bool=false, keeps:bool=false, done:bool=false, ended:bool=false, high:u64=0, size:u64=0, changed:bool=false, name:str="",
+ fine:u64=1, pace:u64=4, spare:u64=0
 }
 // Left out of snapshots.
 @derive(std.Json)
-pub struct SnParts {rom:Vec<u8> = [], map:Vec<u64> = [], pace:Vec<u64> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = [], work:SnLine=SnLine{}}
+pub struct SnParts {rom:Vec<u8> = [], map:Vec<u64> = [], pace:Vec<u64> = [], pixels:Vec<u32> = [], mid:Vec<u32> = [], wide:Vec<u32> = [], pcm:Vec<i16> = [], work:SnLine=SnLine{}}
 pub const SN_CLOCK:u64=21477270
 pub const SN_PAL:u64=21281370
 // Where a page of 8 KB leads: into the cartridge, or one of these.
@@ -632,7 +633,24 @@ pub fn snFrame(mut s:Snes) {
  // The controllers are read by the console itself as the picture ends.
  if (s.switches&1)!=0 {s.auto1=s.pad;s.auto2=s.pad2}
  s.done=false
- while !s.done {step65(mut s)}
+ while !s.done {
+  if s.pace<=4 {step65(mut s)}
+  else {
+   let before=s.ticks
+   step65(mut s)
+   if s.ticks>before {
+    let raw=s.ticks-before
+    if raw<=120 {
+     let total=raw*4+s.spare
+     let scaled=total/s.pace
+     s.spare=total%s.pace
+     s.ticks=before+scaled
+     if s.sa.ticks>s.ticks {s.sa.ticks=s.ticks}
+     if s.gsu.ticks>s.ticks {s.gsu.ticks=s.ticks}
+    }
+   }
+  }
+ }
  runSound(mut s)
  paintSnes(mut s)
 }
