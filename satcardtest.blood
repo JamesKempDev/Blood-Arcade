@@ -32,6 +32,82 @@ test "Saturn GPU unsupported framebuffer modes leave the draw target alone" {
  }}
 }
 
+test "Saturn HD adjacent opaque distorted quads leave zero crack pixels at 2x-4x" {
+ for scale in [2u64,3,4] {
+  let v=Vdp1{}
+  startVdp1(mut v)
+  v.right=319;v.below=223
+  // Two adjacent opaque distorted polygons (kind 4) sharing a horizontal seam at y=50
+  // and a third sharing a vertical seam at x=60 (reproduces distant road quad seams).
+  // Cmd 0: top-left quad (20,30)-(60,30)-(60,50)-(20,50)
+  v.ram[0]=4;v.ram[2]=0;v.ram[3]=0x83e0
+  v.ram[6]=20;v.ram[7]=30;v.ram[8]=60;v.ram[9]=30
+  v.ram[10]=60;v.ram[11]=50;v.ram[12]=20;v.ram[13]=50
+  // Cmd 1: bottom-left quad (20,50)-(60,50)-(60,70)-(20,70)
+  v.ram[16]=4;v.ram[18]=0;v.ram[19]=0x83e0
+  v.ram[22]=20;v.ram[23]=50;v.ram[24]=60;v.ram[25]=50
+  v.ram[26]=60;v.ram[27]=70;v.ram[28]=20;v.ram[29]=70
+  // Cmd 2: right quad (60,30)-(100,30)-(100,70)-(60,70)
+  v.ram[32]=4;v.ram[34]=0;v.ram[35]=0x83e0
+  v.ram[38]=60;v.ram[39]=30;v.ram[40]=100;v.ram[41]=30
+  v.ram[42]=100;v.ram[43]=70;v.ram[44]=60;v.ram[45]=70
+  // End of list
+  v.ram[48]=0x8000
+  let stride=512*scale
+  let draw=Vec.filled<u16>(131072*scale*scale,0xa769)
+  vdp1BandHd(v,mut draw,scale,0)
+  // Every pixel strictly inside [21..99] x [31..69] (including both seams at x=60 and y=50)
+  // must be filled with 0x83e0 and have zero background sentinel (0xa769) cracks.
+  let cracks:u64=0
+  for y in 31*scale..69*scale {
+   for x in 21*scale..99*scale {
+    if draw[y*stride+x]!=0x83e0 {cracks+=1}
+   }
+  }
+  assert cracks==0
+ }
+}
+
+test "Saturn HD turned2Hd mode 0 and finish2Hd fast paths match general paths bit-for-bit" {
+ let v=Vdp2{}
+ startVdp2(mut v)
+ for i in 0..256 {v.ink[i]=0xff000000|((i.to_u32()*73)&0xffffff)}
+ for i in 0..8192 {v.ram[i]=((i*37+11)&0xffff).to_u16()}
+ let r=Vec.filled<u16>(256,0)
+ r[0]=0x8000;r[0x10]=16;r[0x16]=0x0012;r[0x7b]=5
+ // Set identical Rotation Parameter A (at 0) and B (at 64) for mode 0 vs mode 1 comparison.
+ for base in [0u64,64] {
+  v.ram[base+6]=1;v.ram[base+12]=1;v.ram[base+18]=1;v.ram[base+20]=1
+ }
+ r[0x59]=0;r[0x5a]=0 // RPTA at 0
+ for scale in [2u64,3,4] {
+  let wide:u64=64
+  let hdWide=wide*scale
+  // Compare turned2Hd mode 0 (texel-cache fast path) vs mode 1 (general path).
+  let wa=makeHdWork(hdWide);let wb=makeHdWork(hdWide)
+  for i in 0..hdWide {wa.top[i]=0x00112233|(5<<30);wb.top[i]=0x00112233|(5<<30)}
+  r[0x58]=0 // mode 0 fast path
+  turned2Hd(v,r,mut wa,4,wide,scale,0,0,0,0,0,0,0)
+  r[0x58]=1 // mode 1 general path (reads table B at offset 64 words)
+  turned2Hd(v,r,mut wb,4,wide,scale,0,0,0,0,0,0,0)
+  assert wa.top==wb.top
+
+  // Compare finish2Hd fast path (color calc & offset off) vs general path (r[0x74]=1, no cc bit set).
+  let outFast=Vec.filled<u32>(hdWide,0)
+  let outGen=Vec.filled<u32>(hdWide,0)
+  r[0x71]=0x003f // shadow enable on all layers
+  for i in 0..hdWide {
+   wa.shadow[i]=if (i&3)==0 {0x85} else if (i&3)==1 {0x07} else {0}
+   wb.shadow[i]=wa.shadow[i]
+  }
+  r[0x74]=0;r[0x88]=0
+  finish2Hd(v,r,mut wa,mut outFast,0,0,wide,scale)
+  r[0x74]=1;r[0x88]=0
+  finish2Hd(v,r,mut wb,mut outGen,0,0,wide,scale)
+  assert outFast==outGen
+ }
+}
+
 // Standalone parity check, no games, settings or saves required.
 priv fn satCardCheck() needs {Win,Gl,Paint,PaintText,Jit,std.sys.Fs} fails {std.sys.IoError} {
  std.sys.Fs.make_dir_all("Regression")?

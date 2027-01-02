@@ -1,0 +1,135 @@
+namespace orbit
+
+// Cross-system regression guards:
+// 1. Boosted Console speed (100%-300%) + save-state round-trips across all
+//    boostable consoles (guards against timer underflows like the 0.22.3 32X bug).
+// 2. Zero-allocation @budget(max_heap_allocs: 0) guards on warmed-up HD hot loops.
+
+@budget(max_heap_allocs: 0)
+priv fn megaHdBudgetStep(src:Vec<u32>,w:u64,h:u64,scale:u64,mut mid:Vec<u32>,mut out:Vec<u32>) {
+ scaleMegaSerial(src,w,h,scale,mut mid,mut out)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn satVdp2HdBudgetStep(v:Vdp2,r:Vec<u16>,mut w:Work2,mut out:[u32],wide:u64,scale:u64) {
+ turned2Hd(v,r,mut w,4,wide,scale,0,0,0,0,0,0,0)
+ finish2Hd(v,r,mut w,mut out,0,0,wide,scale)
+}
+
+test "Clock boost 100%-300% and save-state reload run cleanly on Mega Drive, 32X and Mega-CD" {
+ provide {std.sys.MemFs} {
+  for pace in [4u64,6,8,12] {
+   // Mega Drive
+   let md=Session{}
+   assert bootAs(mut md,megaDemo(),"Mega Drive")
+   assert openBattery(mut md,"boost-md",0)?
+   md.mega.pace=pace
+   for _ in 0..5 {advance(mut md,0,0,1)}
+   assert !md.mega.bad && stageSlot(mut md,slotPath("boost-md",1),1)
+   for _ in 0..3 {advance(mut md,0,0,1)}
+   assert loadSlot(mut md,1) && md.mega.pace==pace
+   for _ in 0..3 {advance(mut md,0,0,1)}
+   assert !md.mega.bad && md.picture().len()==(md.width*md.height).to_u64()
+
+   // 32X
+   let x32=Session{}
+   assert bootAs(mut x32,marsDemo(),"32X")
+   assert openBattery(mut x32,"boost-32x",0)?
+   x32.mega.pace=pace
+   for _ in 0..5 {advance(mut x32,0,0,1)}
+   assert !x32.mega.bad && x32.mega.mars.there && stageSlot(mut x32,slotPath("boost-32x",1),1)
+   for _ in 0..3 {advance(mut x32,0,0,1)}
+   assert loadSlot(mut x32,1) && x32.mega.pace==pace
+   for _ in 0..3 {advance(mut x32,0,0,1)}
+   assert !x32.mega.bad && x32.mega.mars.there
+
+   // Mega-CD
+   let mcd=Session{}
+   assert bootDisc(mut mcd,[],Disc{})
+   assert openBattery(mut mcd,"boost-mcd",0)?
+   mcd.mega.pace=pace
+   for _ in 0..5 {advance(mut mcd,0,0,1)}
+   assert !mcd.mega.bad && mcd.mega.cd.there && stageSlot(mut mcd,slotPath("boost-mcd",1),1)
+   for _ in 0..3 {advance(mut mcd,0,0,1)}
+   assert loadSlot(mut mcd,1) && mcd.mega.pace==pace
+   for _ in 0..3 {advance(mut mcd,0,0,1)}
+   assert !mcd.mega.bad && mcd.mega.cd.there
+  }
+ }
+}
+
+test "Clock boost 100%-300% and save-state reload run cleanly on Saturn and Nintendo 64" {
+ provide {std.sys.MemFs} {
+  for pace in [4u64,6,8,12] {
+   // Saturn
+   let sat=Session{}
+   assert bootRings(mut sat,[],Disc{})
+   sat.sat.b.bios.brief=true
+   assert openBattery(mut sat,"boost-sat",0)?
+   sat.sat.pace=pace
+   for _ in 0..5 {feedSession(mut sat);advance(mut sat,0,0,1)}
+   assert stageSlot(mut sat,slotPath("boost-sat",1),1)
+   for _ in 0..3 {feedSession(mut sat);advance(mut sat,0,0,1)}
+   assert loadSlot(mut sat,1) && sat.sat.pace==pace
+   for _ in 0..3 {feedSession(mut sat);advance(mut sat,0,0,1)}
+   assert sat.picture().len()==(sat.width*sat.height).to_u64()
+
+   // Nintendo 64
+   let n64=Session{}
+   assert bootAs(mut n64,ultraDemo(),"Nintendo 64")
+   assert openBattery(mut n64,"boost-n64",0)?
+   n64.ultra.pace=pace
+   for _ in 0..5 {advance(mut n64,0,0,1)}
+   assert stageSlot(mut n64,slotPath("boost-n64",1),1)
+   for _ in 0..3 {advance(mut n64,0,0,1)}
+   assert loadSlot(mut n64,1)
+   for _ in 0..3 {advance(mut n64,0,0,1)}
+   assert n64.picture().len()==(n64.width*n64.height).to_u64()
+  }
+ }
+}
+
+test "Mega HD Scale2x/3x/4x hot loop allocates zero heap memory after warmup" {
+ let w:u64=64;let h:u64=48
+ let src=Vec.filled<u32>(w*h,0xff204060)
+ for i in 0..32 {src[(i+4)*w+(i+8)]=0xffffffff}
+ for scale in [2u64,3,4] {
+  let mid=Vec.new<u32>()
+  let out=Vec.new<u32>()
+  // Warm up output/intermediate buffers once.
+  scaleMegaSerial(src,w,h,scale,mut mid,mut out)
+  // Second pass must allocate zero heap memory.
+  megaHdBudgetStep(src,w,h,scale,mut mid,mut out)
+  assert out.len()==w*scale*h*scale
+ }
+}
+
+test "Saturn HD VDP2 turned2Hd and finish2Hd hot loops allocate zero heap memory after warmup" {
+ let v=Vdp2{}
+ startVdp2(mut v)
+ // Fill 8-bit bitmap VRAM with non-zero palette indices and palette inks.
+ for i in 0..256 {v.ink[i]=0xff000000|(i.to_u32()*0x010101)}
+ for i in 0..4096 {v.ram[i]=0x0102}
+ let r=Vec.filled<u16>(256,0)
+ r[0]=0x8000 // display on
+ r[0x10]=16 // RBG0 on
+ r[0x16]=0x0012 // RBG0 8-bit bitmap 512x256
+ r[0x7b]=5 // RBG0 priority 5
+ // Rotation parameter A at VRAM 0: identity matrix (dx=1.0, ky=1.0, kx=1.0)
+ v.ram[0]=0;v.ram[1]=0 // xst
+ v.ram[2]=0;v.ram[3]=0 // yst
+ v.ram[6]=1;v.ram[7]=0 // dxst
+ v.ram[12]=1;v.ram[13]=0 // dx
+ v.ram[18]=1;v.ram[19]=0 // kx
+ v.ram[20]=1;v.ram[21]=0 // ky
+ let wide:u64=64
+ let scale:u64=4
+ let hdWide=wide*scale
+ let w=makeHdWork(hdWide)
+ let out=Vec.filled<u32>(hdWide,0)
+ for i in 0..hdWide {w.top[i]=0x00112233|(5<<30);w.next[i]=0x00112233;w.third[i]=0x00112233}
+ // Warm up once, then enforce zero heap allocations.
+ satVdp2HdBudgetStep(v,r,mut w,mut out,wide,scale)
+ satVdp2HdBudgetStep(v,r,mut w,mut out,wide,scale)
+ assert out[0]!=0
+}
