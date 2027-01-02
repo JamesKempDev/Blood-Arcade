@@ -323,3 +323,58 @@ test "Controller packet and orbit.ini profile parsers never trap on arbitrary in
   assert a.personal.len()<=256 && a.options.len()<=128
  }
 }
+
+test "Clock boost 100%-300%, HD upscaling and save-state reload run cleanly on PSX, SNES, GBA and Neo Geo" {
+ provide {std.Unsafe} { provide {std.sys.MemFs,Jit,std.tasks.PoolTasks} {
+  for pace in [4u64,6,8,12] {
+   // PlayStation (CPU clock boost)
+   let ps=Session{}
+   assert bootStation(mut ps,[],Disc{})
+   ps.psx.brief=true
+   assert openBattery(mut ps,"boost-psx",0)?
+   ps.psx.pace=pace
+   for _ in 0..5 {feedSession(mut ps);advanceCrew(mut ps,0,0,1)}
+   assert stageSlot(mut ps,slotPath("boost-psx",1),1)
+   for _ in 0..3 {feedSession(mut ps);advanceCrew(mut ps,0,0,1)}
+   assert loadSlot(mut ps,1) && ps.psx.pace==pace
+   for _ in 0..3 {feedSession(mut ps);advanceCrew(mut ps,0,0,1)}
+   assert ps.picture().len()==(ps.width*ps.height).to_u64()
+
+   // Super Nintendo (CPU clock boost + 2x HD upscaling + 1x shotPicture)
+   let sn=Session{}
+   assert bootAs(mut sn,snesDemo(),"Super Nintendo")
+   assert openBattery(mut sn,"boost-snes",0)?
+   sn.snes.pace=pace;sn.snes.fine=2
+   for _ in 0..4 {advanceCrew(mut sn,0,0,1)}
+   assert sn.width==512 && sn.picture().len()==(sn.width*sn.height).to_u64()
+   assert shotPicture(sn).len()==snWide(sn.snes.ppu)*snTall(sn.snes.ppu)
+   assert stageSlot(mut sn,slotPath("boost-snes",1),1)
+   for _ in 0..2 {advanceCrew(mut sn,0,0,1)}
+   assert loadSlot(mut sn,1) && sn.snes.pace==pace && sn.snes.fine==2
+
+   // Game Boy Advance (CPU clock boost + 2x HD upscaling + 1x shotPicture)
+   let ga=Session{}
+   assert bootAs(mut ga,gbaDemo(),"Game Boy Advance")
+   assert openBattery(mut ga,"boost-gba",0)?
+   ga.gba.pace=pace;ga.gba.fine=2
+   for _ in 0..4 {advanceCrew(mut ga,0,0,1)}
+   assert ga.width==480 && ga.height==320 && ga.picture().len()==480*320
+   assert shotPicture(ga).len()==240*160
+   assert stageSlot(mut ga,slotPath("boost-gba",1),1)
+   for _ in 0..2 {advanceCrew(mut ga,0,0,1)}
+   assert loadSlot(mut ga,1) && ga.gba.pace==pace && ga.gba.fine==2
+
+   // Neo Geo (CPU clock boost + 2x HD upscaling + 1x shotPicture)
+   let ng=Session{}
+   assert bootAs(mut ng,neoDemo(),"Neo Geo")
+   assert openBattery(mut ng,"boost-neo",0)?
+   ng.mega.pace=pace;ng.mega.fine=2
+   for _ in 0..4 {advanceCrew(mut ng,0,0,1)}
+   assert ng.width==640 && ng.height==448 && ng.picture().len()==640*448
+   assert shotPicture(ng).len()==320*224
+   assert stageSlot(mut ng,slotPath("boost-neo",1),1)
+   for _ in 0..2 {advanceCrew(mut ng,0,0,1)}
+   assert loadSlot(mut ng,1) && ng.mega.pace==pace && ng.mega.fine==2
+  }
+ }}
+}

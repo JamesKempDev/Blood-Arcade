@@ -120,6 +120,24 @@ pub fn megaFrameHd(mut g:Mega) needs {std.tasks.Tasks} {
  else if !g.fixed.wide.is_empty() {g.fixed.wide=[];g.fixed.mid=[]}
 }
 
+pub fn snFrameHd(mut s:Snes) needs {std.tasks.Tasks} {
+ snFrame(mut s)
+ if s.fine>1 {scaleMegaHd(s.fixed.pixels,snWide(s.ppu),snTall(s.ppu),s.fine,mut s.fixed.mid,mut s.fixed.wide)}
+ else if !s.fixed.wide.is_empty() {s.fixed.wide=[];s.fixed.mid=[]}
+}
+
+pub fn gbaFrameHd(mut g:Gba) needs {std.tasks.Tasks} {
+ gbaFrame(mut g)
+ if g.fine>1 {scaleMegaHd(g.pixels,240,160,g.fine,mut g.fixed.mid,mut g.fixed.wide)}
+ else if !g.fixed.wide.is_empty() {g.fixed.wide=[];g.fixed.mid=[]}
+}
+
+pub fn neoFrameHd(mut g:Mega) needs {std.tasks.Tasks} {
+ neoFrame(mut g)
+ if g.fine>1 {scaleMegaHd(g.neo.pixels,320,224,g.fine,mut g.fixed.mid,mut g.fixed.wide)}
+ else if !g.fixed.wide.is_empty() {g.fixed.wide=[];g.fixed.mid=[]}
+}
+
 test "Mega HD Scale2x, Scale3x and Scale4x smooth diagonals and match serial vs parallel" {
  let w:u64=64;let h:u64=48
  let src=Vec.filled<u32>(w*h,0xff101010)

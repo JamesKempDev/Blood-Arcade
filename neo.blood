@@ -182,7 +182,18 @@ pub fn neoFrame(mut g:Mega) {
      if (g.neo.mode&16)!=0 {g.neo.pending|=2}
      if (g.neo.mode&128)!=0 {ngTimer(mut g)} else {g.neo.alarm=0}
     }
+    let before=g.ticks
     step68(mut g)
+    if g.pace>4 && g.ticks>before {
+     let raw=g.ticks-before
+     if raw<=200 {
+      let total=raw*4+g.spare
+      let scaled=total/g.pace
+      g.spare=total%g.pace
+      g.ticks=before+scaled
+      if g.neo.fed>g.ticks {g.neo.fed=g.ticks}
+     }
+    }
     if g.neo.arcade && g.ticks>g.neo.fed+NG_WATCH {ngRestart(mut g)}
    }
    while g.side.ticks*3<g.neo.deadline {stepZ80(mut g.side)}

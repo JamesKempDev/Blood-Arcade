@@ -105,24 +105,71 @@ priv fn wantsSix(a:App)->bool {
 priv fn chooseMega(mut m:Session,extra:Extra) {
  let wantFine=if extra.fine>1 {extra.fine} else {1}
  let wantPace=if extra.pace>4 {extra.pace} else {4}
- let changed=m.mega.fine!=wantFine
- m.mega.fine=wantFine
- m.mega.pace=wantPace
- if changed {
-  if m.mega.fine>1 && m.mega.fixed.pixels.len()==m.mega.vdp.wide*m.mega.vdp.tall {
-   scaleMegaSerial(m.mega.fixed.pixels,m.mega.vdp.wide,m.mega.vdp.tall,m.mega.fine,mut m.mega.fixed.mid,mut m.mega.fixed.wide)
-  } else if m.mega.fine<=1 && !m.mega.fixed.wide.is_empty() {
-   m.mega.fixed.wide=[];m.mega.fixed.mid=[]
+ if m.kind==.Mega {
+  let changed=m.mega.fine!=wantFine
+  m.mega.fine=wantFine
+  m.mega.pace=wantPace
+  if changed {
+   if m.mega.fine>1 && m.mega.fixed.pixels.len()==m.mega.vdp.wide*m.mega.vdp.tall {
+    scaleMegaSerial(m.mega.fixed.pixels,m.mega.vdp.wide,m.mega.vdp.tall,m.mega.fine,mut m.mega.fixed.mid,mut m.mega.fixed.wide)
+   } else if m.mega.fine<=1 && !m.mega.fixed.wide.is_empty() {
+    m.mega.fixed.wide=[];m.mega.fixed.mid=[]
+   }
+   fitPicture(mut m)
   }
-  fitPicture(mut m)
+  return
  }
+ if m.kind==.Neo {
+  let changed=m.mega.fine!=wantFine
+  m.mega.fine=wantFine
+  m.mega.pace=wantPace
+  if changed {
+   if m.mega.fine>1 && m.mega.neo.pixels.len()==320*224 {
+    scaleMegaSerial(m.mega.neo.pixels,320,224,m.mega.fine,mut m.mega.fixed.mid,mut m.mega.fixed.wide)
+   } else if m.mega.fine<=1 && !m.mega.fixed.wide.is_empty() {
+    m.mega.fixed.wide=[];m.mega.fixed.mid=[]
+   }
+   fitPicture(mut m)
+  }
+  return
+ }
+ if m.kind==.Gba {
+  let changed=m.gba.fine!=wantFine
+  m.gba.fine=wantFine
+  m.gba.pace=wantPace
+  if changed {
+   if m.gba.fine>1 && m.gba.pixels.len()==240*160 {
+    scaleMegaSerial(m.gba.pixels,240,160,m.gba.fine,mut m.gba.fixed.mid,mut m.gba.fixed.wide)
+   } else if m.gba.fine<=1 && !m.gba.fixed.wide.is_empty() {
+    m.gba.fixed.wide=[];m.gba.fixed.mid=[]
+   }
+   fitPicture(mut m)
+  }
+  return
+ }
+ if m.kind==.Snes {
+  let changed=m.snes.fine!=wantFine
+  m.snes.fine=wantFine
+  m.snes.pace=wantPace
+  if changed {
+   let w=snWide(m.snes.ppu);let h=snTall(m.snes.ppu)
+   if m.snes.fine>1 && m.snes.fixed.pixels.len()==w*h {
+    scaleMegaSerial(m.snes.fixed.pixels,w,h,m.snes.fine,mut m.snes.fixed.mid,mut m.snes.fixed.wide)
+   } else if m.snes.fine<=1 && !m.snes.fixed.wide.is_empty() {
+    m.snes.fixed.wide=[];m.snes.fixed.mid=[]
+   }
+   fitPicture(mut m)
+  }
+  return
+ }
+ if m.kind==.Psx {m.psx.pace=wantPace}
 }
 priv fn applySetup(a:App,mut m:Session) {
  if m.kind==.N64 {
   let choice=padFor(a.pads,a.nes.key)
   m.ultra.store.pak=choice.pad==1;m.ultra.store.large=choice.fm==1 || choice.fm==0 && uBigSave(m.ultra.rom)
  }
- if m.kind==.Mega {chooseMega(mut m,extraFor(a.extras,a.nes.key))}
+ if m.kind==.Mega || m.kind==.Snes || m.kind==.Gba || m.kind==.Neo || m.kind==.Psx {chooseMega(mut m,extraFor(a.extras,a.nes.key))}
  if m.kind==.Sat {
   let choice=padFor(a.pads,a.nes.key)
   let extra=extraFor(a.extras,a.nes.key)
@@ -212,11 +259,11 @@ priv fn setupPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
   }
   y+=58
  }
- if !card && !neo {
+ if !card && !neo && m.kind!=.Gba {
  if settingsButton(p,y,"TV standard",if a.nes.tv==0 {"Auto  $speed"} else {speed}) {a.nes.tv=(a.nes.tv+1)%3;changed=true}
  y+=58
  }
- if m.kind==.N64 || mega {
+ if m.kind==.N64 || mega || super || neo || m.kind==.Gba {
   let extra=extraFor(a.extras,a.nes.key)
   if settingsButton(p,y,"Console speed",if extra.pace==0 {"100%"} else {"${extra.pace*25}%"}) {
    extra.pace=if extra.pace==0 {6} else if extra.pace==6 {8} else if extra.pace==8 {12} else {0}

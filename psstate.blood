@@ -32,7 +32,8 @@ priv fn textSum(s:str)->u64 {
 // to this game and has memory of the right size.
 pub fn validPsx(now:Psx,p:Psx)->bool {
  p.name==now.name && p.kern.ours==now.kern.ours && p.ram.len()==524288 && p.fast.len()==256 && p.gpu.vram.len()==524288 && p.spu.ram.len()==now.spu.ram.len() &&
- p.port.pads.len()==2 && p.port.cards.len()==2 && p.dma.len()==21 && p.timers.len()==3 && p.cpu.r.len()==32 && p.fixed.bios.len()==0 && p.disc.tracks.len()==0
+ p.port.pads.len()==2 && p.port.cards.len()==2 && p.dma.len()==21 && p.timers.len()==3 && p.cpu.r.len()==32 && p.fixed.bios.len()==0 && p.disc.tracks.len()==0 &&
+ (p.pace==0 || p.pace==4 || p.pace==6 || p.pace==8 || p.pace==12) && p.spare<12
 }
 pub fn installPsx(mut now:Psx,move p:Psx) {
  let fixed=std.mem.replace(mut now.fixed,PsParts{})
@@ -43,6 +44,7 @@ pub fn installPsx(mut now:Psx,move p:Psx) {
  let brief=now.brief
  let european=now.european
  let plain=now.port.plain
+ let pace=now.pace
  let cardAt=now.cardAt.clone()
  now=move p
  now.fixed=move fixed
@@ -53,6 +55,7 @@ pub fn installPsx(mut now:Psx,move p:Psx) {
  now.brief=brief
  now.european=european
  now.port.plain=plain
+ now.pace=pace
  now.cardAt=move cardAt
  for i in 0..2 {now.port.cards[i].changed=true}
 }
