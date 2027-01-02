@@ -457,6 +457,7 @@ priv fn uRunCrewJit(mut s:Ultra,mut jit:SpJit) needs {Jit,std.tasks.Tasks} {
   if jit.timing {jit.flush+=jitStamp()-at}
   if !again {break}
  }
+ if jit.cpu.enabled && jit.cpu.slab!=0 {cpuSyncCode(mut jit.cpu,s,mut f.fetch)}
  uGive(mut s,f.fetch);s.time.over=f.fetch.k;s.time.queue=f.fetch.queue
 }
 priv fn ultraSliceJit(mut s:Ultra,mut f:UPlace,mut jit:SpJit,todo:u64) needs {Jit} {

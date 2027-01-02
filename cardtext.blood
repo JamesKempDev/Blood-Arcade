@@ -443,7 +443,8 @@ priv const CARD_TAKE:str="void main() {
 }
 "
 // Repairs the edges of a copy and stretches it over the screen.
-priv const CARD_SHOW:str="int W,H;
+priv const CARD_SHOW:str="layout(rgba8,binding=0) writeonly uniform image2D outTex;
+int W,H;
 uint mark(int x,int y) {return C[y*W+x]>>5&7u;}
 ivec3 dot3(int x,int y) {uint c=C[y*W+x];return ivec3(c>>24,c>>16&255u,c>>8&255u);}
 // The repairs at edges, as in ultrascreen.blood.
@@ -509,5 +510,6 @@ void main() {
   }
  }
  O[sy*w+sx]=out0;
+ imageStore(outTex,ivec2(sx,sy),vec4(float(out0>>16&255u)/255.0,float(out0>>8&255u)/255.0,float(out0&255u)/255.0,1.0));
 }
 "

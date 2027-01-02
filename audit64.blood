@@ -86,7 +86,7 @@ priv fn accuracy64(args:Vec<str>) needs {std.sys.Fs} fails {std.sys.IoError} {
   ultraFrame(mut s)
   if s.bad {writeRun(path,"Fault at $i")?;return}
   if i>300 && auditByte(s,flag)==1 {
-   writeRun(path,"0.22.0 $rev frame $i exact 1x\n${auditRows(s,old)}")?
+   writeRun(path,"0.22.1 $rev frame $i exact 1x\n${auditRows(s,old)}")?
    return
   }
   if i%600==0 {writeRun(path,"Running $rev frame $i")?}
