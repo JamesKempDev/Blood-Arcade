@@ -15,6 +15,7 @@ pub struct SatParts {rom:Vec<u8> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = [], 
 @derive(std.Json)
 pub struct Board {
  high:Vec<u16> = [], low:Vec<u16> = [], extra:Vec<u16> = [], backup:Vec<u8> = [], changed:bool=false,
+ cartBackup:Vec<u8> = [], cartChanged:bool=false, cart:u64=0, want1m:bool=false, resetReq:bool=false, dirtyPages:Vec<u64> = [],
  scu:Scu=Scu{}, smpc:Smpc=Smpc{}, v1:Vdp1=Vdp1{}, v2:Vdp2=Vdp2{}, cd:SatCd=SatCd{}, disc:Disc=Disc{}, side:Mega=Mega{}, brain:ScuDsp=ScuDsp{}, bios:SatBios=SatBios{},
  // The earliest moment at which something outside the processors happens.
  now:u64=0, due:u64=0, capture:u64=0, wake:bool=false, rest:bool=false, slaveAsk:u64=0, nmi:bool=false,
@@ -24,12 +25,13 @@ pub struct Board {
 pub struct Scu {
  reg:Vec<u32> = [], state:u64=0, count:u64=0, timer1:u64=NEVER,
  // When each transfer reports that it is done.
- ends:Vec<u64> = [], picked:u64=99, busy:bool=false
+ ends:Vec<u64> = [], picked:u64=99, busy:bool=false, dmas:u64=0
 }
 @derive(std.Json)
 pub struct Smpc {
  reg:Vec<u8> = [], memory:Vec<u8> = [], command:u64=0, at:u64=NEVER, more:bool=false, reset:bool=false,
- pads:Vec<u64> = [], clock:u64=0, soundOn:bool=false, turn:u64=0
+ pads:Vec<u64> = [], analog:bool=false, lx:Vec<u64> = [], ly:Vec<u64> = [], lt:Vec<u64> = [], rt:Vec<u64> = [],
+ clock:u64=0, soundOn:bool=false, turn:u64=0
 }
 pub const SAT_CLOCK:u64=28636360
 pub const SAT_PAL:u64=28437500
@@ -38,18 +40,29 @@ pub fn satLines(b:Board)->u64 {if b.european {313} else {263}}
 priv fn satTall(b:Board)->u64 {let n=(b.v2.reg[0]>>4)&3;if n==0 {224} else if n==1 {240} else if b.european {256} else {240}}
 pub fn startBoard(mut b:Board) {
  let saves=std.mem.replace(mut b.backup,[])
+ let cartSaves=std.mem.replace(mut b.cartBackup,[])
  let disc=std.mem.replace(mut b.disc,Disc{})
- b=Board{european:b.european,area:b.area,fast:b.fast,due:NEVER}
+ let cart=b.cart
+ let want1m=b.want1m
+ let analog=b.smpc.analog
+ b=Board{european:b.european,area:b.area,fast:b.fast,cart:cart,want1m:want1m,due:NEVER}
  b.disc=move disc
  b.backup=if saves.len()==32768 {saves} else {freshBackup()}
+ b.cartBackup=move cartSaves
  b.high=Vec.filled<u16>(524288,0)
  b.low=Vec.filled<u16>(524288,0)
+ b.dirtyPages=[0xffffffffffffffff,0xffffffffffffffff,0xffffffffffffffff,0xffffffffffffffff]
  b.scu.reg=Vec.filled<u32>(64,0)
  b.scu.reg[0x28]=0xbfff
  b.scu.ends=[NEVER,NEVER,NEVER]
  b.smpc.reg=Vec.filled<u8>(128,0)
  b.smpc.memory=[0,0,0,0]
  b.smpc.pads=[0,0]
+ b.smpc.analog=analog
+ b.smpc.lx=[128,128]
+ b.smpc.ly=[128,128]
+ b.smpc.lt=[0,0]
+ b.smpc.rt=[0,0]
  startVdp1(mut b.v1)
  startVdp2(mut b.v2)
  startSatCd(mut b)
@@ -60,7 +73,7 @@ pub fn startBoard(mut b:Board) {
 // Memory as the transfers and both processors see it. a is a 27-bit address.
 pub fn satRead(mut b:Board,a:u64,z:u64)->u64 {
  if a>=0x6000000 {return pickWords(b.high,a&0xfffff,z)}
- if a>=0x200000 && a<0x300000 {return pickWords(b.low,a&0xfffff,z)}
+ if a>=0x200000 && a<0x400000 {return pickWords(b.low,a&0xfffff,z)}
  if a>=0x5fe0000 && a<0x5ff0000 {
   let v=scuRead(mut b,a&0xfc)
   return if z==2 {v} else if z==1 {(v>>((2-(a&2))*8))&65535} else {(v>>((3-(a&3))*8))&255}
@@ -94,15 +107,37 @@ priv fn satWord(mut b:Board,a:u64)->u64 {
   if a<0x180000 {return 0xff00|smpcRead(mut b,(a&127)|1)}
   return 0xff00|b.backup[(a>>1)&0x7fff].to_u64()
  }
- // A memory cartridge of four megabytes, made on its first use.
- if a>=0x2400000 && a<0x2800000 {return if b.extra.len()>0 {b.extra[(a>>1)&0x1fffff].to_u64()} else {0xffff}}
- if part>=0x40 && part<0x50 {return 0xff5c}
+ // Cartridge slot: 0 = 4 MB RAM (0x5c), 1 = 1 MB RAM (0x5a), 2 = 512 KB Backup RAM (0x21), 3 = None.
+ if a>=0x2400000 && a<0x2800000 {
+  if b.cart==0 {return if b.extra.len()==0x200000 {b.extra[(a>>1)&0x1fffff].to_u64()} else {0xffff}}
+  if b.cart==1 {
+   let i=((a>>1)&0x3ffff)|if (a&0x200000)!=0 {0x40000} else {0}
+   return if b.extra.len()==0x80000 {b.extra[i].to_u64()} else {0xffff}
+  }
+  return 0xffff
+ }
+ if part>=0x40 && part<0x50 {
+  if b.cart==0 {return 0xff5c}
+  if b.cart==1 {return 0xff5a}
+  if b.cart==2 {
+   if a<0x4100000 {
+    ensureCartBackup(mut b)
+    return 0xff00|b.cartBackup[(a>>1)&0x7ffff].to_u64()
+   }
+   return 0xff21
+  }
+  return 0xffff
+ }
  if part>=0x20 && part<0x40 {return 0xffff}
  0
 }
 pub fn satWrite(mut b:Board,a:u64,z:u64,v:u64) {
- if a>=0x6000000 {storeWords(mut b.high,a&0xfffff,z,v);return}
- if a>=0x200000 && a<0x300000 {storeWords(mut b.low,a&0xfffff,z,v);return}
+ if a>=0x6000000 {
+  storeWords(mut b.high,a&0xfffff,z,v)
+  if b.dirtyPages.len()==4 {let pg=(a&0xfffff)>>12;b.dirtyPages[pg>>6]|=1u64<<(pg&63)}
+  return
+ }
+ if a>=0x200000 && a<0x400000 {storeWords(mut b.low,a&0xfffff,z,v);return}
  if a>=0x5fe0000 && a<0x5ff0000 {
   let at=a&0xfc
   let all=v
@@ -149,9 +184,20 @@ priv fn satPut(mut b:Board,a:u64,mask:u64,v:u64) {
   }
  } else if part>=0x10 && part<0x20 {b.capture|=if a<0x1800000 {2} else {1}}
  else if a>=0x2400000 && a<0x2800000 {
-  if b.extra.len()==0 {b.extra=Vec.filled<u16>(0x200000,0)}
-  let i=(a>>1)&0x1fffff
-  b.extra[i]=masked16(b.extra[i],mask,v)
+  if b.cart==0 {
+   if b.extra.len()!=0x200000 {b.extra=Vec.filled<u16>(0x200000,0)}
+   let i=(a>>1)&0x1fffff
+   b.extra[i]=masked16(b.extra[i],mask,v)
+  } else if b.cart==1 {
+   if b.extra.len()!=0x80000 {b.extra=Vec.filled<u16>(0x80000,0)}
+   let i=((a>>1)&0x3ffff)|if (a&0x200000)!=0 {0x40000} else {0}
+   b.extra[i]=masked16(b.extra[i],mask,v)
+  }
+ } else if part>=0x40 && part<0x41 && b.cart==2 {
+  if (mask&255)==0 {return}
+  ensureCartBackup(mut b)
+  let i=(a>>1)&0x7ffff
+  if b.cartBackup[i].to_u64()!=(v&255) {b.cartBackup[i]=(v&255).to_u8();b.cartChanged=true}
  }
 }
 priv fn satCost(a:u64)->u64 {
@@ -165,6 +211,7 @@ impl ShBus for Board {
  fn busRead(mut m:Board,mut c:Sh2,rom:Vec<u8>,at:u64,z:u64)->u64 {
   let a=at&0x7ffffff
   if a>=0x6000000 {c.ticks+=if (at>>29)==1 {5} else {1};return pickWords(m.high,a&0xfffff,z)}
+  if a>=0x200000 && a<0x400000 {c.ticks+=3;return pickWords(m.low,a&0xfffff,z)}
   c.ticks+=satCost(a)
   if a<0x100000 {
    let i=a&(rom.len()-1)
@@ -177,7 +224,12 @@ impl ShBus for Board {
  }
  fn busWrite(mut m:Board,mut c:Sh2,rom:Vec<u8>,at:u64,z:u64,v:u64) {
   let a=at&0x7ffffff
-  if a>=0x6000000 {c.ticks+=1;storeWords(mut m.high,a&0xfffff,z,v);return}
+  if a>=0x6000000 {
+   c.ticks+=1;storeWords(mut m.high,a&0xfffff,z,v)
+   if m.dirtyPages.len()==4 {let pg=(a&0xfffff)>>12;m.dirtyPages[pg>>6]|=1u64<<(pg&63)}
+   return
+  }
+  if a>=0x200000 && a<0x400000 {c.ticks+=2;storeWords(mut m.low,a&0xfffff,z,v);return}
   c.ticks+=if a>=0x5800000 && a<0x5fe0000 {3} else {2}
   if a<0x100000 {return}
   m.now=c.ticks
@@ -188,7 +240,7 @@ impl ShBus for Board {
  fn busFetch(mut m:Board,mut c:Sh2,rom:Vec<u8>,at:u64)->u64 {
   let a=at&0x7ffffff
   if a>=0x6000000 {return m.high[(a>>1)&0x7ffff].to_u64()}
-  if a>=0x200000 && a<0x300000 {return m.low[(a>>1)&0x7ffff].to_u64()}
+  if a>=0x200000 && a<0x400000 {return m.low[(a>>1)&0x7ffff].to_u64()}
   if a<0x100000 {let i=a&(rom.len()-1)&0xffffe;return (rom[i].to_u64()<<8)|rom[i+1].to_u64()}
   c.ticks+=8
   satRead(mut m,a&0x7fffffe,1)
@@ -268,6 +320,7 @@ priv fn scuMove(mut b:Board,n:u64) {
  // One that would start others, or itself again, is left alone.
  if b.scu.busy {return}
  b.scu.busy=true
+ b.scu.dmas+=1
  let at=n*8
  let from=b.scu.reg[at].to_u64()&0x7ffffff
  let to=b.scu.reg[at+1].to_u64()&0x7ffffff
@@ -330,12 +383,21 @@ priv fn scuCopy(mut b:Board,source:u64,goal:u64,size:u64,add:u64,put:u64)->u64 {
   return to
  }
  let left=size
- // Both ends in step can move in longs.
+ if put==2 {
+  while left>=2 && (from&1)==0 && (to&1)==0 {
+   let v=satRead(mut b,from,1)
+   satWrite(mut b,to,1,v)
+   from=(from+if add==0 {0} else {2})&0x7ffffff
+   to=(to+2)&0x7ffffff
+   left-=2
+  }
+ }
+ // Both ends in step can move in longs, honouring the destination stride.
  while left>=4 && (from&3)==0 && (to&3)==0 {
   let v=satRead(mut b,from,2)
   satWrite(mut b,to,2,v)
   from=(from+add)&0x7ffffff
-  to=(to+if put==0 {0} else {4})&0x7ffffff
+  to=(to+put)&0x7ffffff
   left-=4
  }
  while left>0 {
@@ -410,6 +472,23 @@ pub fn calendarOf(s:u64)->Vec<u64> {
  // 1 January 1601 was a Monday.
  [year,month+1,left+1,(days+1)%7,rest/3600,(rest/60)%60,rest%60]
 }
+priv fn fromBcd(v:u8)->u64 {((v>>4).to_u64()*10)+(v&15).to_u64()}
+priv fn smpcSetClock(mut b:Board) {
+ let year=fromBcd(b.smpc.reg[1])*100+fromBcd(b.smpc.reg[3])
+ let month=b.smpc.reg[5].to_u64()&15
+ let day=fromBcd(b.smpc.reg[7])
+ let hour=fromBcd(b.smpc.reg[9])
+ let min=fromBcd(b.smpc.reg[11])
+ let sec=fromBcd(b.smpc.reg[13])
+ if year<1601 || month<1 || month>12 || day<1 || day>31 {return}
+ let days:u64=0
+ for y in 1601..year {days+=if y%4==0 && (y%100!=0 || y%400==0) {366} else {365}}
+ let leap=year%4==0 && (year%100!=0 || year%400==0)
+ let sizes:Vec<u64> = [31,if leap {29} else {28},31,30,31,30,31,31,30,31,30,31]
+ for m in 0..(month-1) {days+=sizes[m]}
+ days+=day-1
+ b.smpc.clock=days*86400+hour*3600+min*60+sec
+}
 priv fn smpcOut(mut b:Board,i:u64,v:u64) {b.smpc.reg[0x21+i*2]=v.to_u8()}
 priv fn smpcDone(mut b:Board) {
  let c=b.smpc.command
@@ -419,11 +498,14 @@ priv fn smpcDone(mut b:Board) {
  if c==2 {b.wake=true} else if c==3 {b.rest=true}
  else if c==6 {b.smpc.soundOn=true;wakeSatSound(mut b.side)}
  else if c==7 {b.smpc.soundOn=false}
+ else if c==8 || c==9 {}
+ else if c==0x0d {b.resetReq=true;b.rest=true}
  else if c==0x0e || c==0x0f {
   b.wide=c==0x0e
   b.rest=true
   b.nmi=true
  }
+ else if c==0x16 {smpcSetClock(mut b)}
  else if c==0x17 {for i in 0..4 {b.smpc.memory[i]=b.smpc.reg[1+i*2]}}
  else if c==0x18 {b.nmi=true}
  else if c==0x19 {b.smpc.reset=true} else if c==0x1a {b.smpc.reset=false}
@@ -450,10 +532,27 @@ priv fn smpcDone(mut b:Board) {
   for i in 0..2 {
    let keys=satPad(b.smpc.pads[i])
    smpcOut(mut b,n,0xf1)
-   smpcOut(mut b,n+1,2)
-   smpcOut(mut b,n+2,keys>>8)
-   smpcOut(mut b,n+3,keys&255)
-   n+=4
+   if b.smpc.analog {
+    let lx:u64=if i<b.smpc.lx.len() {b.smpc.lx[i]} else {128}
+    let ly:u64=if i<b.smpc.ly.len() {b.smpc.ly[i]} else {128}
+    let rt:u64=if i<b.smpc.rt.len() {b.smpc.rt[i]} else {0}
+    let lt:u64=if i<b.smpc.lt.len() {b.smpc.lt[i]} else {0}
+    if rt==0 && (keys&0x80)==0 {rt=255}
+    if lt==0 && (keys&8)==0 {lt=255}
+    smpcOut(mut b,n+1,0x16)
+    smpcOut(mut b,n+2,keys>>8)
+    smpcOut(mut b,n+3,(keys&255)|7)
+    smpcOut(mut b,n+4,lx)
+    smpcOut(mut b,n+5,ly)
+    smpcOut(mut b,n+6,rt)
+    smpcOut(mut b,n+7,lt)
+    n+=8
+   } else {
+    smpcOut(mut b,n+1,2)
+    smpcOut(mut b,n+2,keys>>8)
+    smpcOut(mut b,n+3,keys&255)
+    n+=4
+   }
   }
   b.smpc.more=false
   b.smpc.reg[0x61]=0xc0|(b.smpc.reg[3]>>4)
@@ -502,6 +601,16 @@ priv fn satRun(mut s:Saturn,goal:u64) {
    s.b.capture=0
   }
   if s.b.rest {s.b.rest=false;s.slave.held=true}
+  if s.b.resetReq {
+   s.b.resetReq=false
+   s.master.ticks=to
+   startSh2(mut s.master,false)
+   s.master.held=false
+   if s.own {startLoad(mut s.b);return} else {
+    s.master.pc=long(s.fixed.rom,0)
+    s.master.r[15]=long(s.fixed.rom,4)
+   }
+  }
   if s.b.wake {
    s.b.wake=false
    s.slave.ticks=to
@@ -526,6 +635,7 @@ priv fn askSlave(mut s:Saturn,bit:u64) {
 pub fn satFrame(mut s:Saturn) {
  s.fixed.pcm.clear()
  if satBusy(mut s) {return}
+ s.b.scu.dmas=0
  let lines=satLines(s.b)
  for _ in 0..lines {
   let tall=satTall(s.b)

@@ -9,9 +9,10 @@ pub struct SatCd {
  filters:Vec<Sieve> = [], parts:Vec<SatShelf> = [], entry:u64=255, lastPart:u64=255, free:u64=200, getSize:u64=0, putSize:u64=0, words:u64=0, found:u64=0, foundPart:u64=0, foundFad:u64=0,
  // What the data port hands out next.
  out:Vec<u8> = [], outAt:u64=0, taken:u64=0, drop:bool=false, dropPart:u64=0, dropFrom:u64=0, dropCount:u64=0, moving:bool=false,
+ writing:bool=false, putPart:u64=0, putCount:u64=0, putBuf:Vec<u8> = [],
  // The folder in use.
- files:Vec<SatFile> = [], step:u64=0, folder:u64=0, folderSize:u64=0, folderRead:u64=0,
- music:Vec<i16> = [], heard:u64=0, checked:bool=false, unknown:u64=0
+ files:Vec<SatFile> = [], fileBase:u64=0, step:u64=0, folder:u64=0, folderSize:u64=0, folderRead:u64=0,
+ music:Vec<i16> = [], heard:u64=0, checked:bool=false, unknown:u64=0, lastOp:u64=0
 }
 @derive(std.Json)
 pub struct Sieve {mode:u64=0, fad:u64=0, range:u64=0, file:u64=0, chan:u64=0, subMask:u64=0, codeMask:u64=0, subWant:u64=0, codeWant:u64=0, yes:u64=255, no:u64=255}
@@ -53,7 +54,13 @@ priv fn cdWord(mut b:Board,a:u64)->u64 {
 }
 priv fn cdPut(mut b:Board,a:u64,mask:u64,v:u64) {
  let r=a&0x3f
- if (a&0xfffff)<0x90000 || r<4 {return}
+ if (a&0xfffff)<0x90000 || r<4 {
+  if b.cd.writing && b.cd.putBuf.len()<0x80000 {
+   b.cd.putBuf.push(((v>>8)&255).to_u8())
+   b.cd.putBuf.push((v&255).to_u8())
+  }
+  return
+ }
  if r==8 {b.cd.hirq&=v|(65535^mask)}
  else if r==12 {b.cd.mask=v&65535}
  else if r>=0x18 && r<0x28 && (r&2)==0 {
@@ -128,6 +135,7 @@ priv fn satCommand(mut b:Board) {
  let low=q[0]&255
  let sel=q[2]>>8
  let bell:u64=1
+ b.cd.lastOp=op
  b.cd.waiting=true
  if op==0 {cdReport(mut b,0)}
  else if op==1 {reply(mut b.cd,b.cd.status<<8,0x0001,0,0x0400)}
@@ -149,14 +157,37 @@ priv fn satCommand(mut b:Board) {
   if low==0 {reply(mut b.cd,b.cd.status<<8,0,0x100|(end>>16),end)} else {reply(mut b.cd,b.cd.status<<8,0,0x100,0)}
  }
  else if op==4 {
-  if (low&1)!=0 || true {b.cd.playing=false;if b.cd.status<6 {b.cd.status=1}}
+  b.cd.playing=false
+  b.cd.reading=false
+  if b.cd.status<6 {b.cd.status=1}
   b.cd.getSize=0
+  b.cd.putSize=0
   cdReport(mut b,0)
   bell|=0x40
  }
  else if op==6 {
-  let n=b.cd.taken
-  if b.cd.moving {
+  if b.cd.writing {
+   let words=b.cd.putBuf.len()/2
+   let secSize:u64=if b.cd.putSize==3 {2352} else if b.cd.putSize==2 {2340} else if b.cd.putSize==1 {2336} else {2048}
+   let off:u64=if b.cd.putSize==3 {0} else if b.cd.putSize==2 {12} else {16}
+   if b.cd.putPart<24 {
+    let at:u64=0
+    let added:u64=0
+    while at+secSize<=b.cd.putBuf.len() && b.cd.free>0 && (b.cd.putCount==0 || added<b.cd.putCount) {
+     let raw=Vec.filled<u8>(2352,0)
+     for k in 0..secSize {if off+k<2352 {raw[off+k]=b.cd.putBuf[at+k]}}
+     b.cd.parts[b.cd.putPart].list.push(SatSector{fad:150,data:move raw})
+     b.cd.free-=1
+     at+=secSize
+     added+=1
+    }
+   }
+   b.cd.writing=false
+   b.cd.putBuf.clear()
+   reply(mut b.cd,(b.cd.status<<8)|(words>>16),words,0,0)
+   bell|=0x80
+  } else if b.cd.moving {
+   let n=b.cd.taken
    reply(mut b.cd,(b.cd.status<<8)|(n>>16),n,0,0)
    if b.cd.drop {dropRun(mut b.cd,b.cd.dropPart,b.cd.dropFrom,b.cd.dropCount);bell|=0x80} else {bell|=0x80}
    b.cd.drop=false
@@ -303,7 +334,15 @@ priv fn satCommand(mut b:Board) {
    bell|=2
   }
  }
- else if op==0x64 {openPort(mut b.cd,[]);cdReport(mut b,0x40);bell|=2}
+ else if op==0x64 {
+  b.cd.writing=true
+  b.cd.moving=false
+  b.cd.putPart=sel
+  b.cd.putCount=q[3]
+  b.cd.putBuf.clear()
+  cdReport(mut b,0x40)
+  bell|=2
+ }
  else if op==0x65 || op==0x66 {
   let (from,n)=runOf(b.cd,sel,q[1],q[3])
   let moved=Vec.new<SatSector>()
@@ -316,16 +355,28 @@ priv fn satCommand(mut b:Board) {
  else if op==0x67 {reply(mut b.cd,b.cd.status<<8,0,0,0)}
  else if op==0x70 {
   let id=((q[2]&255)<<16)|q[3]
+  b.cd.fileBase=0
   if id!=0xffffff && id<b.cd.files.len() {openFolder(mut b,b.cd.files[id].fad,b.cd.files[id].size)} else if id==0xffffff {openFolder(mut b,166,0)} else {bell|=0x200}
   cdReport(mut b,0)
  }
- else if op==0x71 {cdReport(mut b,0);bell|=0x200}
- else if op==0x72 {reply(mut b.cd,b.cd.status<<8,if b.cd.files.len()>2 {b.cd.files.len()-2} else {0},0x100,2)}
+ else if op==0x71 {
+  let id=((q[2]&255)<<16)|q[3]
+  b.cd.fileBase=if id>=2 && id<b.cd.files.len() {id-2} else {0}
+  cdReport(mut b,0)
+  bell|=0x200
+ }
+ else if op==0x72 {
+  let first=2+b.cd.fileBase
+  let left=if b.cd.files.len()>first {b.cd.files.len()-first} else {0}
+  let count=if left>254 {254} else {left}
+  reply(mut b.cd,b.cd.status<<8,count,0x100,first)
+ }
  else if op==0x73 {
   let id=((q[2]&255)<<16)|q[3]
   let out=Vec.new<u8>()
   if id==0xffffff {
-   for i in 2..256 {fileEntry(mut out,if i<b.cd.files.len() {b.cd.files[i]} else {SatFile{}})}
+   let base=2+b.cd.fileBase
+   for i in 0..254 {fileEntry(mut out,if base+i<b.cd.files.len() {b.cd.files[base+i]} else {SatFile{}})}
   } else if id<b.cd.files.len() {fileEntry(mut out,b.cd.files[id])}
   if out.is_empty() {reply(mut b.cd,0xff00,0,0,0)} else {
    let n=out.len()/2

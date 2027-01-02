@@ -7,18 +7,18 @@ pub struct ScuDsp {
  code:Vec<u32> = [], data:Vec<u32> = [], ct:Vec<u64> = [], pc:u64=0, run:bool=false, ended:bool=false, dataAt:u64=0,
  // The accumulator and the product hold 48 bits.
  a:u64=0, p:u64=0, rx:u64=0, ry:u64=0, ra:u64=0, wa:u64=0, lop:u64=0, top:u64=0,
- zero:bool=false, minus:bool=false, carry:bool=false, over:bool=false, next:u64=NEVER, bell:bool=false
+ zero:bool=false, minus:bool=false, carry:bool=false, over:bool=false, next:u64=NEVER, bell:bool=false, dmaLeft:u64=0, lps:bool=false
 }
 const B48:u64=0xffffffffffff
 pub fn startBrain(mut d:ScuDsp) {d=ScuDsp{code:Vec.filled<u32>(256,0),data:Vec.filled<u32>(256,0),ct:[0,0,0,0]}}
 priv fn brainStatus(mut d:ScuDsp)->u64 {
- let v=d.pc|flag(d.run,0x10000)|flag(d.ended,0x40000)|flag(d.over,0x80000)|flag(d.carry,0x100000)|flag(d.zero,0x200000)|flag(d.minus,0x400000)
+ let v=d.pc|flag(d.run,0x10000)|flag(d.ended,0x40000)|flag(d.over,0x80000)|flag(d.carry,0x100000)|flag(d.zero,0x200000)|flag(d.minus,0x400000)|flag(d.dmaLeft>0,0x800000)
  d.ended=false
  d.over=false
  v
 }
 priv fn brainControl(mut d:ScuDsp,v:u64) {
- if (v&0x8000)!=0 {d.pc=v&255;d.next=NEVER}
+ if (v&0x8000)!=0 {d.pc=v&255;d.next=NEVER;d.lps=false}
  if (v&0x2000000)!=0 {d.run=false} else if (v&0x4000000)!=0 {d.run=true} else {d.run=(v&0x10000)!=0}
 }
 priv fn brainProgram(mut d:ScuDsp,v:u64) {d.code[d.pc]=v.to_u32();d.pc=(d.pc+1)&255}
@@ -31,21 +31,30 @@ priv fn page(d:ScuDsp,s:u64)->u64 {d.data[(s&3)*64+d.ct[s&3]].to_u64()}
 pub fn brainRun(mut b:Board,steps:u64) {
  let left=steps
  while left>0 && b.brain.run {
-  brainStep(mut b)
-  left-=1
+  let used=brainStep(mut b)
+  left=if used>=left {0} else {left-used}
  }
  if b.brain.bell {b.brain.bell=false;satSignal(mut b,5)}
 }
 priv fn holds(d:ScuDsp,c:u64)->bool {
- let any=((c&1)!=0 && d.zero) || ((c&2)!=0 && d.minus) || ((c&4)!=0 && d.carry)
+ let any=((c&1)!=0 && d.zero) || ((c&2)!=0 && d.minus) || ((c&4)!=0 && d.carry) || ((c&8)!=0 && d.dmaLeft>0)
  any==((c&32)!=0)
 }
-priv fn brainStep(mut b:Board) {
+priv fn brainStep(mut b:Board)->u64 {
+ if b.brain.lps {
+  let again=b.brain.code[b.brain.pc].to_u64()
+  if (again>>30)==0 {brainWork(mut b.brain,again)}
+  if b.brain.lop!=0 {b.brain.lop=(b.brain.lop-1)&0xfff} else {b.brain.lps=false;b.brain.pc=(b.brain.pc+1)&255}
+  if b.brain.dmaLeft>0 {b.brain.dmaLeft-=1}
+  return 1
+ }
  let op=b.brain.code[b.brain.pc].to_u64()
  b.brain.pc=(b.brain.pc+1)&255
  // A jump lands after the step behind it.
  let land=b.brain.next
  b.brain.next=NEVER
+ let startedDma=false
+ let cost:u64=1
  let kind=op>>30
  if kind==0 {brainWork(mut b.brain,op)}
  else if kind==2 {
@@ -63,19 +72,13 @@ priv fn brainStep(mut b:Board) {
   }
  } else if kind==3 {
   let how=(op>>28)&3
-  if how==0 {brainMove(mut b,op)}
+  if how==0 {cost=brainMove(mut b,op);startedDma=true}
   else if how==1 {if (op&0x2000000)==0 || holds(b.brain,(op>>19)&63) {b.brain.next=op&255}}
   else if how==2 {
    if (op&0x8000000)==0 {
     if b.brain.lop!=0 {b.brain.lop-=1;b.brain.next=b.brain.top}
    } else {
-    // Repeats the next step.
-    while b.brain.lop!=0 {
-     let again=b.brain.code[b.brain.pc].to_u64()
-     if (again>>30)!=0 {break}
-     brainWork(mut b.brain,again)
-     b.brain.lop=(b.brain.lop-1)&0xfff
-    }
+    b.brain.lps=true
    }
   } else {
    b.brain.run=false
@@ -83,7 +86,9 @@ priv fn brainStep(mut b:Board) {
    if (op&0x8000000)!=0 {b.brain.bell=true}
   }
  }
+ if !startedDma && b.brain.dmaLeft>0 {b.brain.dmaLeft-=1}
  if land!=NEVER {b.brain.pc=land}
+ cost
 }
 priv fn brainPut(mut d:ScuDsp,to:u64,v:u64,load:bool) {
  if to<4 {d.data[to*64+d.ct[to]]=v.to_u32();d.ct[to]=(d.ct[to]+1)&63}
@@ -161,7 +166,7 @@ priv fn brainWork(mut d:ScuDsp,op:u64) {
  for i in 0..4 {if (bump&(1<<i))!=0 {d.ct[i]=(d.ct[i]+1)&63}}
 }
 // Moves a block between the data pages and the outside.
-priv fn brainMove(mut b:Board,op:u64) {
+priv fn brainMove(mut b:Board,op:u64)->u64 {
  let count=op&255
  if (op&0x2000)!=0 {
   let s=op&7
@@ -174,17 +179,16 @@ priv fn brainMove(mut b:Board,op:u64) {
  let which=(op>>8)&7
  if (op&0x1000)==0 {
   let at=(b.brain.ra*4)&0x7ffffff
-  let start=b.brain.pc
   for i in 0..count {
    let v=satRead(mut b,at,2)
    if which<4 {
     b.brain.data[which*64+b.brain.ct[which]]=v.to_u32()
     b.brain.ct[which]=(b.brain.ct[which]+1)&63
-   } else {b.brain.code[(i)&255]=v.to_u32()}
+   } else {b.brain.code[i&255]=v.to_u32()}
    // The usual form has 2 here. Reading always goes on by a whole word.
    if mode!=0 {at=(at+4)&0x7ffffff}
   }
-  let _=start
+  if which>=4 {b.brain.pc=0;b.brain.top=0;b.brain.next=NEVER;b.brain.lps=false}
   if !hold {b.brain.ra=at/4}
  } else {
   let at=(b.brain.wa*4)&0x7ffffff
@@ -204,4 +208,7 @@ priv fn brainMove(mut b:Board,op:u64) {
   }
   if !hold {b.brain.wa=at/4}
  }
+ let wait=b.brain.dmaLeft
+ b.brain.dmaLeft=count
+ if (op&0x1000)==0 && which>=4 {wait+count} else {wait+1}
 }

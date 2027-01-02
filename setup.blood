@@ -38,7 +38,7 @@ pub fn readPads()->Vec<PadChoice> needs {std.sys.Fs} {
  std.json.decode<Vec<PadChoice>>(std.sys.Fs.read_text(padPath()) ?? "[]") ?? []
 }
 pub fn padFor(all:Vec<PadChoice>,key:str)->PadChoice {
- for p in all {if p.key==key && p.pad<3 && p.fm<3 && p.tap<3 {return p.clone()}}
+ for p in all {if p.key==key && p.pad<3 && p.fm<5 && p.tap<3 {return p.clone()}}
  PadChoice{key:key.clone()}
 }
 pub fn keepPad(mut all:Vec<PadChoice>,p:PadChoice) {
@@ -106,6 +106,12 @@ priv fn applySetup(a:App,mut m:Session) {
  if m.kind==.N64 {
   let choice=padFor(a.pads,a.nes.key)
   m.ultra.store.pak=choice.pad==1;m.ultra.store.large=choice.fm==1 || choice.fm==0 && uBigSave(m.ultra.rom)
+ }
+ if m.kind==.Sat {
+  let choice=padFor(a.pads,a.nes.key)
+  m.sat.b.smpc.analog=choice.pad==1
+  m.sat.b.cart=if choice.fm==0 {if m.sat.b.want1m {1} else {0}} else {choice.fm-1}
+  m.sat.b.v1.smoothMesh=choice.tap==1
  }
  tune(mut m,Wanted{gun:wantsGun(a.nes,a.wanted),pal:wantsPal(a.nes,a.wanted),home:a.wanted.home,three:if m.system=="Neo Geo" {padFor(a.pads,a.nes.key).pad==1} else {wantsThree(a)},fm:padFor(a.pads,a.nes.key).fm!=2,kind:a.wanted.kind,six:wantsSix(a),tap:padFor(a.pads,a.nes.key).tap!=2})}
 priv fn aiming(a:App,m:Session)->bool {a.active>=0 && !a.paused && !a.rewinding && hasGun(m)}

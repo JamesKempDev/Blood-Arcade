@@ -112,8 +112,9 @@ priv fn shRead<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,a:u64,z:u64)->u64 {
  if zone<2 {return ShBus.busRead(mut m,mut c,rom,a,z)}
  if zone==7 {return if z==2 {shChipLong(mut c,a&0x1fc)} else if z==1 {(shChip(mut c,a&0x1fe)<<8)|shChip(mut c,(a&0x1fe)|1)} else {shChip(mut c,a&0x1ff)}}
  if zone==6 {
-  let i=(a>>1)&2047
-  if z==2 {return (c.cache[i&2046].to_u64()<<16)|c.cache[i|1].to_u64()}
+  let mask:u64=if (c.chip[0x92]&8)!=0 {1023} else {2047}
+  let i=(a>>1)&mask
+  if z==2 {return (c.cache[i&(mask-1)].to_u64()<<16)|c.cache[i|1].to_u64()}
   let w=c.cache[i].to_u64()
   return if z==1 {w} else if (a&1)==0 {w>>8} else {w&255}
  }
@@ -124,10 +125,19 @@ priv fn shWrite<B:ShBus>(mut c:Sh2,mut m:B,rom:Vec<u8>,a:u64,z:u64,v:u64) {
  if zone>=2 {
   if zone==7 {shChipWrite(mut c,mut m,rom,a&0x1ff,z,v)}
   else if zone==6 {
-   let i=(a>>1)&2047
-   if z==2 {c.cache[i&2046]=(v>>16).to_u16();c.cache[i|1]=(v&65535).to_u16()}
+   let mask:u64=if (c.chip[0x92]&8)!=0 {1023} else {2047}
+   let i=(a>>1)&mask
+   if z==2 {c.cache[i&(mask-1)]=(v>>16).to_u16();c.cache[i|1]=(v&65535).to_u16()}
    else if z==1 {c.cache[i]=v.to_u16()}
    else {let old=c.cache[i].to_u64();c.cache[i]=(if (a&1)==0 {(v<<8)|(old&255)} else {(old&0xff00)|v}).to_u16()}
+  }
+  else if zone==2 {
+   if c.loopTo!=0 {
+    let line=a&0x1ffffff0
+    let lo=c.loopAt&0x1ffffff0
+    let hi=(c.loopTo+15)&0x1ffffff0
+    if line>=lo && line<hi {c.loopTo=0}
+   }
   }
   return
  }

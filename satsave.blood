@@ -4,6 +4,8 @@ namespace orbit
 // battery memory in the usual layout: blocks of 64 bytes, the first one of a
 // save with its name and the list of the others.
 const SAT_BLOCKS:u64=512
+const CART_BLOCKS:u64=1024
+const CART_BSIZE:u64=512
 pub fn freshBackup()->Vec<u8> {
  let m=Vec.filled<u8>(32768,0)
  // Programs look for these words to see that the memory is in order.
@@ -11,46 +13,56 @@ pub fn freshBackup()->Vec<u8> {
  for i in 0..64 {m[i]=words[i&15]}
  m
 }
-priv fn backupReady(m:Vec<u8>)->bool {
+pub fn freshCartBackup()->Vec<u8> {
+ let m=Vec.filled<u8>(524288,0)
+ let words=std.bytes.of_str("BackUpRam Format")
+ for i in 0..CART_BSIZE {m[i]=words[i&15]}
+ m
+}
+pub fn ensureCartBackup(mut b:Board) {
+ if b.cartBackup.len()!=524288 {b.cartBackup=freshCartBackup()}
+}
+priv fn backupReady(m:Vec<u8>,bsize:u64)->bool {
+ if m.len()<bsize {return false}
  let words=std.bytes.of_str("BackUpRam Format")
  for i in 0..64 {if m[i]!=words[i&15] {return false}}
  true
 }
 priv fn be16(m:Vec<u8>,a:u64)->u64 {(m[a].to_u64()<<8)|m[a+1].to_u64()}
 // The blocks of one save after its first, and everything stored in it.
-priv fn chain(m:Vec<u8>,start:u64)->(Vec<u64>,Vec<u8>) {
+priv fn chain(m:Vec<u8>,start:u64,blocks:u64,bsize:u64)->(Vec<u64>,Vec<u8>) {
  let list=Vec.new<u64>()
- let text=m.slice(start*64+34,start*64+64)
- let size=long(m,start*64+30)
+ let text=m.slice(start*bsize+34,start*bsize+bsize)
+ let size=long(m,start*bsize+30)
  let at:u64=0
  let next:u64=0
  while true {
   if at+2>text.len() {
    if next>=list.len() {break}
-   for v in m.slice(list[next]*64+4,list[next]*64+64) {text.push(v)}
+   for v in m.slice(list[next]*bsize+4,list[next]*bsize+bsize) {text.push(v)}
    next+=1
    continue
   }
   let v=be16(text,at)
   at+=2
-  if v==0 || v>=SAT_BLOCKS || list.len()>=SAT_BLOCKS {break}
+  if v==0 || v>=blocks || list.len()>=blocks {break}
   list.push(v)
  }
  while next<list.len() {
-  for v in m.slice(list[next]*64+4,list[next]*64+64) {text.push(v)}
+  for v in m.slice(list[next]*bsize+4,list[next]*bsize+bsize) {text.push(v)}
   next+=1
  }
  let end=if at+size>text.len() {text.len()} else {at+size}
  (move list,text.slice(if at>end {end} else {at},end))
 }
-priv fn satUsed(m:Vec<u8>)->Vec<bool> {
- let used=Vec.filled<bool>(SAT_BLOCKS,false)
+priv fn satUsed(m:Vec<u8>,blocks:u64,bsize:u64)->Vec<bool> {
+ let used=Vec.filled<bool>(blocks,false)
  used[0]=true
  used[1]=true
- for i in 2..SAT_BLOCKS {
-  if m[i*64]<128 {continue}
+ for i in 2..blocks {
+  if m[i*bsize]<128 {continue}
   used[i]=true
-  let (list,_)=chain(m,i)
+  let (list,_)=chain(m,i,blocks,bsize)
   for k in list {used[k]=true}
  }
  used
@@ -65,18 +77,19 @@ priv fn satName(mut b:Board,a:u64)->Vec<u8> {
  }
  out
 }
-priv fn satFind(m:Vec<u8>,name:Vec<u8>)->u64 {
- for i in 2..SAT_BLOCKS {
-  if m[i*64]<128 {continue}
+priv fn satFind(m:Vec<u8>,name:Vec<u8>,blocks:u64,bsize:u64)->u64 {
+ for i in 2..blocks {
+  if m[i*bsize]<128 {continue}
   let same=true
-  for k in 0..11 {if m[i*64+4+k]!=name[k] {same=false}}
+  for k in 0..11 {if m[i*bsize+4+k]!=name[k] {same=false}}
   if same {return i}
  }
  0
 }
-priv fn moreBlocks(size:u64)->u64 {
+priv fn moreBlocks(size:u64,bsize:u64)->u64 {
+ let payload=bsize-4
  let k:u64=0
- while (k+1)*60<30+size+k*2+2 {k+=1}
+ while (k+1)*payload<30+size+k*2+2 {k+=1}
  k
 }
 priv fn backupCall(mut b:Board,mut c:Sh2,n:u64) {
@@ -86,7 +99,12 @@ priv fn backupCall(mut b:Board,mut c:Sh2,n:u64) {
   let table=r[5]
   setLong(mut b,WORK+0x354,table)
   for i in 0..11 {setLong(mut b,table+i*4,STUB+(16+i)*16)}
-  for i in 0..3 {satWrite(mut b,(r[6]+i*4)&0x7ffffff,1,if i==0 {1} else {0});satWrite(mut b,(r[6]+i*4+2)&0x7ffffff,1,if i==0 {1} else {0})}
+  let hasCart=b.cart==2
+  for i in 0..3 {
+   let ok:u64=if i==0 || (i==1 && hasCart) {1} else {0}
+   satWrite(mut b,(r[6]+i*4)&0x7ffffff,1,ok)
+   satWrite(mut b,(r[6]+i*4+2)&0x7ffffff,1,ok)
+  }
   c.r[0]=0
   return
  }
@@ -105,33 +123,60 @@ priv fn backupCall(mut b:Board,mut c:Sh2,n:u64) {
   c.r[0]=(days*1440+t[3]*60+t[4])&ALL
   return
  }
- if r[4]!=0 && n!=17 {c.r[0]=1;return}
- if n==17 {c.r[0]=if r[4]==0 {0} else {1};return}
- if n==18 {b.backup=freshBackup();b.changed=true;c.r[0]=0;return}
- if !backupReady(b.backup) {c.r[0]=2;return}
+ let ext=r[4]==1 && b.cart==2
+ if r[4]!=0 && !ext {c.r[0]=1;return}
+ if n==17 {c.r[0]=0;return}
+ let blocks:u64=if ext {CART_BLOCKS} else {SAT_BLOCKS}
+ let bsize:u64=if ext {CART_BSIZE} else {64}
+ let totalBytes=blocks*bsize
+ if ext {ensureCartBackup(mut b)}
+ if n==18 {
+  if ext {b.cartBackup=freshCartBackup();b.cartChanged=true} else {b.backup=freshBackup();b.changed=true}
+  c.r[0]=0
+  return
+ }
+ let mem=if ext {std.mem.replace(mut b.cartBackup,[])} else {std.mem.replace(mut b.backup,[])}
+ if !backupReady(mem,bsize) {
+  if ext {b.cartBackup=move mem} else {b.backup=move mem}
+  c.r[0]=2
+  return
+ }
  if n==19 {
-  let used=satUsed(b.backup)
+  let used=satUsed(mem,blocks,bsize)
   let free:u64=0
   for v in used {if !v {free+=1}}
-  let each=moreBlocks(r[5])+1
-  let list:Vec<u64> = [32768,SAT_BLOCKS,64,if free==0 {0} else {free*58-30},free,free/each]
+  let each=moreBlocks(r[5],bsize)+1
+  let list:Vec<u64> = [totalBytes,blocks,bsize,if free==0 {0} else {free*(bsize-6)-30},free,free/each]
+  if ext {b.cartBackup=move mem} else {b.backup=move mem}
   for i in 0..6 {setLong(mut b,r[6]+i*4,list[i])}
   c.r[0]=0
   return
  }
  if n==20 {
   let name=satName(mut b,r[5])
-  let old=satFind(b.backup,name)
-  if old!=0 && (r[7]&255)!=0 {c.r[0]=6;return}
+  let old=satFind(mem,name,blocks,bsize)
+  if old!=0 && (r[7]&255)!=0 {
+   if ext {b.cartBackup=move mem} else {b.backup=move mem}
+   c.r[0]=6
+   return
+  }
   let size=getLong(mut b,r[5]+28)
-  if size>32768 {c.r[0]=4;return}
-  let keep=b.backup.clone()
-  if old!=0 {for i in 0..4 {b.backup[old*64+i]=0}}
-  let used=satUsed(b.backup)
-  let more=moreBlocks(size)
+  if size>totalBytes {
+   if ext {b.cartBackup=move mem} else {b.backup=move mem}
+   c.r[0]=4
+   return
+  }
+  let keep=mem.clone()
+  if old!=0 {for i in 0..4 {mem[old*bsize+i]=0}}
+  let used=satUsed(mem,blocks,bsize)
+  let more=moreBlocks(size,bsize)
   let mine=Vec.new<u64>()
-  for i in 2..SAT_BLOCKS {if !used[i] && mine.len()<=more {mine.push(i)}}
-  if mine.len()<=more {b.backup=keep;c.r[0]=4;return}
+  for i in 2..blocks {if !used[i] && mine.len()<=more {mine.push(i)}}
+  if mine.len()<=more {
+   if ext {b.cartBackup=move keep} else {b.backup=move keep}
+   c.r[0]=4
+   return
+  }
   let text=name.clone()
   text.push(satRead(mut b,(r[5]+23)&0x7ffffff,0).to_u8())
   for i in 0..10 {text.push(satRead(mut b,(r[5]+12+i)&0x7ffffff,0).to_u8())}
@@ -141,12 +186,13 @@ priv fn backupCall(mut b:Board,mut c:Sh2,n:u64) {
   text.push(0)
   text.push(0)
   for i in 0..size {text.push(satRead(mut b,(r[6]+i)&0x7ffffff,0).to_u8())}
+  let payload=bsize-4
   for k in 0..mine.len() {
-   let at=mine[k]*64
-   for i in 0..4 {b.backup[at+i]=if k==0 && i==0 {128} else {0}}
-   for i in 0..60 {let j=k*60+i;b.backup[at+4+i]=if j<text.len() {text[j]} else {0}}
+   let at=mine[k]*bsize
+   for i in 0..4 {mem[at+i]=if k==0 && i==0 {128} else {0}}
+   for i in 0..payload {let j=k*payload+i;mem[at+4+i]=if j<text.len() {text[j]} else {0}}
   }
-  b.changed=true
+  if ext {b.cartBackup=move mem;b.cartChanged=true} else {b.backup=move mem;b.changed=true}
   c.ticks+=20000
   c.r[0]=0
   return
@@ -155,34 +201,50 @@ priv fn backupCall(mut b:Board,mut c:Sh2,n:u64) {
   // Lists every save whose name begins with these letters.
   let want=satName(mut b,r[5])
   let count:u64=0
-  for i in 2..SAT_BLOCKS {
-   let at=i*64
-   if b.backup[at]<128 {continue}
+  for i in 2..blocks {
+   let at=i*bsize
+   if mem[at]<128 {continue}
    let same=true
-   for k in 0..11 {if want[k]==0 {break};if want[k]!=b.backup[at+4+k] {same=false}}
+   for k in 0..11 {if want[k]==0 {break};if want[k]!=mem[at+4+k] {same=false}}
    if !same {continue}
    if count<r[6] {
     let to=r[7]+count*36
     for k in 0..36 {satWrite(mut b,(to+k)&0x7ffffff,0,0)}
-    for k in 0..11 {satWrite(mut b,(to+k)&0x7ffffff,0,b.backup[at+4+k].to_u64())}
-    for k in 0..10 {satWrite(mut b,(to+12+k)&0x7ffffff,0,b.backup[at+16+k].to_u64())}
-    satWrite(mut b,(to+23)&0x7ffffff,0,b.backup[at+15].to_u64())
-    let date=long(b.backup,at+26)
-    let size=long(b.backup,at+30)
+    for k in 0..11 {satWrite(mut b,(to+k)&0x7ffffff,0,mem[at+4+k].to_u64())}
+    for k in 0..10 {satWrite(mut b,(to+12+k)&0x7ffffff,0,mem[at+16+k].to_u64())}
+    satWrite(mut b,(to+23)&0x7ffffff,0,mem[at+15].to_u64())
+    let date=long(mem,at+26)
+    let size=long(mem,at+30)
     setLong(mut b,to+24,date)
     setLong(mut b,to+28,size)
-    satWrite(mut b,(to+32)&0x7ffffff,1,moreBlocks(size)+1)
+    satWrite(mut b,(to+32)&0x7ffffff,1,moreBlocks(size,bsize)+1)
    }
    count+=1
   }
+  if ext {b.cartBackup=move mem} else {b.backup=move mem}
   c.r[0]=if count>r[6] {(0x100000000-count)&ALL} else {count}
   return
  }
- if n<21 || n>24 {b.bios.unknown=n;c.r[0]=1;return}
- let at=satFind(b.backup,satName(mut b,r[5]))
- if at==0 {c.r[0]=5;return}
- if n==22 {for i in 0..4 {b.backup[at*64+i]=0};b.changed=true;c.r[0]=0;return}
- let (_,data)=chain(b.backup,at)
+ if n<21 || n>24 {
+  if ext {b.cartBackup=move mem} else {b.backup=move mem}
+  b.bios.unknown=n
+  c.r[0]=1
+  return
+ }
+ let at=satFind(mem,satName(mut b,r[5]),blocks,bsize)
+ if at==0 {
+  if ext {b.cartBackup=move mem} else {b.backup=move mem}
+  c.r[0]=5
+  return
+ }
+ if n==22 {
+  for i in 0..4 {mem[at*bsize+i]=0}
+  if ext {b.cartBackup=move mem;b.cartChanged=true} else {b.backup=move mem;b.changed=true}
+  c.r[0]=0
+  return
+ }
+ let (_,data)=chain(mem,at,blocks,bsize)
+ if ext {b.cartBackup=move mem} else {b.backup=move mem}
  c.r[0]=0
  for i in 0..data.len() {
   if n==21 {satWrite(mut b,(r[6]+i)&0x7ffffff,0,data[i].to_u64())}
