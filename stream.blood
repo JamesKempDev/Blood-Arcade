@@ -19,6 +19,7 @@ pub extern service Wave {
  fn time(@ptr mut data:[u64]) = "GetSystemTimeAsFileTime"
 }
 pub struct Stream {
+ drained:bool=false,saturated:bool=false,
  handle:u64=0, pool:u64=0, failed:bool=false, rate:u32=0,
  // Blocks sent and blocks finished, and the mean number waiting in 1/256.
  sent:u64=0, done:u64=0, level:i64=1024, lastL:i64=0, lastR:i64=0, olderL:i64=0, olderR:i64=0
@@ -86,9 +87,12 @@ priv fn sendBlock(mut s:Stream,data:Vec<i64>,volume:i32) needs {Wave} {
  s.sent+=1
 }
 pub fn sendAudio(mut s:Stream,pcm:Vec<i16>,volume:i32) needs {Wave} {
+ s.drained=false;s.saturated=false
  if s.handle==0 || pcm.len()==0 || pcm.len()>2000 || volume==0 {return}
  while s.done<s.sent && Wave.release(s.handle,s.pool+4096*(s.done%BLOCKS),48)==0 {s.done+=1}
  let waiting=s.sent-s.done
+ s.drained=waiting==0 && s.sent!=0
+ s.saturated=waiting>=BLOCKS-1
  if waiting==0 {
   // Starting, or run dry. Silence first, so that the next picture can be late.
   let quiet=Vec.filled<i64>(pcm.len(),0)

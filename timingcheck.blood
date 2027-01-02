@@ -1,0 +1,37 @@
+namespace orbit
+
+// Exercise the real presentation timer without touching a player's reports,
+// settings, games or audio device. This is uncapped, not a pacing benchmark.
+priv fn timingCheck() needs {Win,Gl,Card,Paint,Jit,std.tasks.Tasks,std.sys.Fs} fails {std.sys.IoError} {
+ std.sys.Fs.make_dir_all("Regression")?
+ let path="Regression/timing-check.txt"
+ writeRun(path,"Starting display test")?
+ let s=Session{}
+ if !bootTrial(mut s,RunJob{demo:0}) {writeRun(path,"Demo boot failed")?;return}
+ let g=Glass{}
+ openGlass(mut g,0,Win.instance(0),Win.symbol(Win.library(c"user32.dll"),c"DefWindowProcA"))
+ defer closeGlass(mut g)
+ if !g.ready {writeRun(path,"OpenGL unavailable")?;return}
+ g.shown=true
+ let q=DisplayClock{}
+ let l=Lab{}
+ let freq=[0u64]
+ if Win.frequency(mut freq)==0 || freq[0]==0 {writeRun(path,"Clock unavailable")?;return}
+ let area=Viewport{x:0,y:0,w:640,h:576}
+ for i in 0..90 {
+  let start=preciseTime()
+  advanceCrew(mut s,0,0,1)
+  let draw=preciseTime()
+  displayBegin(mut q,mut l.timing,start)
+  drawGlass(mut g,false,area,area,s.picture(),s.width,s.height,Effects{},SheetView{},Floor{})
+  displayEnd(mut q)
+  let swap=preciseTime()
+  showGlass(mut g)
+  let end=preciseTime()
+  if !g.ready || s.fault {writeRun(path,"Presentation failed at $i")?;return}
+  let hz=freq[0]
+  let row=FrameCost{stamp:start,frame:s.frames,at:benchNs(end,hz)/1000,work:benchNs(end-start,hz)/1000,core:benchNs(draw-start,hz)/1000,draw:benchNs(swap-draw,hz)/1000,swap:benchNs(end-swap,hz)/1000}
+  logCost(mut l.timing,row,targetUs(s),playerMode(s,true,0))
+ }
+ writeRun(path,reportText(l,s))?
+}

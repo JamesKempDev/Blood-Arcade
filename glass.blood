@@ -16,6 +16,7 @@ priv extern service Gl {
  fn current(d:u64,c:u64)->i32 = "wglMakeCurrent"
  fn forget(c:u64)->i32 = "wglDeleteContext"
  fn about(n:u32)->u64 = "glGetString"
+ fn finishFrame() = "glFinish"
  fn error()->u32 = "glGetError"
  fn number(n:u32,@ptr mut out:[i32]) = "glGetIntegerv"
  fn view(x:i32,y:i32,w:i32,h:i32) = "glViewport"
@@ -285,6 +286,7 @@ priv fn noteGlass(mut g:Glass,out:u64,x:i32,y:i32,w:i32,h:i32,text:str,tone:u32,
   if bar<0 && text.contains("\n") {
    let lines=text.lines()
    if lines.len()>=2 {label(d,11,5,16,tone,lines[0]);label(d,11,27,15,0xffffff,lines[1])}
+   if lines.len()>=3 {label(d,11,49,15,0x85f5d6,lines[2])}
   } else {label(d,11,if bar<0 {6} else {4},if bar<0 {16} else {15},tone,text)}
   if bar>=0 {
    box(d,8,h-12,w-16,5,4,0x393945)

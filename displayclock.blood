@@ -1,0 +1,50 @@
+namespace orbit
+
+// Independent query ring on the existing display context. Poll, never wait.
+// The core's N64/Saturn timer has ended by the time presentation starts.
+priv struct DisplayClock {
+ tried:bool=false,head:u64=0,active:bool=false,ids:Vec<u32> = [],tags:Vec<u64> = [],
+ begin:u64=0,end:u64=0,read:u64=0
+}
+priv fn tagDisplay(mut log:FrameLog,stamp:u64,us:u64) {
+ for k in 0..log.count {
+  let i=(log.first+log.count-1-k)%FRAME_CAP
+  if log.rows[i].stamp<stamp {break}
+  if log.rows[i].stamp==stamp {log.rows[i].gpu=us;log.rows[i].measured=true;break}
+ }
+ let n=log.incident.len()
+ if n>0 && log.incident[n-1].stamp>=stamp {
+  for k in 0..n {
+   if log.incident[n-1-k].stamp==stamp {log.incident[n-1-k].gpu=us;log.incident[n-1-k].measured=true;break}
+  }
+ }
+}
+priv fn displayBegin(mut q:DisplayClock,mut log:FrameLog,stamp:u64) needs {Gl,Paint} {
+ if !q.tried {
+  q.tried=true
+  let names=Gl.find(c"glGenQueries")
+  q.begin=Gl.find(c"glBeginQuery");q.end=Gl.find(c"glEndQuery");q.read=Gl.find(c"glGetQueryObjectuiv")
+  for f in [names,q.begin,q.end,q.read] {if f<8 || f==0xffffffffffffffff {return}}
+  let _=Gl.error()
+  q.ids=Vec.filled<u32>(8,0);q.tags=Vec.filled<u64>(8,0)
+  Paint.names(names,8,mut q.ids)
+  if Gl.error()!=0 {q.ids.clear();return}
+ }
+ if q.ids.is_empty() {return}
+ let i=q.head
+ if q.tags[i]!=0 {
+  let ready=[0u32]
+  Paint.passed(q.read,q.ids[i],0x8867,mut ready)
+  if ready[0]==0 {return}
+  Paint.passed(q.read,q.ids[i],0x8866,mut ready)
+  tagDisplay(mut log,q.tags[i],ready[0].to_u64()/1000)
+ }
+ Paint.time(q.begin,0x88bf,q.ids[i])
+ if Gl.error()!=0 {q.ids.clear();return}
+ q.active=true;q.tags[i]=stamp
+}
+priv fn displayEnd(mut q:DisplayClock) needs {Paint} {
+ if !q.active {return}
+ Paint.timed(q.end,0x88bf)
+ q.active=false;q.head=(q.head+1)%8
+}

@@ -1,0 +1,59 @@
+namespace orbit
+
+priv fn measureTrial(mut r:RunResult,mut costs:Vec<u64>,budget:u64) {
+ let stats=durationStats(mut costs)
+ r.version=APP_VERSION;r.budgetUs=budget
+ r.meanUs=stats.mean;r.p95Us=stats.p95;r.p99Us=stats.p99;r.lowFps=stats.low;r.worstUs=stats.worst
+ r.late=0
+ for cost in costs {if cost>budget {r.late+=1}}
+}
+priv fn sameTrial(r:RunResult,b:RunResult)->bool {
+ !r.id.is_empty() && r.id==b.id && r.system==b.system && r.scale==b.scale && r.pace==b.pace && r.backend==b.backend && r.warmup==b.warmup
+}
+priv fn compareTrial(mut r:RunResult,b:RunResult) {
+ if !sameTrial(r,b) {return}
+ r.comparison=compareRun(r,b)
+ r.prevVersion=b.version.clone()
+ if r.frames!=b.frames || r.status!="Running" || b.status!="Running" {r.accuracy="Incomparable";return}
+ let diff=""
+ if r.video!=b.video {diff.push(" video")}
+ if r.audio!=b.audio {diff.push(" audio")}
+ if r.pc!=b.pc {diff.push(" PC")}
+ if r.shortAudio>b.shortAudio || r.skipped>b.skipped {diff.push(" warnings")}
+ if r.replay!=b.replay || r.replay!="None" && r.replay!="Matched" {diff.push(" replay")}
+ r.accuracy=if diff.is_empty() {"Matched"} else {"Review$diff"}
+ if r.budgetUs==b.budgetUs && b.meanUs>0 && r.meanUs>0 {
+  r.prevUs=b.meanUs;r.prevP95=b.p95Us
+  if r.meanUs*10>b.meanUs*12 && r.comparison=="Same" {r.comparison="Slower"}
+ }
+}
+priv fn trialLine(r:RunResult)->str {
+ if r.status!="Running" {return "    No speed comparison (${r.status}). Check video, audio and CPU position.\n"}
+ let delta=if r.prevUs==0 {"no timing baseline"} else {"vs ${r.prevVersion} mean ${r.prevUs} us (${((r.meanUs*100+r.prevUs/2)/r.prevUs).to_i64()-100}%), p95 ${r.prevP95} us"}
+ "    Output ${r.accuracy}  |  mean ${r.meanUs} us, p95 ${r.p95Us}, p99 ${r.p99Us}, worst ${r.worstUs}, 1% low ${r.lowFps} FPS, late ${r.late}/${r.frames} (budget ${r.budgetUs} us)  |  $delta\n"
+}
+priv fn compatPath(key:str,lane:str)->str {
+ let id=fileOf(key).parse_u64() ?? 0
+ "Regression/Compatibility/$id.$lane.json"
+}
+priv fn saveTestResult(r:RunResult,lane:str) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if r.id.is_empty() {return}
+ std.sys.Fs.make_dir_all("Regression/Compatibility")?
+ writeRun(compatPath(r.id,lane),std.json.encode(r))?
+}
+priv fn lastTest(key:str)->str needs {std.sys.Fs} {
+ let .Ok(r)=(try std.json.decode<RunResult>(std.sys.Fs.read_text(compatPath(key,"test")) ?? "")) else {return "No automated result yet"}
+ "Test ${r.version}    ${r.status}    ${r.accuracy}"
+}
+@derive(std.Json)
+priv struct PlayRecord {
+ version:str,system:str,mode:u64,frames:u64,low:u64,gaps:u64,late:u64,dry:u64,peakUs:u64,rating:str,replay:str
+}
+priv fn recordPlay(l:Lab) needs {std.sys.Fs} fails {std.sys.IoError} {
+ if l.key.is_empty() || l.timing.count==0 {return}
+ let v=recentCosts(l.timing)
+ let stats=frameStats(v,l.timing.budget)
+ let record=PlayRecord{version:APP_VERSION,system:l.system.clone(),mode:l.timing.mode,frames:v[v.len()-1].frame,low:stats.low,gaps:stats.gaps,late:stats.late,dry:stats.dry,peakUs:l.timing.peak,rating:ratingName(l.rating),replay:l.result.clone()}
+ std.sys.Fs.make_dir_all("Regression/Compatibility")?
+ writeRun(compatPath(l.key,"play"),std.json.encode(record))?
+}

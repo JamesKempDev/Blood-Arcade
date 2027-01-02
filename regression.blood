@@ -32,6 +32,8 @@ priv struct RunResult {
  id:str="",system:str="",status:str="Boot failed",comparison:str="New",
  frames:u64=0,ms:u64=0,speed:u64=0,still:u64=0,blank:u64=0,
  video:u64=0,audio:u64=0,peak:u64=0,pc:u64=0,skipped:u64=0,shortAudio:u64=0,
+ version:str="",meanUs:u64=0,p95Us:u64=0,p99Us:u64=0,lowFps:u64=0,worstUs:u64=0,late:u64=0,budgetUs:u64=0,
+ prevVersion:str="",prevUs:u64=0,prevP95:u64=0,accuracy:str="New",scale:u64=1,pace:u64=4,backend:str="serial",warmup:u64=0,
  replay:str="None",detail:str=""
 }
 @derive(std.Json)
@@ -156,11 +158,14 @@ priv fn runTrial(j:RunJob,base:str)->RunResult needs {Win,std.sys.Fs} fails {std
  let frequency=[0u64]
  let _=Win.frequency(mut frequency)
  let start=preciseTime()
+ let costs=Vec.new<u64>()
  let writes:u64=0
  for i in 0..j.frames {
   feedSession(mut s)
   syncClock(mut s,1700000000+i*s.period/s.rate)
+  let tick=preciseTime()
   advance(mut s,0,0,1)
+  if frequency[0]>0 {costs.push(benchNs(preciseTime()-tick,frequency[0])/1000)}
   observe(mut monitor,s)
   r.frames=i+1
   r.video=(r.video*65599+pictureStamp(s.picture(),1))&0xffffffff
@@ -181,11 +186,13 @@ priv fn runTrial(j:RunJob,base:str)->RunResult needs {Win,std.sys.Fs} fails {std
   if micros>0 {r.speed=(r.frames.to_f64()*s.period.to_f64()*100000000.0/(s.rate.to_f64()*micros.to_f64())).to_u64()}
  }
  r.status=runStatus(r,s,monitor)
+ if r.status!="Running" {r.speed=0;r.accuracy="Incomparable"}
  r.still=monitor.data.still;r.peak=monitor.data.high;r.pc=programAddress(s)
  if s.kind==.N64 {
   r.skipped=s.ultra.metrics.skipped;r.shortAudio=s.ultra.metrics.shortFrames
   r.detail="tasks ${s.ultra.graphics}, CPU ${s.ultra.opcode}, SP unknown ${s.ultra.rsp.invalid}, last skipped ${s.ultra.metrics.last}, RDP unknown ${s.ultra.dp.unknown}"
  }
+ measureTrial(mut r,mut costs,targetUs(s))
  r.replay=checkCase(mut s)
  r
 }
@@ -263,7 +270,7 @@ priv fn regressionCommand(args:Vec<str>) needs {Win,std.sys.Fs} fails {std.sys.I
  let paths=Vec.new<str>()
  let previousPaths=std.json.decode<Vec<str>>(std.sys.Fs.read_text("Regression/$prev/paths.json") ?? "[]") ?? []
  let review:u64=0
- let report="Blood Arcade 0.22.4   /   $frames frames   /   run $run   /   previous $prev\nSpeed is uncapped, including diagnostics. Static and blank screens need review.\n\n"
+ let report="Blood Arcade 0.23.1   /   $frames frames   /   run $run   /   previous $prev\nSpeed is uncapped, including diagnostics. Static and blank screens need review.\n\n"
  for i in 0..jobs.len() {
   let j=jobs[i]
   let title=if demos {systemNames()[i].clone()} else {fileOf(j.path)}
@@ -273,9 +280,10 @@ priv fn regressionCommand(args:Vec<str>) needs {Win,std.sys.Fs} fails {std.sys.I
   let code=runChild("--regression-worker $run $i",(60000+frames*200).to_u32())
   let r=std.json.decode<RunResult>(std.sys.Fs.read_text("$base.json") ?? "") ?? RunResult{status:if code==2 {"Timeout"} else if code==1 {"Launch failed"} else {"Crash or write failure"}}
   if r.replay!="None" && r.replay!="Matched" {r.comparison="Replay failed"}
+  r.version=APP_VERSION
   for prior in old {
    if !r.id.is_empty() && prior.id==r.id && prior.system==r.system {
-    r.comparison=compareRun(r,prior);break
+    compareTrial(mut r,prior);break
    }
   }
   let source=if demos {title.clone()} else {j.path.clone()}
@@ -288,6 +296,8 @@ priv fn regressionCommand(args:Vec<str>) needs {Win,std.sys.Fs} fails {std.sys.I
   if r.status!="Running" || r.comparison!="New" && r.comparison!="Same" && r.comparison!="Recovered" {review+=1}
   report.push("[$i] $title   /   ${r.status}   /   ${r.comparison}   /   ${r.frames} frames   ${r.ms} ms   ${r.speed}%   /   audio peak ${r.peak}%   /   replay ${r.replay}\n")
   if !r.detail.is_empty() {report.push("    ${r.detail}, skipped ${r.skipped}, short audio ${r.shortAudio}\n")}
+  report.push(trialLine(r))
+  saveTestResult(r,"test")?
   rows.push(move r)
  }
  report.push("\nCompleted ${jobs.len()} games. $review need review. See $folder for snapshots and results.json.\n")

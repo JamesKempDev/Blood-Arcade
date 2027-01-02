@@ -1,0 +1,98 @@
+namespace orbit
+
+test "frame statistics use nearest ranks and the slowest one percent mean" {
+ let us=Vec.new<u64>()
+ assert durationStats(mut us).low==0
+ for i in 0..200 {us.push(if i==0 {30000} else if i==1 {20000} else {10000})}
+ let r=durationStats(mut us)
+ assert r.low==40 && r.p95==10000 && r.p99==10000 && r.worst==30000 && r.mean==10150
+ assert targetUs(Session{rate:50,period:1})==20000
+ assert targetUs(Session{rate:60,period:1})==16667
+ assert targetUs(Session{rate:0})==0
+}
+test "frame log wraps, ages, tags delayed GPU samples and freezes incident history" {
+ let log=FrameLog{}
+ for i in 1..801 {logCost(mut log,FrameCost{stamp:i,frame:i,at:i*10000,work:5000},10000,1)}
+ assert log.count==720 && recentCosts(log)[0].frame==81
+ logCost(mut log,FrameCost{stamp:801,frame:801,at:8050000,work:37000,core:35000,dry:true},10000,1)
+ tagDisplay(mut log,801,222)
+ assert log.incident.len()==720 && log.incident[719].gpu==222
+ for i in 802..1902 {logCost(mut log,FrameCost{stamp:i,frame:i,at:i*10000+40000},10000,1)}
+ assert log.incident[719].frame==801 && frameReport(log).contains("Lead-in to peak")
+ assert frameReport(log).contains("core, work 37000")
+ log.previous=0
+ logCost(mut log,FrameCost{stamp:2000,at:40000000,dry:true},10000,1)
+ assert log.count==1 && !recentCosts(log)[0].dry && recentCosts(log)[0].interval==0
+ logCost(mut log,FrameCost{stamp:2001,at:40100000,dry:true},20000,2)
+ assert log.count==1 && log.incident.is_empty()
+ tagDisplay(mut log,801,99)
+ assert !recentCosts(log)[0].measured
+}
+test "first swap and resumed frames cannot mask a gameplay slowdown" {
+ let log=FrameLog{}
+ logCost(mut log,FrameCost{frame:1,at:2000000,work:1200000,swap:1190000},16667,1)
+ assert log.incident.is_empty()
+ logCost(mut log,FrameCost{frame:2,at:2030000,work:29000,core:27000},16667,1)
+ assert log.peak==30000 && log.incident.len()==2
+ log.previous=0
+ logCost(mut log,FrameCost{frame:3,at:6030000,work:300000,dry:true},16667,1)
+ assert log.peak==30000 && log.incident[1].frame==2
+}
+test "audio pressure, long spacing and over-budget work have independent counters" {
+ let rows=Vec.new<FrameCost>()
+ rows.push(FrameCost{work:11000,interval:12500,dry:true,measured:true,gpu:100})
+ rows.push(FrameCost{work:4000,interval:12501,full:true})
+ let r=frameStats(rows,10000)
+ assert r.queries==1 && r.gpu==100 && r.late==1 && r.gaps==1 && r.full==1 && r.dry==1
+ assert longestCost(rows[1])=="between frames"
+ assert otherCost(FrameCost{work:20,draw:21})==0
+ assert longestCost(FrameCost{work:200,swap:120,audio:70})=="swap"
+ assert longestCost(FrameCost{work:200,audio:140})=="audio"
+}
+test "comparison guards mode, backend, warmup and status and reads legacy rows" {
+ let old=std.json.decode<RunResult>("{\"id\":\"Saves/17\",\"frames\":120,\"status\":\"Running\"}")?
+ let r=old.clone()
+ let us=Vec.filled<u64>(120,100)
+ measureTrial(mut r,mut us,90)
+ compareTrial(mut r,old)
+ assert r.accuracy=="Matched" && r.prevUs==0 && r.late==120
+ let base=r.clone()
+ r.meanUs=50;r.video=1;r.audio=1;r.pc=1
+ compareTrial(mut r,base)
+ assert r.accuracy=="Review video audio PC" && r.prevUs==100 && r.comparison=="Changed"
+ r=base.clone();r.status="Possible stall";compareTrial(mut r,base)
+ assert r.prevUs==0 && r.accuracy=="Incomparable"
+ r=base.clone();r.scale=4;assert !sameTrial(r,base)
+ r=base.clone();r.pace=8;assert !sameTrial(r,base)
+ r=base.clone();r.backend="GPU";assert !sameTrial(r,base)
+ r=base.clone();r.warmup=12;assert !sameTrial(r,base)
+}
+test "settings sweep covers each advertised scale and clock exactly once" {
+ let n:u64=0
+ for i in 0..SYSTEMS {
+  let modes=trialModes(systemNames()[i])
+  assert modes[0].scale==1 && modes[0].pace==4
+  for j in 0..modes.len() {
+   for k in 0..j {assert modes[j].scale!=modes[k].scale || modes[j].pace!=modes[k].pace}
+  }
+  if modes.len()>1 {assert modes.len()==16 && modes[15].pace==12 && modes[15].scale==(if i==9 {8} else {4})}
+  n+=modes.len()
+ }
+ assert n==151
+}
+test "compatibility records keep automated, benchmark and live evidence separate" {
+ provide {std.sys.MemFs} {
+  let l=Lab{key:"Saves/812",system:"Game Boy"}
+  recordPlay(l)?
+  assert !std.sys.Fs.exists("Regression")?
+  let r=RunResult{id:l.key.clone(),system:l.system.clone(),status:"Running",version:APP_VERSION}
+  saveTestResult(r,"test")?
+  saveTestResult(r,"matrix-1-4")?
+  logCost(mut l.timing,FrameCost{frame:1,at:10000},20000,1)
+  recordPlay(l)?
+  assert lastTest(l.key).contains("Running")
+  assert std.sys.Fs.exists("Regression/Compatibility/812.play.json")?
+  assert std.sys.Fs.exists("Regression/Compatibility/812.matrix-1-4.json")?
+  assert !std.sys.Fs.exists("Saves")?
+ }
+}

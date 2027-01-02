@@ -22,9 +22,9 @@ pub fn freshSpc()->Spc {
  Spc{ram:Vec.filled<u8>(65536,0),dsp:freshSdsp(),inbox:[0,0,0,0],outbox:[0,0,0,0],goal:[0,0,0],count:[0,0,0],out:[0,0,0]}
 }
 // Runs until the time given, and leaves the samples it made in pcm.
-pub fn runSpc(mut q:Spc,until:u64,mut pcm:Vec<i16>) {
+pub fn runSpc(mut q:Spc,until:u64,mut pcm:Vec<i16>,boosted:bool) {
  while q.ticks<until {
-  if q.pc>=0xffc0 && (q.control&0x80)!=0 {bootSpc(mut q)} else if q.halted {q.ticks+=4} else {stepSpc(mut q)}
+  if q.pc>=0xffc0 && (q.control&0x80)!=0 {bootSpc(mut q,boosted)} else if q.halted {q.ticks+=4} else {stepSpc(mut q)}
   while q.ticks>=q.beat {q.beat+=16;spcBeat(mut q)}
   while q.ticks>=q.sample {q.sample+=32;sdspStep(mut q.dsp,mut q.ram,mut pcm)}
  }
@@ -39,7 +39,11 @@ priv fn spcBeat(mut q:Spc) {
 }
 // The console's own loader takes a program from the main processor through the
 // mailboxes. This does the same work without its code.
-priv fn bootSpc(mut q:Spc) {
+priv fn bootSpc(mut q:Spc,boosted:bool) {
+ // Finish the launch on the next SPC boundary. The loader has already
+ // charged its 18 cycles. Echoing at the beginning of those cycles lets
+ // a fast main CPU replace the token before the new program can read it.
+ if q.boot==4 {launchSpc(mut q);return}
  if q.boot==0 {
   q.ticks+=16
   for i in 0..0xf0 {q.ram[i]=0}
@@ -59,21 +63,30 @@ priv fn bootSpc(mut q:Spc) {
  if !q.seen {q.seen=true;q.ticks+=5;return}
  q.seen=false
  q.ticks+=18
- if q.boot==1 {openBlock(mut q);return}
+ if q.boot==1 {openBlock(mut q,boosted);return}
  q.boot=3
  // Each byte comes with its number, which is sent back once it is stored.
  if sign==want {
   q.ram[(q.to+q.at)&65535]=q.inbox[1].to_u8()
   q.outbox[0]=want
   q.at+=1
- } else {openBlock(mut q)}
+ } else {openBlock(mut q,boosted)}
 }
-priv fn openBlock(mut q:Spc) {
+priv fn openBlock(mut q:Spc,boosted:bool) {
  q.to=q.inbox[2]|(q.inbox[3]<<8)
  q.at=0
  let more=q.inbox[1]!=0
- q.outbox[0]=q.inbox[0]
- if more {q.boot=2;return}
+ if more {q.outbox[0]=q.inbox[0];q.boot=2;return}
+ // The byte index is no longer needed. Latch the launch token alongside
+ // the destination so a snapshot can resume the pending command.
+ q.at=q.inbox[0]
+ // Only the CPU boost needs the barrier. Keep the original clock's
+ // mailbox timing, even if a later call changes the player's setting.
+ if boosted {q.boot=4} else {launchSpc(mut q)}
+}
+priv fn launchSpc(mut q:Spc) {
+ q.outbox[0]=q.at
+ q.at=0
  q.boot=0
  q.a=0
  q.x=0

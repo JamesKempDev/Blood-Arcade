@@ -1,0 +1,150 @@
+namespace orbit
+
+// Costs are wall microseconds on the player thread. The GL timer covers
+// display work only and can overlap CPU time. Never add it to elapsed time.
+priv struct FrameCost {
+ frame:u64=0,stamp:u64=0,at:u64=0,interval:u64=0,work:u64=0,core:u64=0,
+ audio:u64=0,draw:u64=0,swap:u64=0,submit:u64=0,save:u64=0,gpu:u64=0,measured:bool=false,
+ cpu:u64=0,dry:bool=false,full:bool=false,checkpoint:bool=false
+}
+priv struct FrameLog {
+ rows:Vec<FrameCost> = [],first:u64=0,count:u64=0,budget:u64=0,mode:u64=0,
+ previous:u64=0,incident:Vec<FrameCost> = [],peak:u64=0,summary:str="",since:u64=0
+}
+priv const FRAME_CAP:u64=720
+priv fn targetUs(s:Session)->u64 {
+ if s.rate==0 || s.period==0 {return 0}
+ (1000000*s.period+s.rate/2)/s.rate
+}
+priv fn playerMode(s:Session,carded:bool,sharp:i32)->u64 {
+ let scale:u64=1;let pace:u64=4
+ if s.kind==.N64 {scale=s.ultra.fine;pace=s.ultra.pace}
+ if s.kind==.Sat {scale=s.sat.fine;pace=s.sat.pace}
+ if s.kind==.Mega || s.kind==.Neo {scale=s.mega.fine;pace=s.mega.pace}
+ if s.kind==.Snes {scale=s.snes.fine;pace=s.snes.pace}
+ if s.kind==.Gba {scale=s.gba.fine;pace=s.gba.pace}
+ if s.kind==.Psx {pace=s.psx.pace;if carded && sharp>0 {scale=sharp.to_u64()}}
+ scale*1000+pace*10+cBit(carded,0)+cBit(s.kind==.N64 && s.ultra.exact,1)+cBit(s.kind==.N64 && s.ultra.fastGpu,2)
+}
+priv fn recentCosts(log:FrameLog)->Vec<FrameCost> {
+ let v=Vec.new<FrameCost>()
+ for i in 0..log.count {v.push(log.rows[(log.first+i)%FRAME_CAP].clone())}
+ v
+}
+priv fn laterCost(t:FrameCost)->u64 {if t.interval>t.work {t.interval} else {t.work}}
+priv fn missed(t:FrameCost,budget:u64)->bool {t.interval>budget+budget/4}
+priv fn otherCost(t:FrameCost)->u64 {
+ let parts=t.core+t.audio+t.draw+t.swap+t.submit+t.save
+ if t.work>parts {t.work-parts} else {0}
+}
+priv fn longestCost(t:FrameCost)->str {
+ if t.interval>0 && t.work<t.interval/2 {return "between frames"}
+ let biggest=t.core
+ let stage="core"
+ if t.save>biggest {biggest=t.save;stage="rewind read/checkpoint"}
+ if t.submit>biggest {biggest=t.submit;stage="GPU submission"}
+ if t.audio>biggest {biggest=t.audio;stage="audio"}
+ if t.draw>biggest {biggest=t.draw;stage="presentation"}
+ if t.swap>biggest {biggest=t.swap;stage="swap"}
+ if otherCost(t)>biggest {stage="other player work"}
+ stage
+}
+priv struct FrameStats {
+ mean:u64=0,p95:u64=0,p99:u64=0,low:u64=0,worst:u64=0,late:u64=0,gaps:u64=0,
+ dry:u64=0,full:u64=0,core:u64=0,draw:u64=0,swap:u64=0,audio:u64=0,gpu:u64=0,queries:u64=0
+}
+priv fn durationStats(mut us:Vec<u64>)->FrameStats {
+ let n=us.len()
+ if n==0 {return FrameStats{}}
+ us.sort_by {a,b=>if a<b {.Less} else if a>b {.Greater} else {.Equal}}
+ let sum:u64=0;let slow:u64=0;let tail=(n+99)/100
+ for i in 0..n {sum+=us[i];if i>=n-tail {slow+=us[i]}}
+ FrameStats{mean:sum/n,p95:us[(95*n-1)/100],p99:us[(99*n-1)/100],worst:us[n-1],low:if slow==0 {0} else {1000000*tail/slow}}
+}
+priv fn frameStats(v:Vec<FrameCost>,budget:u64)->FrameStats {
+ let intervals=Vec.new<u64>()
+ for t in v {if t.interval!=0 {intervals.push(t.interval)}}
+ let r=durationStats(mut intervals)
+ for t in v {
+  r.core+=t.core;r.draw+=t.draw;r.swap+=t.swap;r.audio+=t.audio
+  if t.measured {r.gpu+=t.gpu;r.queries+=1}
+  if t.work>budget {r.late+=1}
+  if missed(t,budget) {r.gaps+=1}
+  if t.dry {r.dry+=1}
+  if t.full {r.full+=1}
+ }
+ let n=v.len()
+ if n>0 {r.core/=n;r.draw/=n;r.swap/=n;r.audio/=n}
+ if r.queries>0 {r.gpu/=r.queries}
+ r
+}
+priv fn logCost(mut log:FrameLog,t:FrameCost,budget:u64,mode:u64) {
+ if budget==0 {return}
+ if log.budget!=budget || log.mode!=mode {log=FrameLog{budget,mode}}
+ let row=t.clone()
+ if log.previous!=0 && row.at>log.previous {row.interval=row.at-log.previous}
+ else {row.interval=0;row.dry=false;row.full=false}
+ log.previous=row.at
+ if log.rows.is_empty() {log.rows=Vec.filled<FrameCost>(FRAME_CAP,FrameCost{})}
+ while log.count>0 && (log.count==FRAME_CAP || log.rows[log.first].at+10000000<row.at) {
+  log.first=(log.first+1)%FRAME_CAP;log.count-=1
+ }
+ log.rows[(log.first+log.count)%FRAME_CAP]=row.clone();log.count+=1
+ let cost=laterCost(row)
+ // Driver initialization or resuming from a dialog can cost seconds.
+ // Keep that sample in the CSV without masking later gameplay incidents.
+ if row.interval!=0 && (missed(row,budget) || row.work>budget || row.dry) && cost>log.peak {
+  log.peak=cost;log.incident=recentCosts(log)
+ }
+ if log.since==0 || row.at>=log.since+500000 {
+  log.since=row.at
+  let s=frameStats(recentCosts(log),budget)
+  log.summary="1% low ${s.low} FPS    P95 ${playerMs(s.p95)} ms    Late ${s.late}    Dry ${s.dry}"
+ }
+}
+priv fn traceRows(v:Vec<FrameCost>)->str {
+ let text="frame,gap_us,work_us,core_us,audio_us,draw_us,swap_us,submit_us,rewind_us,other_us,gpu_display_us,cpu_pct,dry,full,checkpoint\n"
+ for t in v {
+  let gpu=if t.measured {"${t.gpu}"} else {"NA"}
+  text.push("${t.frame},${t.interval},${t.work},${t.core},${t.audio},${t.draw},${t.swap},${t.submit},${t.save},${otherCost(t)},$gpu,${t.cpu},${t.dry},${t.full},${t.checkpoint}\n")
+ }
+ text
+}
+priv fn frameReport(log:FrameLog)->str {
+ if log.count==0 {return "No normal-speed frames sampled.\n"}
+ let v=recentCosts(log)
+ let r=frameStats(v,log.budget)
+ let gpu=if r.queries==0 {"unavailable"} else {"${r.gpu} us (${r.queries} queries)"}
+ let text="Frame history (${v.len()} samples, budget ${log.budget} us, ${log.mode/1000}x, ${log.mode%1000/10*25}% clock, display ${if log.mode%2==1 {"GL"} else {"CPU"}})\nFrame spacing us: mean ${r.mean}, p95 ${r.p95}, p99 ${r.p99}, worst ${r.worst}, 1% low ${r.low} FPS\nMean host us: core ${r.core}, audio ${r.audio}, draw ${r.draw}, swap ${r.swap}. GPU display (overlaps): $gpu\nOver budget ${r.late}, spacing >125% ${r.gaps}, audio drained ${r.dry}, queue full ${r.full}\n"
+ if !log.incident.is_empty() {
+  let t=log.incident[log.incident.len()-1].clone()
+  text.push("Peak incident at frame ${t.frame}, audio drained ${t.dry}, largest host interval ${longestCost(t)}, work ${t.work} us, gap ${t.interval} us\n")
+  if t.stamp!=v[v.len()-1].stamp {text.push("Lead-in to peak\n${traceRows(log.incident)}")}
+ }
+ text.push("Recent frames\n${traceRows(v)}")
+ text
+}
+
+// Present one bar per group, preserving even a single late frame.
+priv fn timingGraph(d:u64,log:FrameLog) needs {Win} {
+ let v=recentCosts(log)
+ label(d,590,242,19,0xffffff,"Frame spacing    /    last 10 seconds")
+ if v.is_empty() {label(d,590,307,16,0xaaaac1,"Play at normal speed to collect timings.");return}
+ let stats=frameStats(v,log.budget)
+ let bars=if v.len()>144 {144u64} else {v.len()}
+ for i in 0..bars {
+  let worst:u64=0;let dry=false
+  for j in i*v.len()/bars..(i+1)*v.len()/bars {
+   if v[j].interval>worst {worst=v[j].interval}
+   if v[j].dry {dry=true}
+  }
+  let h=if worst>=log.budget*3 {105} else {(worst*35/log.budget).to_i32()}
+  let x=590+(432*i/bars).to_i32()
+  let width=(432*(i+1)/bars-432*i/bars).to_i32()
+  if h>0 {box(d,x,395-h,width-1,h,0,if dry {0xff6483} else if worst>log.budget*5/4 {0xffaf64} else {0x64d9bd})}
+ }
+ box(d,590,360,432,1,0,0xeeeefa)
+ label(d,590,268,14,0xaaaac1,"Target ${playerMs(log.budget)} ms    Orange  Stutter    Pink  Audio dry")
+ label(d,590,410,16,0xffffff,"1% low ${stats.low} FPS     P95 ${playerMs(stats.p95)} ms     Max ${playerMs(stats.worst)} ms")
+ label(d,590,441,15,0xaaaac1,"Over budget ${stats.late}/${v.len()}      Stutters ${stats.gaps}      Audio dry ${stats.dry}")
+}
