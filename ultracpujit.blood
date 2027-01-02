@@ -48,7 +48,8 @@ priv const CS_RTAG:u64=184
 priv const CS_RBASE:u64=192
 priv const CS_WTAG:u64=200
 priv const CS_WBASE:u64=208
-priv const CS_LEN:u64=28
+priv const CS_MXCSR:u64=216
+priv const CS_LEN:u64=29
 
 @derive(Copy)
 priv struct CpuBlockInfo {p:u32=0,len:u8=0,hash:u64=0}
@@ -419,8 +420,8 @@ priv fn cpuOpOk(op:u64)->bool {
   let a=(op>>21)&31
   let f=op&63
   if a==0 || a==4 {return true}
-  if a==16 && (f==0 || f==1 || f==2 || f==5 || f==6 || f==7 || f==13 || f==33 || f==36 || f>=48) {return true}
-  if a==17 && (f==5 || f==6 || f==7 || f==32 || f>=48) {return true}
+  if a==16 && (f==0 || f==1 || f==2 || f==3 || f==4 || f==5 || f==6 || f==7 || f==13 || f==33 || f==36 || f>=48) {return true}
+  if a==17 && (f==0 || f==1 || f==2 || f==3 || f==4 || f==5 || f==6 || f==7 || f==13 || f==32 || f==36 || f>=48) {return true}
   if a==20 && (f==32 || f==33) {return true}
  }
  false
@@ -445,8 +446,15 @@ priv fn cpuOpExtraMax(op:u64)->u64 {
   if a==16 {
    if f==0 || f==1 {return 2}
    if f==2 || f==13 || f==36 {return 4}
+   if f==3 || f==4 {return 28}
   }
-  if a==17 && f==32 {return 1}
+  if a==17 {
+   if f==0 || f==1 {return 2}
+   if f==2 {return 7}
+   if f==3 || f==4 {return 57}
+   if f==13 || f==36 {return 4}
+   if f==32 {return 1}
+  }
   if a==20 && (f==32 || f==33) {return 4}
   if a==8 && ((op>>16)&2)!=0 {return 1}
   return 0
@@ -466,8 +474,8 @@ priv fn cpuOpCanFail(op:u64)->bool {
  if k==17 {
   let a=(op>>21)&31
   let f=op&63
-  if a==16 && (f==0 || f==1 || f==2 || f==5 || f==7 || f==13 || f==33 || f==36 || f>=48) {return true}
-  if a==17 && (f==5 || f==7 || f==32 || f>=48) {return true}
+  if a==16 && (f==0 || f==1 || f==2 || f==3 || f==4 || f==5 || f==7 || f==13 || f==33 || f==36 || f>=48) {return true}
+  if a==17 && (f==0 || f==1 || f==2 || f==3 || f==4 || f==5 || f==7 || f==13 || f==32 || f==36 || f>=48) {return true}
   if a==20 && f==32 {return true}
  }
  false
@@ -482,8 +490,15 @@ priv fn cpuOpOverlapMax(op:u64)->u64 {
   if a==16 {
    if f==0 || f==1 {return 2}
    if f==2 || f==13 || f==36 {return 4}
+   if f==3 || f==4 {return 28}
   }
-  if a==17 && f==32 {return 1}
+  if a==17 {
+   if f==0 || f==1 {return 2}
+   if f==2 {return 7}
+   if f==3 || f==4 {return 57}
+   if f==13 || f==36 {return 4}
+   if f==32 {return 1}
+  }
   if a==20 && (f==32 || f==33) {return 4}
  }
  0
@@ -1045,7 +1060,62 @@ priv fn emitCpuOp(mut b:Vec<u8>,blockAddr:u64,tlbR:u64,tlbW:u64,op:u64,fr:bool,m
     emitAddRbx(mut b,4)
     return
    }
-   // ADD.S (f=0), SUB.S (f=1), MUL.S (f=2), C.*.S (f>=48) — bit-exact fpQuick in SSE2!
+   if f==4 {
+    // SQRT.S fd, fs (RN mode, non-negative normal/zero single -> 1 or 28 extra cycles)
+    emitLoadR14(mut b,0,CS_FCR)
+    emit8(mut b,0xa8);emit8(mut b,3)
+    emitFailJcc(mut b,0x85,mut fixes,fx)
+    emit8(mut b,0x44);emit8(mut b,0x8b);if fsOff<128 {emit8(mut b,0x47);emit8(mut b,fsOff)} else {emit8(mut b,0x87);emit32(mut b,fsOff)} // r8d
+    emit8(mut b,0x45);emit8(mut b,0x85);emit8(mut b,0xc0) // test r8d, r8d
+    emitFailJcc(mut b,0x88,mut fixes,fx) // js fallback (negative or -0.0)
+    emit8(mut b,0x74);let pZ=b.len();emit8(mut b,0) // jz +0.0 ok
+    emit8(mut b,0x44);emit8(mut b,0x89);emit8(mut b,0xc0)
+    emit8(mut b,0x2d);emit32(mut b,0x00800000)
+    emit8(mut b,0x3d);emit32(mut b,0x7f000000)
+    emitFailJcc(mut b,0x83,mut fixes,fx)
+    b[pZ]=((b.len()-(pZ+1))&255).to_u8()
+    emit8(mut b,0x66);emit8(mut b,0x41);emit8(mut b,0x0f);emit8(mut b,0x6e);emit8(mut b,0xc0) // movd xmm0, r8d
+    emit8(mut b,0xf3);emit8(mut b,0x0f);emit8(mut b,0x5a);emit8(mut b,0xc0) // cvtss2sd xmm0, xmm0
+    emit8(mut b,0xf2);emit8(mut b,0x0f);emit8(mut b,0x51);emit8(mut b,0xd0) // sqrtsd xmm2, xmm0
+    emit8(mut b,0xf2);emit8(mut b,0x0f);emit8(mut b,0x5a);emit8(mut b,0xda) // cvtsd2ss xmm3, xmm2
+    emit8(mut b,0x66);emit8(mut b,0x41);emit8(mut b,0x0f);emit8(mut b,0x7e);emit8(mut b,0xda) // movd r10d, xmm3
+    emit8(mut b,0xf3);emit8(mut b,0x0f);emit8(mut b,0x5a);emit8(mut b,0xdb) // cvtss2sd xmm3, xmm3
+    emit8(mut b,0x31);emit8(mut b,0xc9)
+    emit8(mut b,0x66);emit8(mut b,0x0f);emit8(mut b,0x2e);emit8(mut b,0xda) // ucomisd xmm3, xmm2
+    emit8(mut b,0x0f);emit8(mut b,0x95);emit8(mut b,0xc1) // setne cl
+    emit8(mut b,0x85);emit8(mut b,0xc9)
+    emit8(mut b,0x75);let pInex=b.len();emit8(mut b,0)
+    emit8(mut b,0x66);emit8(mut b,0x0f);emit8(mut b,0x28);emit8(mut b,0xe2) // movapd xmm4, xmm2
+    emit8(mut b,0xf2);emit8(mut b,0x0f);emit8(mut b,0x59);emit8(mut b,0xe2) // mulsd xmm4, xmm2
+    emit8(mut b,0x66);emit8(mut b,0x0f);emit8(mut b,0x2e);emit8(mut b,0xe0) // ucomisd xmm4, xmm0
+    emit8(mut b,0x0f);emit8(mut b,0x95);emit8(mut b,0xc1) // setne cl
+    b[pInex]=((b.len()-(pInex+1))&255).to_u8()
+    emitLoadR14(mut b,0,CS_FCR)
+    emit8(mut b,0x85);emit8(mut b,0xc9)
+    emit8(mut b,0x74);let pNt=b.len();emit8(mut b,0)
+    emit8(mut b,0xa8);emit8(mut b,0x80)
+    emitFailJcc(mut b,0x85,mut fixes,fx)
+    b[pNt]=((b.len()-(pNt+1))&255).to_u8()
+    emit8(mut b,0x25);emit32(mut b,0xfffc0fff)
+    emit8(mut b,0x85);emit8(mut b,0xc9)
+    emit8(mut b,0x74);let pNb=b.len();emit8(mut b,0)
+    emit8(mut b,0x0d);emit32(mut b,0x1004)
+    b[pNb]=((b.len()-(pNb+1))&255).to_u8()
+    emitStoreR14(mut b,CS_FCR,0)
+    emit8(mut b,0x4c);emit8(mut b,0x89)
+    if fdOff<128 {emit8(mut b,0x57);emit8(mut b,fdOff)} else {emit8(mut b,0x97);emit32(mut b,fdOff)}
+    emit8(mut b,0x41);emit8(mut b,0xf7);emit8(mut b,0xc0);emit32(mut b,0x7f800000)
+    emit8(mut b,0x74);let pFast=b.len();emit8(mut b,0)
+    emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,28)
+    emitAddRbx(mut b,28)
+    emit8(mut b,0xeb);let pDone=b.len();emit8(mut b,0)
+    b[pFast]=((b.len()-(pFast+1))&255).to_u8()
+    emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,1)
+    emitAddRbx(mut b,1)
+    b[pDone]=((b.len()-(pDone+1))&255).to_u8()
+    return
+   }
+   // ADD.S (f=0), SUB.S (f=1), MUL.S (f=2), DIV.S (f=3), C.*.S (f>=48) — bit-exact fpQuick in SSE2!
    let ftOff=rt*8
    // Check rounding mode == 0 (RN)
    emitLoadR14(mut b,0,CS_FCR)
@@ -1062,14 +1132,15 @@ priv fn emitCpuOp(mut b:Vec<u8>,blockAddr:u64,tlbR:u64,tlbW:u64,op:u64,fr:bool,m
    emit8(mut b,0x3d);emit32(mut b,0x7f000000)
    emitFailJcc(mut b,0x83,mut fixes,fx)
    b[pOk1]=((b.len()-(pOk1+1))&255).to_u8()
-   // Check r9d normal or zero
+   // Check r9d normal (or zero when f != 3; DIV.S falls back on zero divisor!)
    emit8(mut b,0x44);emit8(mut b,0x89);emit8(mut b,0xc8) // mov eax, r9d
    emit8(mut b,0x25);emit32(mut b,0x7fffffff)
-   emit8(mut b,0x74);let pOk2=b.len();emit8(mut b,0)
+   let pOk2:u64=0
+   if f!=3 {emit8(mut b,0x74);pOk2=b.len();emit8(mut b,0)}
    emit8(mut b,0x2d);emit32(mut b,0x00800000)
    emit8(mut b,0x3d);emit32(mut b,0x7f000000)
    emitFailJcc(mut b,0x83,mut fixes,fx)
-   b[pOk2]=((b.len()-(pOk2+1))&255).to_u8()
+   if f!=3 {b[pOk2]=((b.len()-(pOk2+1))&255).to_u8()}
    // xmm0 = f64(r8d), xmm1 = f64(r9d)
    emit8(mut b,0x66);emit8(mut b,0x41);emit8(mut b,0x0f);emit8(mut b,0x6e);emit8(mut b,0xc0) // movd xmm0, r8d
    emit8(mut b,0xf3);emit8(mut b,0x0f);emit8(mut b,0x5a);emit8(mut b,0xc0) // cvtss2sd xmm0, xmm0
@@ -1097,10 +1168,10 @@ priv fn emitCpuOp(mut b:Vec<u8>,blockAddr:u64,tlbR:u64,tlbW:u64,op:u64,fr:bool,m
     return
    }
 
-   // ADD.S / SUB.S / MUL.S: xmm2 = xmm0 op xmm1
+   // ADD.S / SUB.S / MUL.S / DIV.S: xmm2 = xmm0 op xmm1
    emit8(mut b,0x66);emit8(mut b,0x0f);emit8(mut b,0x28);emit8(mut b,0xd0) // movapd xmm2, xmm0
    emit8(mut b,0xf2);emit8(mut b,0x0f)
-   emit8(mut b,if f==0 {0x58} else if f==1 {0x5c} else {0x59}) // addsd/subsd/mulsd xmm2, xmm1
+   emit8(mut b,if f==0 {0x58} else if f==1 {0x5c} else if f==2 {0x59} else {0x5e}) // addsd/subsd/mulsd/divsd xmm2, xmm1
    emit8(mut b,0xd1)
    // Check result range: size == 0 || (897 <= exp11 < 1150)
    emit8(mut b,0x66);emit8(mut b,0x48);emit8(mut b,0x0f);emit8(mut b,0x7e);emit8(mut b,0xd0) // movq rax, xmm2
@@ -1120,7 +1191,16 @@ priv fn emitCpuOp(mut b:Vec<u8>,blockAddr:u64,tlbR:u64,tlbW:u64,op:u64,fr:bool,m
    emit8(mut b,0x31);emit8(mut b,0xc9) // xor ecx, ecx
    emit8(mut b,0x66);emit8(mut b,0x0f);emit8(mut b,0x2e);emit8(mut b,0xda) // ucomisd xmm3, xmm2
    emit8(mut b,0x0f);emit8(mut b,0x95);emit8(mut b,0xc1) // setne cl
-   if f!=2 {
+   if f==3 {
+    // DIV.S exactness check when cl == 0: xmm2 * xmm1 != xmm0
+    emit8(mut b,0x85);emit8(mut b,0xc9)
+    emit8(mut b,0x75);let pInex=b.len();emit8(mut b,0)
+    emit8(mut b,0x66);emit8(mut b,0x0f);emit8(mut b,0x28);emit8(mut b,0xe2) // movapd xmm4, xmm2
+    emit8(mut b,0xf2);emit8(mut b,0x0f);emit8(mut b,0x59);emit8(mut b,0xe1) // mulsd xmm4, xmm1
+    emit8(mut b,0x66);emit8(mut b,0x0f);emit8(mut b,0x2e);emit8(mut b,0xe0) // ucomisd xmm4, xmm0
+    emit8(mut b,0x0f);emit8(mut b,0x95);emit8(mut b,0xc1) // setne cl
+    b[pInex]=((b.len()-(pInex+1))&255).to_u8()
+   } else if f!=2 {
     // TwoSum check when cl == 0: back = n - x; (x - (n - back)) + (z - back) != 0.0
     emit8(mut b,0x85);emit8(mut b,0xc9)
     emit8(mut b,0x75);let pInex=b.len();emit8(mut b,0)
@@ -1161,7 +1241,18 @@ priv fn emitCpuOp(mut b:Vec<u8>,blockAddr:u64,tlbR:u64,tlbW:u64,op:u64,fr:bool,m
    emit8(mut b,0x4c);emit8(mut b,0x89)
    if fdOff<128 {emit8(mut b,0x57);emit8(mut b,fdOff)} else {emit8(mut b,0x97);emit32(mut b,fdOff)}
    // Exact fpCost cycles into rbx (and store actual extra in r11d for overlap):
-   if f==2 {
+   if f==3 {
+    // DIV.S: 1 if (r8d&0x7f800000)==0 else 28
+    emit8(mut b,0x41);emit8(mut b,0xf7);emit8(mut b,0xc0);emit32(mut b,0x7f800000)
+    emit8(mut b,0x74);let pFast=b.len();emit8(mut b,0)
+    emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,28)
+    emitAddRbx(mut b,28)
+    emit8(mut b,0xeb);let pDoneCost=b.len();emit8(mut b,0)
+    b[pFast]=((b.len()-(pFast+1))&255).to_u8()
+    emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,1)
+    emitAddRbx(mut b,1)
+    b[pDoneCost]=((b.len()-(pDoneCost+1))&255).to_u8()
+   } else if f==2 {
     // 1 if (r8d&0x7fffff)==0 || (r9d&0x7fffff)==0 else 4
     emit8(mut b,0x41);emit8(mut b,0xf7);emit8(mut b,0xc0);emit32(mut b,0x7fffff)
     emit8(mut b,0x74);let pFast1=b.len();emit8(mut b,0)
@@ -1299,6 +1390,184 @@ priv fn emitCpuOp(mut b:Vec<u8>,blockAddr:u64,tlbR:u64,tlbW:u64,op:u64,fr:bool,m
     if fdOff<128 {emit8(mut b,0x57);emit8(mut b,fdOff)} else {emit8(mut b,0x97);emit32(mut b,fdOff)}
     emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,1) // r11d = 1
     emitAddRbx(mut b,1)
+    return
+   }
+   if f==13 || f==36 {
+    // TRUNC.W.D (f=13) / CVT.W.D (f=36): normal/zero f64 -> i32, 4 extra cycles
+    if f==36 {
+     emitLoadR14(mut b,0,CS_FCR)
+     emit8(mut b,0xa8);emit8(mut b,3)
+     emitFailJcc(mut b,0x85,mut fixes,fx)
+    }
+    emit8(mut b,0x48);emit8(mut b,0x8b);if fsOff<128 {emit8(mut b,0x47);emit8(mut b,fsOff)} else {emit8(mut b,0x87);emit32(mut b,fsOff)}
+    emit8(mut b,0x48);emit8(mut b,0x89);emit8(mut b,0xc2)
+    emit8(mut b,0x48);emit8(mut b,0xd1);emit8(mut b,0xe2)
+    emit8(mut b,0x74);let pZ=b.len();emit8(mut b,0)
+    emit8(mut b,0x48);emit8(mut b,0xc1);emit8(mut b,0xea);emit8(mut b,53)
+    emit8(mut b,0x83);emit8(mut b,0xea);emit8(mut b,1)
+    emit8(mut b,0x81);emit8(mut b,0xfa);emit32(mut b,2046)
+    emitFailJcc(mut b,0x83,mut fixes,fx)
+    b[pZ]=((b.len()-(pZ+1))&255).to_u8()
+    emit8(mut b,0x66);emit8(mut b,0x48);emit8(mut b,0x0f);emit8(mut b,0x6e);emit8(mut b,0xc0) // movq xmm0, rax
+    emit8(mut b,0xf2);emit8(mut b,0x44);emit8(mut b,0x0f);emit8(mut b,if f==13 {0x2c} else {0x2d});emit8(mut b,0xd0) // cvt(t)sd2si r10d, xmm0
+    emit8(mut b,0x41);emit8(mut b,0x81);emit8(mut b,0xfa);emit32(mut b,0x80000000)
+    emitFailJcc(mut b,0x84,mut fixes,fx)
+    emit8(mut b,0x31);emit8(mut b,0xc9)
+    emit8(mut b,0xf2);emit8(mut b,0x41);emit8(mut b,0x0f);emit8(mut b,0x2a);emit8(mut b,0xca) // cvtsi2sd xmm1, r10d
+    emit8(mut b,0x66);emit8(mut b,0x0f);emit8(mut b,0x2e);emit8(mut b,0xc8)
+    emit8(mut b,0x0f);emit8(mut b,0x95);emit8(mut b,0xc1)
+    emitLoadR14(mut b,0,CS_FCR)
+    emit8(mut b,0x85);emit8(mut b,0xc9)
+    emit8(mut b,0x74);let pNt=b.len();emit8(mut b,0)
+    emit8(mut b,0xa8);emit8(mut b,0x80)
+    emitFailJcc(mut b,0x85,mut fixes,fx)
+    b[pNt]=((b.len()-(pNt+1))&255).to_u8()
+    emit8(mut b,0x25);emit32(mut b,0xfffc0fff)
+    emit8(mut b,0x85);emit8(mut b,0xc9)
+    emit8(mut b,0x74);let pNb=b.len();emit8(mut b,0)
+    emit8(mut b,0x0d);emit32(mut b,0x1004)
+    b[pNb]=((b.len()-(pNb+1))&255).to_u8()
+    emitStoreR14(mut b,CS_FCR,0)
+    emit8(mut b,0x4d);emit8(mut b,0x63);emit8(mut b,0xd2)
+    emit8(mut b,0x4c);emit8(mut b,0x89)
+    if fdOff<128 {emit8(mut b,0x57);emit8(mut b,fdOff)} else {emit8(mut b,0x97);emit32(mut b,fdOff)}
+    emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,4)
+    emitAddRbx(mut b,4)
+    return
+   }
+   if f<=4 {
+    // ADD.D (0), SUB.D (1), MUL.D (2), DIV.D (3), SQRT.D (4) — RN mode, normal/zero f64, MXCSR exact PE!
+    emitLoadR14(mut b,0,CS_FCR)
+    emit8(mut b,0xa8);emit8(mut b,3)
+    emitFailJcc(mut b,0x85,mut fixes,fx)
+    emit8(mut b,0x4c);emit8(mut b,0x8b);if fsOff<128 {emit8(mut b,0x47);emit8(mut b,fsOff)} else {emit8(mut b,0x87);emit32(mut b,fsOff)} // r8 = fp[fs]
+    if f==4 {
+     // SQRT.D: reject negative / -0.0, allow +0.0 or normal
+     emit8(mut b,0x4d);emit8(mut b,0x85);emit8(mut b,0xc0) // test r8, r8
+     emitFailJcc(mut b,0x88,mut fixes,fx)
+     emit8(mut b,0x74);let pZ=b.len();emit8(mut b,0)
+     emit8(mut b,0x4c);emit8(mut b,0x89);emit8(mut b,0xc2)
+     emit8(mut b,0x48);emit8(mut b,0xc1);emit8(mut b,0xea);emit8(mut b,52)
+     emit8(mut b,0x83);emit8(mut b,0xea);emit8(mut b,1)
+     emit8(mut b,0x81);emit8(mut b,0xfa);emit32(mut b,2046)
+     emitFailJcc(mut b,0x83,mut fixes,fx)
+     b[pZ]=((b.len()-(pZ+1))&255).to_u8()
+    } else {
+     let ftOff=rt*8
+     emit8(mut b,0x4c);emit8(mut b,0x8b);if ftOff<128 {emit8(mut b,0x4f);emit8(mut b,ftOff)} else {emit8(mut b,0x8f);emit32(mut b,ftOff)} // r9 = fp[ft]
+     // Check r8 normal or zero
+     emit8(mut b,0x4c);emit8(mut b,0x89);emit8(mut b,0xc2)
+     emit8(mut b,0x48);emit8(mut b,0xd1);emit8(mut b,0xe2)
+     emit8(mut b,0x74);let pOk1=b.len();emit8(mut b,0)
+     emit8(mut b,0x48);emit8(mut b,0xc1);emit8(mut b,0xea);emit8(mut b,53)
+     emit8(mut b,0x83);emit8(mut b,0xea);emit8(mut b,1)
+     emit8(mut b,0x81);emit8(mut b,0xfa);emit32(mut b,2046)
+     emitFailJcc(mut b,0x83,mut fixes,fx)
+     b[pOk1]=((b.len()-(pOk1+1))&255).to_u8()
+     // Check r9 normal (or zero when f != 3)
+     emit8(mut b,0x4c);emit8(mut b,0x89);emit8(mut b,0xca)
+     emit8(mut b,0x48);emit8(mut b,0xd1);emit8(mut b,0xe2)
+     let pOk2:u64=0
+     if f!=3 {emit8(mut b,0x74);pOk2=b.len();emit8(mut b,0)}
+     emit8(mut b,0x48);emit8(mut b,0xc1);emit8(mut b,0xea);emit8(mut b,53)
+     emit8(mut b,0x83);emit8(mut b,0xea);emit8(mut b,1)
+     emit8(mut b,0x81);emit8(mut b,0xfa);emit32(mut b,2046)
+     emitFailJcc(mut b,0x83,mut fixes,fx)
+     if f!=3 {b[pOk2]=((b.len()-(pOk2+1))&255).to_u8()}
+     emit8(mut b,0x66);emit8(mut b,0x49);emit8(mut b,0x0f);emit8(mut b,0x6e);emit8(mut b,0xc9) // movq xmm1, r9
+    }
+    emit8(mut b,0x66);emit8(mut b,0x49);emit8(mut b,0x0f);emit8(mut b,0x6e);emit8(mut b,0xc0) // movq xmm0, r8
+    // Clear MXCSR sticky flags (bits 0..5), execute SSE2 double op, read MXCSR PE (bit 5)
+    emit8(mut b,0x41);emit8(mut b,0x0f);emit8(mut b,0xae);emit8(mut b,0x9e);emit32(mut b,CS_MXCSR) // stmxcsr [r14+CS_MXCSR]
+    emit8(mut b,0x41);emit8(mut b,0x83);emit8(mut b,0xa6);emit32(mut b,CS_MXCSR);emit8(mut b,0xc0) // and dword [r14+CS_MXCSR], ~0x3f
+    emit8(mut b,0x41);emit8(mut b,0x0f);emit8(mut b,0xae);emit8(mut b,0x96);emit32(mut b,CS_MXCSR) // ldmxcsr [r14+CS_MXCSR]
+    if f==4 {
+     emit8(mut b,0xf2);emit8(mut b,0x0f);emit8(mut b,0x51);emit8(mut b,0xd0) // sqrtsd xmm2, xmm0
+    } else {
+     emit8(mut b,0x66);emit8(mut b,0x0f);emit8(mut b,0x28);emit8(mut b,0xd0) // movapd xmm2, xmm0
+     emit8(mut b,0xf2);emit8(mut b,0x0f)
+     emit8(mut b,if f==0 {0x58} else if f==1 {0x5c} else if f==2 {0x59} else {0x5e}) // addsd/subsd/mulsd/divsd xmm2, xmm1
+     emit8(mut b,0xd1)
+    }
+    emit8(mut b,0x41);emit8(mut b,0x0f);emit8(mut b,0xae);emit8(mut b,0x9e);emit32(mut b,CS_MXCSR) // stmxcsr [r14+CS_MXCSR]
+    // Check result in r10 is zero or normal (1 <= exp11 <= 2046)
+    emit8(mut b,0x66);emit8(mut b,0x49);emit8(mut b,0x0f);emit8(mut b,0x7e);emit8(mut b,0xd2) // movq r10, xmm2
+    emit8(mut b,0x4c);emit8(mut b,0x89);emit8(mut b,0xd2) // mov rdx, r10
+    emit8(mut b,0x48);emit8(mut b,0xd1);emit8(mut b,0xe2)
+    emit8(mut b,0x74);let pResZ=b.len();emit8(mut b,0)
+    emit8(mut b,0x48);emit8(mut b,0xc1);emit8(mut b,0xea);emit8(mut b,53)
+    emit8(mut b,0x83);emit8(mut b,0xea);emit8(mut b,1)
+    emit8(mut b,0x81);emit8(mut b,0xfa);emit32(mut b,2046)
+    emitFailJcc(mut b,0x83,mut fixes,fx)
+    b[pResZ]=((b.len()-(pResZ+1))&255).to_u8()
+    // ecx = (MXCSR >> 5) & 1 (exact inexact flag)
+    emit8(mut b,0x41);emit8(mut b,0x8b);emit8(mut b,0x8e);emit32(mut b,CS_MXCSR)
+    emit8(mut b,0xc1);emit8(mut b,0xe9);emit8(mut b,5)
+    emit8(mut b,0x83);emit8(mut b,0xe1);emit8(mut b,1)
+    emitLoadR14(mut b,0,CS_FCR)
+    emit8(mut b,0x85);emit8(mut b,0xc9)
+    emit8(mut b,0x74);let pNt=b.len();emit8(mut b,0)
+    emit8(mut b,0xa8);emit8(mut b,0x80)
+    emitFailJcc(mut b,0x85,mut fixes,fx)
+    b[pNt]=((b.len()-(pNt+1))&255).to_u8()
+    emit8(mut b,0x25);emit32(mut b,0xfffc0fff)
+    emit8(mut b,0x85);emit8(mut b,0xc9)
+    emit8(mut b,0x74);let pNb=b.len();emit8(mut b,0)
+    emit8(mut b,0x0d);emit32(mut b,0x1004)
+    b[pNb]=((b.len()-(pNb+1))&255).to_u8()
+    emitStoreR14(mut b,CS_FCR,0)
+    emit8(mut b,0x4c);emit8(mut b,0x89)
+    if fdOff<128 {emit8(mut b,0x57);emit8(mut b,fdOff)} else {emit8(mut b,0x97);emit32(mut b,fdOff)}
+    // Exact fpCost cycles into rbx & r11d
+    if f==0 {
+     // ADD.D is always 2 extra cycles
+     emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,2)
+     emitAddRbx(mut b,2)
+    } else if f==1 {
+     // SUB.D: 1 if exp11(r8)==0 || exp11(r9)==0 else 2
+     emit8(mut b,0x48);emit8(mut b,0xb8);emit64(mut b,0x7ff0000000000000)
+     emit8(mut b,0x4c);emit8(mut b,0x85);emit8(mut b,0xc0) // test rax, r8
+     emit8(mut b,0x74);let pF1=b.len();emit8(mut b,0)
+     emit8(mut b,0x4c);emit8(mut b,0x85);emit8(mut b,0xc8) // test rax, r9
+     emit8(mut b,0x74);let pF2=b.len();emit8(mut b,0)
+     emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,2)
+     emitAddRbx(mut b,2)
+     emit8(mut b,0xeb);let pDc=b.len();emit8(mut b,0)
+     let atF=b.len()
+     b[pF1]=((atF-(pF1+1))&255).to_u8()
+     b[pF2]=((atF-(pF2+1))&255).to_u8()
+     emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,1)
+     emitAddRbx(mut b,1)
+     b[pDc]=((b.len()-(pDc+1))&255).to_u8()
+    } else if f==2 {
+     // MUL.D: 1 if (r8&0xfffffffffffff)==0 || (r9&0xfffffffffffff)==0 else 7
+     emit8(mut b,0x48);emit8(mut b,0xb8);emit64(mut b,0x000fffffffffffff)
+     emit8(mut b,0x4c);emit8(mut b,0x85);emit8(mut b,0xc0)
+     emit8(mut b,0x74);let pF1=b.len();emit8(mut b,0)
+     emit8(mut b,0x4c);emit8(mut b,0x85);emit8(mut b,0xc8)
+     emit8(mut b,0x74);let pF2=b.len();emit8(mut b,0)
+     emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,7)
+     emitAddRbx(mut b,7)
+     emit8(mut b,0xeb);let pDc=b.len();emit8(mut b,0)
+     let atF=b.len()
+     b[pF1]=((atF-(pF1+1))&255).to_u8()
+     b[pF2]=((atF-(pF2+1))&255).to_u8()
+     emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,1)
+     emitAddRbx(mut b,1)
+     b[pDc]=((b.len()-(pDc+1))&255).to_u8()
+    } else {
+     // DIV.D / SQRT.D: 1 if exp11(r8)==0 else 57
+     emit8(mut b,0x48);emit8(mut b,0xb8);emit64(mut b,0x7ff0000000000000)
+     emit8(mut b,0x4c);emit8(mut b,0x85);emit8(mut b,0xc0)
+     emit8(mut b,0x74);let pF1=b.len();emit8(mut b,0)
+     emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,57)
+     emitAddRbx(mut b,57)
+     emit8(mut b,0xeb);let pDc=b.len();emit8(mut b,0)
+     b[pF1]=((b.len()-(pF1+1))&255).to_u8()
+     emit8(mut b,0x41);emit8(mut b,0xbb);emit32(mut b,1)
+     emitAddRbx(mut b,1)
+     b[pDc]=((b.len()-(pDc+1))&255).to_u8()
+    }
     return
    }
   }
@@ -2225,5 +2494,71 @@ test "VR4300 JIT: DIV, DIVU, ABS.D, NEG.D, C.LT.D, and CVT.D.W match uRun bit-fo
   for i in 0..prog.len() {upoke(mut a,0x4000+4*i,prog[i])}
   let ran=cpuParityCheck(a,[192,192,192,192,192,192,192,192,192,192])
   assert ran>=100
+ }}
+}
+
+test "VR4300 JIT: ADD.D, SUB.D, MUL.D, DIV.S/D, SQRT.S/D, TRUNC.W.D, and CVT.W.D match uRun bit-for-bit" {
+ provide {std.Unsafe} {provide {Jit} {
+  for frMode in [0u64,0x04000000] {
+   let a=costCpu([])
+   a.cp[12]|=0x20000000|frMode
+   // Single-precision values at 0x80010000: 9.0f, 3.0f, 2.0f, 0.0f
+   upoke(mut a,0x10000,0x41100000) // 9.0f
+   upoke(mut a,0x10004,0x40400000) // 3.0f
+   upoke(mut a,0x10008,0x40000000) // 2.0f
+   upoke(mut a,0x1000c,0x00000000) // 0.0f
+   // Double-precision values at 0x80010010 (big-endian 64-bit):
+   // 7.5 (0x401e0000_00000000), 3.0 (0x40080000_00000000), 0.3 (0x3fd33333_33333333)
+   upoke(mut a,0x10010,0x401e0000);upoke(mut a,0x10014,0x00000000)
+   upoke(mut a,0x10018,0x40080000);upoke(mut a,0x1001c,0x00000000)
+   upoke(mut a,0x10020,0x3fd33333);upoke(mut a,0x10024,0x33333333)
+   // Program at 0x80004000:
+   //   LUI r1, 0x8001
+   //   ADDIU r2, r0, 6
+   // loop (0x80004008):
+   //   LWC1 f2, 0(r1)      ; 9.0f
+   //   LWC1 f4, 4(r1)      ; 3.0f
+   //   LWC1 f6, 8(r1)      ; 2.0f
+   //   LWC1 f8, 12(r1)     ; 0.0f
+   //   DIV.S f10, f2, f4   ; 9/3 = 3.0f exact (28 cycles)
+   //   DIV.S f12, f4, f6   ; 3/2 = 1.5f exact (28 cycles)
+   //   DIV.S f12, f6, f4   ; 2/3 inexact (28 cycles)
+   //   DIV.S f14, f8, f4   ; 0/3 = 0.0f short path (1 cycle)
+   //   SQRT.S f14, f2      ; sqrt(9) = 3.0f exact (28 cycles)
+   //   SQRT.S f14, f6      ; sqrt(2) inexact (28 cycles)
+   //   SQRT.S f14, f8      ; sqrt(0) short path (1 cycle)
+   //   LDC1 f16, 16(r1)    ; 7.5d
+   //   LDC1 f18, 24(r1)    ; 3.0d
+   //   LDC1 f20, 32(r1)    ; 0.3d
+   //   ADD.D f22, f16, f20 ; 7.5 + 0.3 inexact (2 cycles)
+   //   SUB.D f24, f22, f18 ; (7.8 - 3.0) (2 cycles)
+   //   MUL.D f26, f24, f20 ; inexact mul (7 cycles)
+   //   MUL.D f28, f16, f18 ; 7.5 * 3.0 (7 cycles)
+   //   DIV.D f28, f16, f18 ; 7.5 / 3.0 = 2.5 exact (57 cycles)
+   //   DIV.D f28, f18, f20 ; 3.0 / 0.3 inexact (57 cycles)
+   //   SQRT.D f30, f16     ; sqrt(7.5) inexact (57 cycles)
+   //   TRUNC.W.D f10, f22  ; trunc(7.8) = 7 (4 cycles)
+   //   CVT.W.D f12, f22    ; round(7.8) = 8 (4 cycles)
+   //   ADDIU r2, r2, -1
+   //   BNE r2, r0, loop    ; back to 0x80004008 (-24 -> 0xffe8)
+   //   NOP
+   //   BEQ r0, r0, -1
+   //   NOP
+   let prog:Vec<u64> = [
+    0x3c018001,0x2402000c,
+    0xc4220000,0xc4240004,0xc4260008,0xc428000c,
+    0x46041283,0x46062303,0x46043303,0x46044383,
+    0x46001384,0x46003384,0x46004384,
+    0xd4300010,0xd4320018,0xd4340020,
+    0x46348580,0x4632b601,0x4634c682,0x46328702,
+    0x46328703,0x46349703,0x46208784,
+    0x4620b28d,0x4620b324,
+    0x2442ffff,0x1440ffe8,0,
+    0x1000ffff,0
+   ]
+   for i in 0..prog.len() {upoke(mut a,0x4000+4*i,prog[i])}
+   let ran=cpuParityCheck(a,[1024,1024,1024,1024,1024,1024,1024,1024])
+   assert ran>=100
+  }
  }}
 }
