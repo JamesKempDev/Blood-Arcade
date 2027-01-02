@@ -531,7 +531,24 @@ priv fn catchSub(mut g:Mega,late:u64) {
  swapCpu(mut g)
  while g.ticks<goal {
   let stop=if goal>g.ticks+400 {g.ticks+400} else {goal}
-  if g.cd.running && !g.cd.wanted {while g.ticks<stop {step68(mut g)}} else {g.ticks=stop}
+  if g.cd.running && !g.cd.wanted {
+   if g.pace>4 {
+    while g.ticks<stop {
+     let before=g.ticks
+     step68(mut g)
+     if g.ticks>before {
+      let raw=g.ticks-before
+      if raw<=200 {
+       let total=raw*4+g.cdSpare
+       let scaled=total/g.pace
+       g.cdSpare=total%g.pace
+       g.ticks=before+if scaled==0 {1} else {scaled}
+       if g.cd.watchAt>g.ticks {g.cd.watchAt=g.ticks}
+      }
+     }
+    }
+   } else {while g.ticks<stop {step68(mut g)}}
+  } else {g.ticks=stop}
   cdEvents(mut g)
  }
  swapCpu(mut g)

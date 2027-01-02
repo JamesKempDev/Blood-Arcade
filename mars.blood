@@ -19,7 +19,13 @@ pub struct Mars {
  soundMode:u64=0, cycle:u64=0, left:Vec<u16> = [], right:Vec<u16> = [], nowL:u64=0, nowR:u64=0, nextAt:u64=0, soundLeft:u64=0, heard:bool=false
 }
 pub fn isMars(rom:Vec<u8>)->bool {
- rom.len()>0x400 && rom[0x3c0]==77 && rom[0x3c1]==65 && rom[0x3c2]==82 && rom[0x3c3]==83
+ let data=if copied(rom) {plainMega(rom.slice(0,16896))} else {rom}
+ if data.len()<=0x400 {return false}
+ if data[0x3c0]==77 && data[0x3c1]==65 && data[0x3c2]==82 && data[0x3c3]==83 {return true}
+ for i in 0x100..0x10e {
+  if data[i]==51 && data[i+1]==50 && data[i+2]==88 {return true}
+ }
+ false
 }
 pub fn startMars(mut m:Mars,pal:bool) {
  m=Mars{there:true,sdram:Vec.filled<u16>(131072,0),frame:Vec.filled<u16>(131072,0),colors:Vec.filled<u16>(256,0),screen:Vec.filled<u16>(76800,0),
@@ -267,8 +273,31 @@ pub fn marsCatch(mut g:Mega) {
  while g.master.ticks<goal || g.slave.ticks<goal {
   let least=if g.master.ticks<g.slave.ticks {g.master.ticks} else {g.slave.ticks}
   let stop=if goal>least+64 {least+64} else {goal}
-  runSh2(mut g.master,mut g.mars,g.side.fixed.rom,stop)
-  runSh2(mut g.slave,mut g.mars,g.side.fixed.rom,stop)
+  if g.pace>4 {
+   if g.master.ticks<stop {
+    let m0=g.master.ticks
+    let extra=(stop-m0)*g.pace/4
+    runSh2(mut g.master,mut g.mars,g.side.fixed.rom,m0+extra)
+    g.master.ticks=stop
+    if g.master.freeAt>stop {g.master.freeAt=stop}
+    if g.master.guardAt>stop {g.master.guardAt=stop}
+    if g.master.due>stop {g.master.due=stop}
+    if g.master.ready>stop+39 {g.master.ready=stop+39}
+   }
+   if g.slave.ticks<stop {
+    let s0=g.slave.ticks
+    let extra=(stop-s0)*g.pace/4
+    runSh2(mut g.slave,mut g.mars,g.side.fixed.rom,s0+extra)
+    g.slave.ticks=stop
+    if g.slave.freeAt>stop {g.slave.freeAt=stop}
+    if g.slave.guardAt>stop {g.slave.guardAt=stop}
+    if g.slave.due>stop {g.slave.due=stop}
+    if g.slave.ready>stop+39 {g.slave.ready=stop+39}
+   }
+  } else {
+   runSh2(mut g.master,mut g.mars,g.side.fixed.rom,stop)
+   runSh2(mut g.slave,mut g.mars,g.side.fixed.rom,stop)
+  }
  }
  if g.mars.nextAt<=goal {marsSound(mut g,goal)}
 }

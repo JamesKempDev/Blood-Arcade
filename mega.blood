@@ -8,6 +8,7 @@ pub struct Mega {
  ram:Vec<u8> = [], sram:Vec<u8> = [], serial:Serial=Serial{}, three:bool=false, gun:Gun=Gun{}, from:u64=0, sramOn:bool=false, banks:Vec<u64> = [], size:u64=0,
  // Time in processor cycles. Everything else is timed from it.
  ticks:u64=0, flat:bool=false, held:bool=false, reset:bool=true,
+ fine:u64=1, pace:u64=4, spare:u64=0, cdSpare:u64=0,
  pad:u64=0, pad2:u64=0, lines:Vec<Port68> = [],
  abroad:bool=true, done:bool=false, bad:bool=false, battery:bool=false, changed:bool=false, name:str=""
 }
@@ -16,7 +17,7 @@ pub struct Mega {
 pub struct Port68 {data:u64=0, drive:u64=0, high:bool=true, turn:u64=0, last:u64=0}
 // Left out of snapshots.
 @derive(std.Json)
-pub struct MegaParts {sound:SoundTables=SoundTables{}, cart:NeoCart=NeoCart{}, strips:Strips=Strips{}, rgb:Vec<u32> = [], pixels:Vec<u32> = []}
+pub struct MegaParts {sound:SoundTables=SoundTables{}, cart:NeoCart=NeoCart{}, strips:Strips=Strips{}, rgb:Vec<u32> = [], pixels:Vec<u32> = [], mid:Vec<u32> = [], wide:Vec<u32> = []}
 
 // Copier files hold a small header, then the odd and even bytes of every
 // 16 KB apart from each other.
@@ -454,7 +455,20 @@ pub fn megaFrame(mut g:Mega) {
  if g.gun.trigger>0 {g.gun.trigger-=1}
  let stop=g.ticks+400000
  while !g.done && g.ticks<stop {
-  step68(mut g)
+  if g.pace>4 {
+   let before=g.ticks
+   step68(mut g)
+   if g.ticks>before {
+    let raw=g.ticks-before
+    if raw<=200 {
+     let total=raw*4+g.spare
+     let scaled=total/g.pace
+     g.spare=total%g.pace
+     g.ticks=before+if scaled==0 {1} else {scaled}
+     for i in 0..g.lines.len() {if g.lines[i].last>g.ticks {g.lines[i].last=g.ticks}}
+    }
+   }
+  } else {step68(mut g)}
   mdpRun(mut g)
   megaCatch(mut g)
  }

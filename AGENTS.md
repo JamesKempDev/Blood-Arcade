@@ -2,11 +2,13 @@
 
 This file is a short handoff. **CLAUDE.md is the full one**: it has the source map and notes on every release. Despite its name it applies to any assistant. Read its first four sections, then the section of the system you are about to change. README.md describes the app for its user.
 
-## 0.22.2 Saturn HD quad crack fix & HD VDP2 speedups
+## 0.22.3 Mega Drive / 32X / Mega-CD upscaling, clock boost & 32X detection
 
-Fixes distant road quad cracks at 2×–4× and speeds up HD VDP2 compositing (`fix/saturn-hd-cracks-vdp2`): `shapeHd` expands opaque `kind 2..4` max-X/max-Y vertices by `+(scale - 1)` so 1×-adjacent quads meet without cracks on both CPU and GPU paths; `turned2Hd` adds a `mode == 0` fast path with sub-pixel texel caching, and `finish2Hd` fast-paths when color calculation and color offset are off (`sathd.blood`, `satcardtest.blood`). Passed `blood check --all-errors`, `blood lint` (0 findings), 481/481 Windows release tests, `--sat-card-check` (18 scenes, 0 skipped, 0 differing pixels), and 16/16 demos (`0 need review`). User-tested on Sega Rally (4× + 200%): locked 50.0 FPS, CPU 266% → 140%, core 13.01 ms → 10.02 ms, HD VDP2 4.58 ms → 2.87 ms. See the end of CLAUDE.md.
+Adds 100% Blood 2×–4× edge-aware Scale2x/3x/4x upscaling (`F4 → Resolution`, `megahd.blood`), 100%–300% CPU clock boost (`F7 → Console speed`) across Mega Drive 68000, Mega-CD Sub-68000, and 32X dual SH-2s (`mega.blood`, `cd.blood`, `mars.blood`, `megastate.blood`, `setup.blood`, `discmenu.blood`, `main.blood`, `session.blood`, `diagnostics.blood`), and fixes 32X ROM detection for SMD-interleaved / `"SEGA 32X"` headers and `.32x` extensions (Star Wars Arcade). Passed `blood check --all-errors`, `blood lint` (0 findings), 485/485 Windows release tests, and 16/16 demos (`0 need review`). User-confirmed on Star Wars Arcade (32X). See the end of CLAUDE.md.
 
 ## Previous releases
+
+- 0.22.2 (`fix/saturn-hd-cracks-vdp2`): Fixes distant road quad cracks at 2×–4× (`shapeHd` expanding opaque `kind 2..4` max-X/max-Y vertices by `+(scale - 1)`) and speeds up HD VDP2 compositing (`turned2Hd` `mode == 0` fast path with sub-pixel texel caching, `finish2Hd` fast path when color calc/offset are off; `sathd.blood`, `satcardtest.blood`). Passed 481/481 release tests, `--sat-card-check` (18 scenes, 0 skipped, 0 differing pixels), and 16/16 demos. User-tested on Sega Rally (4× + 200%): locked 50.0 FPS, CPU 266% → 140%, core 13.01 ms → 10.02 ms, HD VDP2 4.58 ms → 2.87 ms.
 
 - 0.22.1 (`fix/n64-jit-overlay-inval`): N64 VR4300 JIT overlay invalidation (`uFillCode` recording into 256-entry `UFetch.invalLines`, `cpuSyncCode` before `uGive`) and zero-stall 4× GPU present (`choosePainter` clearing `u.card.off` once `u.raw.loaded` is true, `CARD_SHOW` writing directly to the display texture via OpenGL 4.3 `imageStore`, 128-slot `Painter.uploads` ring, `GL_DYNAMIC_COPY` screen storage, and `paintFetch` restricted to menu/save/pause shortcuts). Passed 481/481 release tests, `--card-check` (0 differing dots), and 16/16 demos. User-confirmed on Banjo-Kazooie and GoldenEye 007.
 
