@@ -1,5 +1,23 @@
 namespace orbit
 priv extern service Win {
+ // Raw Input ABI on Win64. Only joystick and gamepad collections are registered.
+ fn rawRegister(@ptr devices:[u64],count:u32,size:u32)->i32 = "RegisterRawInputDevices"
+ fn rawDevices(@ptr mut devices:[u64],@ptr mut count:[u32],size:u32)->u32 = "GetRawInputDeviceList"
+ fn rawInfo(h:u64,cmd:u32,@ptr mut data:[u32],@ptr mut count:[u32])->u32 = "GetRawInputDeviceInfoW"
+ fn rawName(h:u64,cmd:u32,@ptr mut data:[u16],@ptr mut count:[u32])->u32 = "GetRawInputDeviceInfoW"
+ fn rawPrep(h:u64,cmd:u32,@ptr mut data:[u8],@ptr mut count:[u32])->u32 = "GetRawInputDeviceInfoW"
+ fn rawData(h:u64,cmd:u32,@ptr mut data:[u8],@ptr mut count:[u32],header:u32)->u32 = "GetRawInputData"
+ fn hidCaps(@ptr prep:[u8],@ptr mut caps:[u16])->i32 = "HidP_GetCaps"
+ fn hidValues(kind:u32,@ptr mut values:[u32],@ptr mut count:[u16],@ptr prep:[u8])->i32 = "HidP_GetValueCaps"
+ fn hidValue(kind:u32,page:u16,link:u16,usage:u16,@ptr mut value:[u32],@ptr prep:[u8],@ptr report:[u8],len:u32)->i32 = "HidP_GetUsageValue"
+ fn hidButtons(kind:u32,page:u16,link:u16,@ptr mut list:[u16],@ptr mut count:[u32],@ptr prep:[u8],@ptr report:[u8],len:u32)->i32 = "HidP_GetUsages"
+ fn openPad(@ptr path:[u16],access:u32,share:u32,sa:u64,how:u32,flags:u32,template:u64)->u64 = "CreateFileW"
+ fn padFeature(h:u64,@ptr mut data:[u8],len:u32)->i32 = "HidD_GetFeature"
+ fn writePad(h:u64,@ptr data:[u8],len:u32,@ptr mut written:[u32],@ptr mut op:[u64])->i32 = "WriteFile"
+ fn finishPad(h:u64,@ptr mut op:[u64],@ptr mut written:[u32],wait:i32)->i32 = "GetOverlappedResult"
+ fn cancelPad(h:u64,@ptr mut op:[u64])->i32 = "CancelIoEx"
+ fn padEvent(sa:u64,manual:i32,start:i32,name:u64)->u64 = "CreateEventW"
+ fn padError()->u32 = "GetLastError"
  fn precision(@ptr mut ticks:[u64])->i32 = "QueryPerformanceCounter"
  fn frequency(@ptr mut ticks:[u64])->i32 = "QueryPerformanceFrequency"
  fn processId()->u32 = "GetCurrentProcessId"
@@ -91,6 +109,8 @@ priv fn down(k:i32)->bool needs {Win} { (Win.key(k)&32768)!=0 }
 @derive(std.Json)
 priv struct Record {key:str, name:str, cloud:str="", system:str="", played:u64=0, touched:u64=0}
 priv struct App {
+ seats:Vec<PadSeat> = [PadSeat{},PadSeat{},PadSeat{},PadSeat{}],personal:Vec<PadLayout> = [],options:Vec<PadOption> = [],
+ padView:u64=0,padSystem:str="Game Boy",pulse:u64=0,pulseEnd:u64=0,
  lab:Lab=Lab{},
  graphics:bool=false,setup:bool=false,sharp:i32=4,floors:bool=true,steady:bool=true,rumble:bool=true,nes:Setup=Setup{},setups:Vec<Setup> = [],pads:Vec<PadChoice> = [],extras:Vec<Extra> = [],wanted:Wanted=Wanted{},setupChanged:bool=false,swapPads:bool=false,fx:Effects=Effects{},display:Display=Display{},settings:bool=false,full:bool=false,card:bool=true,cardName:str="",
  shelf:Shelf=Shelf{},rewinding:bool=false,rewindWait:u64=0,
@@ -506,7 +526,10 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
   if hover!=a.hover {a.hover=hover;a.anim=0} else if a.anim<4 {a.anim+=1}
  }
  label(d,x,h-48,14,0x979aaf,if a.padded {
-  if a.details {"A   Play     X   Restart     Y   Favorite     Start   Rename     Back   Collections     L3   Hide     B   Back"} else {"A   Play     X   Details     Y   Favorite     LB / RB   Section     LT / RT   Page     Start   Search     Back   Show"}
+  let model=a.seats[0].kind
+  let face="${deviceButton(model,PAD_A)}  Play    ${deviceButton(model,PAD_X)}  ${if a.details {"Restart"} else {"Details"}}    ${deviceButton(model,PAD_Y)}  Favorite"
+  if a.details {"$face    ${deviceButton(model,PAD_START)}  Rename    ${deviceButton(model,PAD_BACK)}  Collections    ${deviceButton(model,PAD_B)}  Back"}
+  else {"$face    ${deviceButton(model,PAD_START)}  Search    ${deviceButton(model,PAD_BACK)}  Show    F6  Controls"}
  } else if a.details {"Enter   Play       F   Favorite       F2   Rename       C   Collections       H   Hide       Esc   Back"} else {"Enter   Play       F   Favorite       Tab   Switch section       /   Search       F6   Controls"})
  label(d,x+w-90,h-48,14,0xa9aabd,"Page ${a.page+1} / $count")
  -1
@@ -666,7 +689,7 @@ priv fn scan(mut a:App,now:u64) needs {std.sys.Fs} fails {std.sys.IoError} {
 }
 // The strength of the two motors, as Windows wants them in one number.
 priv fn shake(p:PsPad)->u32 {(p.large.to_u32()*257)|(if p.small!=0 {0xffff0000} else {0})}
-priv fn prefs(a:App)->str {"${a.pal}\n${swapLine(a.profiles)}\n${a.fav}\n${a.recent}\n${a.volume}\n${a.display.scale}\n${a.display.overlay}\n${a.display.boost}\n${a.display.rewind}\n${a.fx.grid}\n${a.fx.ghost}\n${a.fx.correction}\n${a.turboHalf}\n${mappings(a.profiles)}SwapPads=${a.swapPads}\nQuickStart=${a.quickStart}\nDiscBios=${a.discBios}\nFastDiscs=${a.fastDiscs}\nPsBios=${a.psBios}\nSatBios=${a.satBios}\nCardBios=${a.cardBios}\nGraphicsCard=${a.card}\nTvLook=${a.fx.tube}\nSharp3d=${a.sharp}\nSteady3d=${a.steady}\nSharpFloors=${a.floors}\nVibration=${a.rumble}\n"}
+priv fn prefs(a:App)->str {"${a.pal}\n${swapLine(a.profiles)}\n${a.fav}\n${a.recent}\n${a.volume}\n${a.display.scale}\n${a.display.overlay}\n${a.display.boost}\n${a.display.rewind}\n${a.fx.grid}\n${a.fx.ghost}\n${a.fx.correction}\n${a.turboHalf}\n${mappings(a.profiles)}${devicePrefs(a)}SwapPads=${a.swapPads}\nQuickStart=${a.quickStart}\nDiscBios=${a.discBios}\nFastDiscs=${a.fastDiscs}\nPsBios=${a.psBios}\nSatBios=${a.satBios}\nCardBios=${a.cardBios}\nGraphicsCard=${a.card}\nTvLook=${a.fx.tube}\nSharp3d=${a.sharp}\nSteady3d=${a.steady}\nSharpFloors=${a.floors}\nVibration=${a.rumble}\n"}
 priv fn mappings(all:Vec<Profile>)->str {
  let text=""
  for p in all {text.push("${profileLine(p)}\n")}
@@ -781,7 +804,7 @@ priv fn graphicsPanel(mut a:App,m:Session,p:Pen) needs {Win} {
  } else if !tv && m.kind!=.N64 {
   label(d,760,337,15,0xb5b6d0,"LCD softens contrast and saturation.")
  }
- label(d,760,384+low,16,0x86e9d1,if a.padded {"Pause, then hold X for the original."} else {"Hold C to see the original."})
+ label(d,760,384+low,16,0x86e9d1,if a.padded {"Pause, then hold ${deviceButton(a.seats[0].kind,PAD_X)}."} else {"Hold C to see the original."})
  if !station && m.kind!=.N64 && m.kind!=.Sat {
   label(d,760,413,15,0xb5b6d0,"The grid appears at 3x scale or larger.")
   label(d,760,438,15,0xb5b6d0,"F2 opens display and speed settings.")
@@ -860,6 +883,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  if !args.is_empty() && args[0]=="--window64" {window64(args)?;return}
  if !args.is_empty() && args[0]=="--bench64" {bench64(args)?;return}
  if !args.is_empty() && args[0]=="--accuracy64" {accuracy64(args)?;return}
+ if !args.is_empty() && args[0]=="--controller-check" {controllerCheck()?;return}
  if !args.is_empty() && args[0]=="--sat-card-check" {satCardCheck()?;return}
  if !args.is_empty() && args[0]=="--card-check" {cardCheck()?;return}
  if !args.is_empty() && args[0]=="--native-check" {nativeCheck(args)?;return}
@@ -885,6 +909,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  a.pads=readPads()
  a.extras=readExtras()
  a.profiles=loadProfiles(cfg,cfg.len()>=3 && cfg[1]=="true")
+ loadPadPrefs(mut a,cfg)
  if cfg.len()>12 {for i in 2..5 {if cfg[12]=="$i" {a.turboHalf=i}}}
  if cfg.len()>=3 {
   for i in 0..7 {if cfg[0]=="$i" {a.pal=i.to_i32()}}
@@ -904,7 +929,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.14  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.22.0  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -918,7 +943,9 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  Win.mode(d,1)
  let msg=Vec.filled<u64>(6,0)
  let xy=Vec.filled<i32>(2,0)
- let pad=Vec.filled<u32>(4,0)
+ let hub=PadHub{}
+ startPads(mut hub,h)
+ defer stopPads(mut hub)
  let machine=Session{}
  defer jitDrop(mut machine.spJit)
  defer sh2JitDrop(mut machine.sh2Jit)
@@ -928,11 +955,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  let savedAt=Win.tick()
  let rtcAt=savedAt
  let last=""
- let prev:u32=0
- let prev2:u32=0
- let askPad:u64=0
- let shook:Vec<u32> = [0,0]
- defer {if shook[0]!=0 {let _=Win.buzz(0,[0])};if shook[1]!=0 {let _=Win.buzz(1,[0])}}
+
  let away=false
  let hz=frequency()
  let painted=""
@@ -949,6 +972,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
   a.typed=""
   while Win.peek(mut msg,0,0,0,1)!=0 {
    let code=msg[1]&0xffffffff
+   if code==0xfe || code==0xff {padMessage(mut hub,msg)}
    if code==15 || code==5 || code==126 {painted=""}
    if code==522 && a.active<0 {key=if (msg[2]&0x80000000)!=0 {34} else {33}}
    if code==513 && msg[0]==h {
@@ -1031,28 +1055,11 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
   if library || large {painted=""}
   let refresh=true
   let focus=Win.focus()==h
-  let hears=focus && Win.pad(0,mut pad)==0
-  let buttons=if hears {padButtons(pad,prev)} else {0}
-  let hands=buttons
-  if machine.kind==.N64 {machine.ultra.stick=0;machine.ultra.stick2=0}
-  if hears {
-   let side:u64=if a.swapPads {1} else {0}
-   setSticks(mut machine,side,pad)
-   if wantsSticks(machine,side) {hands=(hands&0xfffffff0)|(pad[1]&15)}
-  }
-  let edge=buttons & (prev^0xffffffff)
-  prev=buttons
-  // Windows is slow to answer for an empty slot, so ask that one rarely.
-  let buttons2:u32=0
-  if focus && a.active>=0 && television(machine) && Win.tick()>=askPad {
-   if Win.pad(1,mut pad)==0 {
-    buttons2=padButtons(pad,prev2)
-    prev2=buttons2
-    let side:u64=if a.swapPads {0} else {1}
-    setSticks(mut machine,side,pad)
-    if wantsSticks(machine,side) {buttons2=(buttons2&0xfffffff0)|(pad[1]&15)}
-   } else {askPad=Win.tick()+2000;prev2=0}
-  } else {prev2=0}
+  pollHostPads(mut a,mut hub,mut machine,focus,Win.tick())
+  let buttons=a.seats[0].buttons
+  let hands=a.seats[0].game
+  let edge=a.seats[0].edge
+  let buttons2=a.seats[1].game
   // Buttons that closed a menu stay out of the game until released.
   a.mute&=buttons
   if modal || library || a.paused {
@@ -1321,11 +1328,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
    }
   }
   // Vibration stops whenever the game does.
-  let shaking= !library && !modal && a.active>=0 && focus && !a.paused && !a.rewinding && a.rumble && machine.system=="PlayStation"
-  for i in 0..2 {
-   let v=if shaking {shake(machine.psx.port.pads[if a.swapPads {1-i} else {i}])} else {0}
-   if v!=shook[i] {shook[i]=v;let _=Win.buzz(i.to_u32(),[v])}
-  }
+  updateMotors(a,machine,mut hub,!library && !modal && a.active>=0 && focus && !a.paused && !a.rewinding,Win.tick())
   let playing= !library && !modal && a.active>=0
   if playing && a.card {openGlass(mut glass,h,instance,procedure)}
   a.cardName=if glass.ready {glass.card.clone()} else {""}
@@ -1573,7 +1576,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32,mut glass:
   let mega=megaFamily(m.system)
   let station=m.system=="PlayStation"
   let controls:Vec<str>=["Rewind","Move",if m.system=="Neo Geo" {"A / B / C / D"} else if mega || m.system=="Saturn" {"A / B / C"} else if sega {"1 / 2"} else if station {"Cross / Circle"} else if turboFamily(m.system) {"I / II"} else {"A / B"},if m.system=="Game Gear" || m.system=="Saturn" {"Start"} else if sega {"Pause / Reset"} else if mega {"Start / Mode"} else if turboFamily(m.system) {"Run / Select"} else {"Start / Select"},"Pause / Library"]
-  let keys:Vec<str>=[if busyPad(m.system) {"R / Back + LB"} else {"Hold R / LB"},moveLabel(a.profiles[mine]),if m.system=="Neo Geo" {"${pairLabel(a.profiles[mine],16,32)} / ${pairLabel(a.profiles[mine],256,512)}"} else if mega || m.system=="Saturn" {threeLabel(a.profiles[mine])} else if sega {pairLabel(a.profiles[mine],32,16)} else {pairLabel(a.profiles[mine],16,32)},pairLabel(a.profiles[mine],128,64),if a.padded && busyPad(m.system) {"Back + Start"} else if a.padded {"R3 / R3 then B"} else {"Space / Esc"}]
+  let keys:Vec<str>=[if busyPad(m.system) {"R / Back + LB"} else {"Hold R / LB"},moveLabel(a.profiles[mine]),if m.system=="Neo Geo" {"${pairLabel(a.profiles[mine],16,32)} / ${pairLabel(a.profiles[mine],256,512)}"} else if mega || m.system=="Saturn" {threeLabel(a.profiles[mine])} else if sega {pairLabel(a.profiles[mine],32,16)} else {pairLabel(a.profiles[mine],16,32)},pairLabel(a.profiles[mine],128,64),if a.padded && busyPad(m.system) {"${deviceButton(a.seats[0].kind,PAD_BACK)} + ${deviceButton(a.seats[0].kind,PAD_START)}"} else if a.padded {"R3 / ${deviceButton(a.seats[0].kind,PAD_B)}"} else {"Space / Esc"}]
   if m.system=="Nintendo 64" {controls[3]="Start / Z trigger"}
   if m.system=="Neo Geo" {
    controls.push("Pause / Library")
@@ -1611,7 +1614,8 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32,mut glass:
    let two:u64=0
    if television(m) {
     let mine2=profileFor(a.profiles,secondPlayer())
-    let other=gameInput(mut a,mine2,controlsFor(secondPlayer()),k,b2,m.frames,true)
+    let other=gameInput(mut a,mine2,controlsFor(secondPlayer()),k,if m.kind==.N64 {0} else {b2},m.frames,true)
+    if m.kind==.N64 {other|=n64HostButtons(a,1,b2)}
     two=if a.swapPads {input} else {other}
     secondPad(mut m,two)
     if a.swapPads {input=other}
@@ -1628,7 +1632,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32,mut glass:
   }
  }
  box(d,41,89,640,576,0,0x08090e)
- label(d,752,650,16,0xff7287,if refusedDisc(m) {if m.kind==.Pce {m.pce.cd.bios.trouble.clone()} else if m.kind==.Sat {m.sat.b.bios.trouble.clone()} else {m.psx.kern.trouble.clone()}} else if m.fault {if m.kind==.N64 {"N64 stopped    /    F12 report"} else {"Stopped: invalid instruction"}} else if a.rewinding {"Rewinding"} else if a.paused {if a.padded {"Paused     /     A  Choose     B  Back"} else {"Paused"}} else if health(a.lab.monitor.data,m)!="Monitoring" {"Possible stall    /    F8"} else if a.fast {"Fast forward   /   Muted"} else {"Playing     /     ${m.width} x ${m.height}"})
+ label(d,752,650,16,0xff7287,if refusedDisc(m) {if m.kind==.Pce {m.pce.cd.bios.trouble.clone()} else if m.kind==.Sat {m.sat.b.bios.trouble.clone()} else {m.psx.kern.trouble.clone()}} else if m.fault {if m.kind==.N64 {"N64 stopped    /    F12 report"} else {"Stopped: invalid instruction"}} else if a.rewinding {"Rewinding"} else if a.paused {if a.padded {"Paused   /   ${deviceButton(a.seats[0].kind,PAD_A)}  Choose   ${deviceButton(a.seats[0].kind,PAD_B)}  Back"} else {"Paused"}} else if health(a.lab.monitor.data,m)!="Monitoring" {"Possible stall    /    F8"} else if a.fast {"Fast forward   /   Muted"} else {"Playing     /     ${m.width} x ${m.height}"})
 }
 // A disc that cannot start says why.
 priv fn refusedDisc(m:Session)->bool {(m.system=="PlayStation" && !m.psx.kern.trouble.is_empty()) || (m.system=="PC Engine CD" && !m.pce.cd.bios.trouble.is_empty()) || (m.system=="Saturn" && !m.sat.b.bios.trouble.is_empty())}

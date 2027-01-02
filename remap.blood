@@ -94,9 +94,10 @@ priv fn moveLabel(p:Profile)->str {
 priv fn gameInput(mut a:App,mine:u64,controls:Vec<Control>,tapped:u64,buttons:u32,frame:u64,second:bool)->u64 needs {Win} {
  let steady:u64=0
  let quick:u64=0
+ let slot:u64=if second {1} else {0}
  for i in 0..controls.len() {
   let b=a.profiles[mine].binds[i]
-  let on=(b.key!=0 && (down(b.key) || tapped==b.key.to_u64())) || (buttons&b.pad)!=0
+  let on=(b.key!=0 && (down(b.key) || tapped==b.key.to_u64())) || (buttons&effectivePad(a,slot,mine,i))!=0
   if on {if controls[i].turbo {quick|=controls[i].mask} else {steady|=controls[i].mask}}
  }
  steady|(if second {turboInput(mut a.turbo2,quick,frame,a.turboHalf)} else {turboInput(mut a.turbo,quick,frame,a.turboHalf)})
@@ -104,6 +105,7 @@ priv fn gameInput(mut a:App,mine:u64,controls:Vec<Control>,tapped:u64,buttons:u3
 
 priv fn openRemap(mut a:App,system:str) {
  a.remap=Remap{open:true,system:profileFor(a.profiles,system)}
+ a.padSystem=system.clone();a.padView=0
 }
 // Extra Neo Geo rows edit the shared second pad directly. Only real
 // profiles participate in polling, copy, reset and serialization.
@@ -154,14 +156,16 @@ priv fn bindKey(mut a:App,key:i32,now:u64) {
  a.remap.capture=false
 }
 priv fn bindPad(mut a:App,pad:u32,now:u64) {
- let taken=reservedPad(pad,a.profiles[a.remap.system].system)
+ let taken=reservedPad(pad,a.profiles[bindingGrid(a)[a.remap.row].owner].system)
  if !taken.is_empty() {a.remap.message="$taken already uses that button. Try another one.";a.remap.since=now;return}
  let grid=bindingGrid(a)
  let cell=grid[a.remap.row]
  let row=cell.index
  let controls=controlsFor(a.profiles[cell.owner].system)
- let other=assignPad(mut a.profiles[cell.owner],cell.index,pad)
- a.remap.message=if other==row {"${cell.name} is now ${padName(pad)}."} else {"${cell.name} is now ${padName(pad)}. ${controls[other].name} took its old button."}
+ let seat=seatFor(a,cell.owner)
+ let other=editPad(mut a,seat,cell.owner,cell.index,pad)
+ let kind=a.seats[seat].kind
+ a.remap.message=if other==row {"${cell.name} is now ${deviceButton(kind,pad)}."} else {"${cell.name} is now ${deviceButton(kind,pad)}. ${controls[other].name} took its old button."}
  a.remap.capture=false
 }
 // Captures one press, or moves around the grid. The keys used here are fixed,
@@ -202,12 +206,13 @@ priv fn remapInput(mut a:App,k:u64,e:u32,now:u64) {
  if (k==46 || (e&PAD_X)!=0) && row<count {
   let grid=bindingGrid(a)
   let cell=grid[row]
-  if col==0 {let _=assignKey(mut a.profiles[cell.owner],cell.index,0)} else {let _=assignPad(mut a.profiles[cell.owner],cell.index,0)}
+  if col==0 {let _=assignKey(mut a.profiles[cell.owner],cell.index,0)} else {let slot=seatFor(a,cell.owner);let _=editPad(mut a,slot,cell.owner,cell.index,0)}
   a.remap.message="Cleared."
  }
 }
 priv fn showSystem(mut a:App,system:u64) {
  a.remap.system=system
+ if a.profiles[system].system!="Nintendo 64" {a.padView=if a.profiles[system].system==secondPlayer() {1} else {0}}
  a.remap.row=0
  a.remap.col=0
  a.remap.ask=0
@@ -241,11 +246,24 @@ priv fn remapPress(mut a:App,row:u64,col:u64,now:u64) {
  a.remap.ask=0
  if col==1 {
   let target=copyTarget(a)
+  let slot=seatFor(a,a.remap.system)
   let source=a.profiles[a.remap.system].binds.clone()
-  copyProfile(Profile{system:system.clone(),binds:move source},mut a.profiles[target])
+  for i in 0..source.len() {source[i].pad=effectivePad(a,slot,a.remap.system,i)}
+  let dest=a.profiles[target].clone()
+  for i in 0..dest.binds.len() {dest.binds[i].pad=effectivePad(a,slot,target,i)}
+  copyProfile(Profile{system:system.clone(),binds:move source},mut dest)
+  for i in 0..dest.binds.len() {
+   a.profiles[target].binds[i].key=dest.binds[i].key
+   let _=editPad(mut a,slot,target,i,dest.binds[i].pad)
+  }
   a.remap.message="Copied to ${a.profiles[target].system}."
  } else {
-  a.profiles[a.remap.system]=freshProfile(system,controls)
+  let slot=seatFor(a,a.remap.system)
+  let owner=a.remap.system
+  for i in 0..controls.len() {
+   a.profiles[owner].binds[i].key=controls[i].key
+   let _=editPad(mut a,slot,owner,i,controls[i].pad)
+  }
   a.remap.message="$system controls are back to the defaults."
  }
 }
@@ -266,7 +284,12 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
  let d=p.dc
  let x=(a.width-968)/2
  let listening=a.remap.capture
- remapInput(mut a,k,e,now)
+ let pick=seatFor(a,a.remap.system)
+ let edge=if listening && a.remap.col==1 {
+  let owner=bindingGrid(a)[a.remap.row].owner
+  a.seats[seatFor(a,owner)].edge
+ } else {e}
+ remapInput(mut a,k,edge,now)
  if !a.remap.open {return}
  if listening && p.click {a.remap.capture=false;a.remap.message="Nothing changed."}
  // A click that ends listening should not also start something else.
@@ -274,7 +297,17 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
  q.click=p.click && !listening
  box(d,0,0,a.width,a.height,0,0x101119)
  label(d,x,29,32,0xffffff,"Controls")
- if btn(q,x+820,29,148,"Back     Esc / B",false) {a.remap.open=false;return}
+ let s=a.seats[pick]
+ let sony=s.kind==DS4_PAD || s.kind==SENSE_PAD
+ if btn(q,x+148,29,219,"P${pick+1}   ${padTitle(s.kind)}   ›",false) || (k==80 && !listening) {selectPadView(mut a,(pick+1)%4)}
+ if sony && btn(q,x+374,29,140,if s.mode==0 {"Stick only"} else if s.mode==1 {"Gyro aim"} else {"Touch stick"},s.mode!=0) {
+  a.seats[pick].mode=(s.mode+1)%3;rememberPadOption(mut a,pick)
+ }
+ if s.kind==SENSE_PAD && s.writable && btn(q,x+521,29,157,if s.wall {"Trigger  Firm"} else {"Trigger  Free"},s.wall) {
+  a.seats[pick].wall= !s.wall;rememberPadOption(mut a,pick)
+ }
+ if s.writable && btn(q,x+685,29,127,"Test buzz",now<a.pulseEnd && a.pulse==s.id) {a.pulse=s.id;a.pulseEnd=now+320}
+ if btn(q,x+820,29,148,"Back     Esc",false) {a.remap.open=false;return}
  for j in 0..a.profiles.len() {
   let each=968/a.profiles.len().to_i32()
   let left=x+j.to_i32()*each
@@ -285,9 +318,12 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
   label(d,left+5,96,11,0xffffff,if title=="Nintendo 64" {"N64"} else if title=="Game Boy Advance" {"GBA"} else if title=="Game Boy Color" {"GB Color"} else if title=="Super Nintendo" {"SNES"} else if title=="Master System" {"Master Sys"} else {title.clone()})
   if hover && q.click {showSystem(mut a,j)}
  }
- label(d,x+16,133,14,0xaaaac1,"Tab or LB / RB switches system")
+ label(d,x+16,133,14,0xaaaac1,"Tab   System      P   Controller")
  label(d,x+322,133,14,0x9092a6,"KEYBOARD")
- label(d,x+650,133,14,0x9092a6,"CONTROLLER")
+ let selected=seatFor(a,a.remap.system)
+ let device=a.seats[selected]
+ let bit=lowestBit(device.buttons)
+ label(d,x+650,133,14,0x9092a6,if bit!=0 {"P${selected+1}   ${deviceButton(device.kind,bit)}"} else if device.kind!=0 {"P${selected+1}   ${padTitle(device.kind)}"} else {"P${selected+1}   DEFAULT MAPPING"})
  let controls=bindingGrid(a)
  let count=controls.len()
  let step:i32=if count>10 {420/count.to_i32()} else {41}
@@ -299,14 +335,15 @@ priv fn remapView(mut a:App,p:Pen,k:u64,e:u32,now:u64) needs {Win} {
   let hearKey=here && a.remap.col==0 && a.remap.capture
   let hearPad=here && a.remap.col==1 && a.remap.capture
   if remapCell(q,x+306,y,step-4,if hearKey {"Press a key"} else {keyLabel(b.key)},here && a.remap.col==0,hearKey) {remapPress(mut a,i,0,now)}
-  if remapCell(q,x+634,y,step-4,if hearPad {"Press a button"} else {padLabel(b.pad)},here && a.remap.col==1,hearPad) {remapPress(mut a,i,1,now)}
+  let slot=seatFor(a,controls[i].owner)
+  if remapCell(q,x+634,y,step-4,if hearPad {"P${slot+1}   Press a button"} else {deviceButton(a.seats[slot].kind,effectivePad(a,slot,controls[i].owner,controls[i].index))},here && a.remap.col==1,hearPad) {remapPress(mut a,i,1,now)}
  }
  let last=a.remap.row==count
  if btn(q,x,583,260,"Turbo speed     ${turboRate(a.turboHalf)}",last && a.remap.col==0) {remapPress(mut a,count,0,now)}
  if btn(q,x+272,583,300,if a.remap.ask==1 {"Replace ${otherSystem(a)}?"} else {"Copy to ${otherSystem(a)}"},last && a.remap.col==1) {remapPress(mut a,count,1,now)}
  if btn(q,x+584,583,240,if a.remap.ask==2 {"Reset to defaults?"} else {"Reset to defaults"},last && a.remap.col==2) {remapPress(mut a,count,2,now)}
- let help=if a.remap.capture {if a.remap.col==0 {"Listening for a key.     Esc or controller B cancels."} else {"Listening for a controller button.     Esc cancels."}} else {"Enter / A   Change       Delete / X   Clear       Esc / B   Back       The left stick follows the D-pad."}
- if !a.remap.capture && a.profiles[a.remap.system].system=="Neo Geo" {help="Enter / A   Change       Delete / X   Clear       Player 2 bindings are shared across systems. Reset affects Neo Geo only."}
+ let help=if a.remap.capture {if a.remap.col==0 {"Listening for a key.     Esc cancels."} else {"Listening for a controller button.     Esc cancels."}} else {"Enter / ${deviceButton(s.kind,PAD_A)}   Change      Delete / ${deviceButton(s.kind,PAD_X)}   Clear      Esc / ${deviceButton(s.kind,PAD_B)}   Back"}
+ if !a.remap.capture && a.profiles[a.remap.system].system=="Neo Geo" {help="Enter   Change       Delete   Clear       Player 2 bindings are shared. Reset affects Neo Geo only."}
  label(d,x,634,16,0xff8ca0,a.remap.message)
  label(d,x,663,15,0xaaaac1,help)
 }
