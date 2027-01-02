@@ -9,10 +9,10 @@ test "Saturn GPU packet follows clip, skip, call and return before drawing" {
  v.ram[48]=0x8000
  v.ram[64]=0x3004;v.ram[67]=0x83e0;v.ram[77]=4
  let pack=satPacket(v,4)
- assert pack[0]==52 && pack[3]==18 && pack.len()==70
+ assert pack[0]==52 && pack[3]==21 && pack.len()==73
  assert pack[4+8]==1407 && pack[4+9]==1023
  assert pack[4+16]==0x83e0 && pack[28+16]==0x801f
- assert pack[52]==0 && pack[68]==16<<16 && pack[69]==1
+ assert pack[52]==0 && pack[71]==19<<16 && pack[72]==1
 }
 test "Saturn GPU unsupported framebuffer modes leave the draw target alone" {
  provide {std.Unsafe} {provide {Jit} {
