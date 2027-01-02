@@ -1,0 +1,113 @@
+namespace orbit
+
+test "DualSense USB and Bluetooth share physical buttons, sticks and pressure" {
+ for bt in [false,true] {
+  let report=Vec.filled<u8>(if bt {78} else {64},0)
+  let at:u64=if bt {2} else {1}
+  report[0]=if bt {49} else {1}
+  report[at]=255;report[at+1]=0;report[at+2]=0;report[at+3]=255
+  report[at+4]=219;report[at+5]=54;report[at+7]=0x21;report[at+8]=0xb3;report[at+9]=2
+  report[at+15]=0x80;report[at+16]=0xff
+  report[at+33]=0x80;report[at+34]=0x34;report[at+35]=0x12
+  let .Some(p)=sonyInput(SENSE_PAD,bt,report) else {assert false;return}
+  assert p.raw[0]==PAD_TOUCH && (p.raw[1]&65535)==(9|PAD_A|PAD_START|PAD_BACK|PAD_LB|PAD_RB|PAD_R3)
+  assert (p.raw[1]>>16)==0x36db
+  assert axis(p.raw[2]>>16)>32000 && axis(p.raw[3]&65535)<0-32000
+  assert (padButtons(p.raw,0)&(PAD_LT|PAD_RT))==PAD_LT
+  assert p.gx==0-128 && p.tx==1152 && p.ty==291 && p.touch
+  let s=Session{kind:.Sat}
+  setSticks(mut s,0,p.raw)
+  assert s.sat.b.smpc.lx[0]==255 && s.sat.b.smpc.ly[0]==0
+  assert s.sat.b.smpc.lt[0]==219 && s.sat.b.smpc.rt[0]==54
+ }
+}
+test "DualShock, short Bluetooth and invalid report layouts" {
+ let short:Vec<u8> = [1,128,128,128,128,0x48,0x20,0,0,221]
+ for kind in [DS4_PAD,SENSE_PAD] {
+  let .Some(p)=sonyInput(kind,true,short) else {assert false;return}
+  assert padButtons(p.raw,0)==(PAD_B|PAD_START|PAD_RT)
+  assert p.raw[2]==0 && p.raw[3]==0
+ }
+ let full=Vec.filled<u8>(78,0);full[0]=17;full[7]=0x14
+ let .Some(d)=sonyInput(DS4_PAD,true,full) else {assert false;return}
+ assert d.raw[1]==(PAD_X|2)
+ assert sonyInput(SENSE_PAD,true,full) is .None
+ assert sonyInput(DS4_PAD,false,[1,0,0]) is .None
+ assert proInput([48]) is .None
+}
+test "Switch Pro full and simple reports preserve physical layout" {
+ let full:Vec<u8> = [48,0,0,4,2,130,0,8,128,0,8,128]
+ let simple:Vec<u8> = [63,65,2,0,0,128,0,128,0,128,0,128]
+ for r in [full,simple] {
+  let .Some(p)=proInput(r) else {assert false;return}
+  assert p.raw[2]==0 && p.raw[3]==0
+  assert padButtons(p.raw,0)==(PAD_A|PAD_LT|PAD_START|1)
+ }
+ assert deviceButton(PRO_PAD,PAD_A)=="B" && deviceButton(PRO_PAD,PAD_B)=="A"
+ assert deviceButton(SENSE_PAD,PAD_A).contains("Cross") && deviceButton(XBOX_PAD,PAD_A)=="A"
+}
+test "DualSense feedback, Sony Bluetooth checksums and Switch initialization" {
+ let usb=padReport(SENSE_PAD,false,48,0,0x4321abcd,true,0)
+ assert usb[0]==2 && usb[1]==15 && usb[3]==0x43 && usb[4]==0xab && usb[11]==1 && usb[22]==1
+ let stop=padReport(SENSE_PAD,false,48,0,0,false,0)
+ assert stop[3]==0 && stop[4]==0 && stop[11]==5 && stop[22]==5
+ for kind in [DS4_PAD,SENSE_PAD] {
+  let bt=padReport(kind,true,78,4,0x4321abcd,false,0)
+  assert bt.len()==78 && bt[0]==if kind==DS4_PAD {17} else {49}
+  let crc:u64=0xffffffff
+  for i in 0..75 {
+   crc^=if i==0 {0xa2} else {bt[i-1].to_u64()}
+   for _ in 0..8 {crc=(crc>>1)^if (crc&1)!=0 {0xedb88320} else {0}}
+  }
+  assert padDword(bt,74)==(crc^0xffffffff)
+ }
+ assert padReport(PRO_PAD,false,64,0,0,false,1)[1]==2
+ assert padReport(PRO_PAD,false,64,0,0,false,2)[1]==4
+ assert padReport(PRO_PAD,false,64,0,0,false,3)[11]==48
+ assert padReport(PRO_PAD,true,49,0,0,false,4)[10]==72
+ assert padReport(SENSE_PAD,true,10,0,0,false,0).is_empty()
+}
+test "controller profiles survive reconnect without replacing keyboard or another pad" {
+ let a=App{names:[],profiles:loadProfiles([],false)}
+ let h=PadHub{devices:[PadDevice{id:111,kind:SENSE_PAD,handle:11},PadDevice{id:222,kind:PRO_PAD,handle:12}]}
+ syncSeats(mut a,h)
+ let n=profileFor(a.profiles,"Nintendo 64")
+ let _=editPad(mut a,0,n,4,PAD_TOUCH)
+ a.seats[0].mode=2;a.seats[0].wall=true
+ rememberPadOption(mut a,0)
+ assert effectivePad(a,1,n,4)==PAD_A && a.profiles[n].binds[4].key==88
+ let cfg=prefs(a).lines()
+ let b=App{names:[],profiles:loadProfiles(cfg,false)}
+ loadPadPrefs(mut b,cfg)
+ syncSeats(mut b,h)
+ assert b.seats[0].wall && b.seats[0].mode==2 && effectivePad(b,0,n,4)==PAD_TOUCH
+ h.devices=[PadDevice{id:222,kind:PRO_PAD,handle:12}]
+ syncSeats(mut b,h)
+ assert b.seats[0].handle==0 && b.seats[1].handle==12
+ h.devices.push(PadDevice{id:111,kind:SENSE_PAD,handle:51})
+ syncSeats(mut b,h)
+ assert b.seats[0].handle==51 && effectivePad(b,0,n,4)==PAD_TOUCH
+ assert n64HostButtons(b,0,PAD_TOUCH)==16
+}
+test "ports 3 and 4 answer N64 controller reads independently and retain trace data" {
+ let m=Session{kind:.N64}
+ m.ultra.pif=Vec.filled<u8>(64,0)
+ m.ultra.extra3=0x100000000|ubuttons(16,0x5040)
+ m.ultra.extra4=0x100000000|ubuttons(128,0xc0b0)
+ for i in 0..4 {m.ultra.pif[i*7]=1;m.ultra.pif[i*7+1]=4;m.ultra.pif[i*7+2]=1}
+ m.ultra.pif[28]=254
+ joyUltra(mut m.ultra)
+ assert ngLong(m.ultra.pif,17)==0x80005040 && ngLong(m.ultra.pif,24)==0x1000c0b0
+ let f=traceInput(m,0,0)
+ assert f.third==m.ultra.extra3 && f.fourth==m.ultra.extra4
+ m.ultra.extra3=0;joyUltra(mut m.ultra)
+ assert m.ultra.pif[15]==132 && m.ultra.pif[22]==4
+}
+test "gyro and touch are optional and release the stick" {
+ let p=PadSample{gx:200,gy:300,tx:12,ty:1000,touch:true}
+ padMotion(mut p,0,SENSE_PAD);assert p.raw[2]==0
+ padMotion(mut p,1,SENSE_PAD);assert p.raw[2]==padPair(0-6000,4000)
+ padMotion(mut p,2,SENSE_PAD);assert axis(p.raw[2]&65535)<0 && axis(p.raw[2]>>16)<0
+ assert isXInput([92,73,71,95,48,48])
+ assert !isXInput([92,72,73,68])
+}

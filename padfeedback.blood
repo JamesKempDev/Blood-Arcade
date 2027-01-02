@@ -1,0 +1,88 @@
+namespace orbit
+
+// The standard Windows motor word holds the large motor in the low half.
+priv fn padReport(kind:u64,bt:bool,bytes:u64,seq:u8,motors:u32,resist:bool,phase:u64)->Vec<u8> {
+ if bytes<10 || bytes>1024 {return []}
+ let out=Vec.filled<u8>(bytes,0)
+ let weak=(motors>>24).to_u8();let strong=(motors>>8).to_u8()
+ if kind==PRO_PAD {
+  if phase==1 || phase==2 || phase==5 {
+   out[0]=128;out[1]=if phase==1 {2} else if phase==2 {4} else {5}
+   return out
+  }
+  if bytes<12 {return []}
+  out[0]=if phase==0 {16} else {1};out[1]=seq&15
+  for i in 0..2 {
+   let at=2+i*4
+   let level=if i==0 {strong} else {weak}
+   out[at+1]=1;out[at+2]=64;out[at+3]=64
+   if level>0 {out[at+1]=1+2*(level/8);out[at+3]=64+level/16}
+  }
+  if phase==3 {out[10]=3;out[11]=48}
+  if phase==4 {out[10]=72;out[11]=1}
+  return out
+ }
+ if bt && bytes<78 {return []}
+ if kind==SENSE_PAD {
+  if bytes<48 {return []}
+  let base:u64=if bt {3} else {1}
+  if bt {out[0]=49;out[1]=(seq&15)<<4;out[2]=16} else {out[0]=2}
+  out[base]=15;out[base+2]=weak;out[base+3]=strong
+  for off in [10u64,21] {
+   let t=base+off
+   // Mild constant resistance after the first third of travel, opt-in.
+   if resist {out[t]=1;out[t+1]=80;out[t+2]=54} else {out[t]=5}
+  }
+ } else if kind==DS4_PAD {
+  let base:u64=if bt {3} else {1}
+  if bt {out[0]=17;out[1]=0xc0;out[2]=0x20} else {out[0]=5}
+  out[base]=1;out[base+3]=weak;out[base+4]=strong
+ } else {return []}
+ if bt {
+  let data:Vec<u8> = [0xa2]
+  for i in 0..74 {data.push(out[i])}
+  let check=sumOf(data)
+  for i in 0..4 {out[74+i]=(check>>(8*i)).to_u8()}
+ }
+ out
+}
+// Never release an in-flight report. Wait briefly, then cancel and drain it.
+priv fn sendPad(mut d:PadDevice,motors:u32,resist:bool,phase:u64)->bool needs {Win} {
+ if d.kind==XBOX_PAD {return Win.buzz(d.port.to_u32(),[motors])==0}
+ if d.output==0 {return false}
+ let bytes=padReport(d.kind,d.bt,d.bytes,d.seq,motors,resist,phase)
+ if bytes.is_empty() {return false}
+ let event=Win.padEvent(0,1,0,0)
+ if event==0 {return false}
+ defer {let _=Win.releaseHandle(event)}
+ let op:Vec<u64> = [0,0,0,event]
+ let sent=[0u32]
+ d.seq=(d.seq+1)&15
+ if Win.writePad(d.output,bytes,bytes.len().to_u32(),mut sent,mut op)==0 {
+  if Win.padError()!=997 {return false}
+  if Win.joinChild(event,8)!=0 {let _=Win.cancelPad(d.output,mut op)}
+  if Win.finishPad(d.output,mut op,mut sent,1)==0 {return false}
+ }
+ sent[0].to_u64()==bytes.len()
+}
+priv fn padFeedback(mut d:PadDevice,motors:u32,resist:bool,now:u64) needs {Win} {
+ if now<d.due {return}
+ if d.init!=0 {
+  let phase=d.init
+  let _=sendPad(mut d,0,false,phase)
+  d.init=if phase==4 {0} else {phase+1}
+  d.due=now+60
+  return
+ }
+ let wall=resist && d.kind==SENSE_PAD
+ if motors==d.motors && wall==d.resist && (motors==0 || d.kind!=PRO_PAD) {return}
+ if sendPad(mut d,motors,wall,0) {d.motors=motors;d.resist=wall;d.due=if d.kind==PRO_PAD {now+35} else {0}}
+ else {d.due=now+500}
+}
+priv fn stopPads(mut hub:PadHub) needs {Win} {
+ for i in 0..hub.devices.len() {
+  if hub.devices[i].motors!=0 || hub.devices[i].resist {let _=sendPad(mut hub.devices[i],0,false,0)}
+  if hub.devices[i].kind==PRO_PAD && !hub.devices[i].bt {let _=sendPad(mut hub.devices[i],0,false,5)}
+  if hub.devices[i].output!=0 {let _=Win.releaseHandle(hub.devices[i].output)}
+ }
+}

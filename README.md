@@ -1,4 +1,4 @@
-# Blood Arcade 0.21.14 for Windows x64
+# Blood Arcade 0.22.0 for Windows x64
 
 [Download Blood Arcade.exe](https://raw.githubusercontent.com/JamesKempDev/Blood-Arcade/main/Downloads/Blood%20Arcade.exe) and run it from a writable folder. Existing players can use Settings → Updates.
 
@@ -57,7 +57,9 @@ These choices follow the cartridge contents, like saves, and live in library.loc
 
 ## Controls
 
-Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Each system keeps its own mapping for the keyboard and controller, stored in orbit.ini. Player 2 has one list, used by the NES, the Master System, the Mega Drive, the PC Engine, the PlayStation, Super Nintendo and Neo Geo.
+**Universal controllers in 0.22.0** — Blood Arcade supports Xbox / XInput, PlayStation DualShock 4, DualSense, Nintendo Switch Pro, and generic USB / Bluetooth HID gamepads in 100% Blood via Windows Raw Input and HID, with up to four active seats (including Nintendo 64 ports 3 and 4). Button prompts adapt to the active controller model, and each controller keeps its own per-system remapping and options across reconnects in `orbit.ini`.
+
+Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Press **P** or click the controller selector at the top to switch between P1–P4; DualShock 4 and DualSense also offer **Stick only / Gyro aim / Touch stick**, DualSense adds **Trigger Free / Firm**, and **Test buzz** checks rumble. Each system keeps its own mapping for the keyboard and controller, stored in orbit.ini. Player 2 has one list, used by the NES, the Master System, the Mega Drive, the PC Engine, the PlayStation, Super Nintendo and Neo Geo.
 
 - Pick a cell and press Enter or A, then press the new key or button. Esc cancels, and listening stops after 8 seconds.
 - A key or button already used by another game button trades places with it. Delete or X clears a cell.

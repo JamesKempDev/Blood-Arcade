@@ -1,0 +1,30 @@
+namespace orbit
+
+// Count only gamepad reports. Do not log paths, identifiers or keystrokes.
+priv fn controllerCheck() needs {Win,std.sys.Fs} fails {std.sys.IoError} {
+ let window=Win.window(0,c"STATIC",c"Controller check",0x80000000,0,0,8,8,0,0,Win.instance(0),0)
+ let hub=PadHub{}
+ startPads(mut hub,window)
+ let msg=Vec.filled<u64>(6,0)
+ let start=Win.tick()
+ while Win.tick()-start<3500 {
+  while Win.peek(mut msg,0,0,0,1)!=0 {
+   padMessage(mut hub,msg)
+   let _=Win.dispatch(msg)
+  }
+  Win.sleep(2)
+ }
+ let a=App{names:[],profiles:loadProfiles([],false)}
+ let m=Session{}
+ pollHostPads(mut a,mut hub,mut m,true,Win.tick())
+ let report="Raw Input registered ${hub.registered}, controllers ${hub.devices.len()}\n"
+ for d in hub.devices {
+  report.push("${padTitle(d.kind)} BT ${d.bt} output bytes ${d.bytes} writable ${d.output!=0} reports ${d.reports} sticks ${d.sample.raw[2]} ${d.sample.raw[3]} buttons ${d.sample.raw[1]} touch ${d.sample.touch}\n")
+ }
+ for i in 0..4 {
+  if a.seats[i].kind!=0 {report.push("P${i+1} ${padTitle(a.seats[i].kind)} mapped ${a.seats[i].buttons}\n")}
+ }
+ stopPads(mut hub)
+ std.sys.Fs.make_dir_all("Regression")?
+ std.sys.write_text("Regression/Controllers.txt",report)?
+}

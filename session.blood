@@ -491,11 +491,14 @@ priv fn stickPlace(v:u32,back:bool)->u64 {
  let k=((n+32768)/256).to_u64()
  if back {255-k} else {k}
 }
-pub fn setSticks(mut s:Session,i:u64,raw:Vec<u32>) {
- if s.kind==.N64 {
+priv fn n64Axis(raw:Vec<u32>)->u64 {
   let x=stickPlace(raw[2]&65535,false).to_i64()-128
   let y=stickPlace(raw[2]>>16,false).to_i64()-128
-  let axis=(((x*80/128)&255).to_u64()<<8)|((y*80/128)&255).to_u64()
+  (((x*80/128)&255).to_u64()<<8)|((y*80/128)&255).to_u64()
+}
+pub fn setSticks(mut s:Session,i:u64,raw:Vec<u32>) {
+ if s.kind==.N64 {
+  let axis=n64Axis(raw)
   if i==0 {s.ultra.stick=axis} else {s.ultra.stick2=axis}
   return
  }

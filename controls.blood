@@ -47,6 +47,7 @@ pub fn keyName(k:i32)->str {
  ""
 }
 pub fn padName(b:u32)->str {
+ if b==PAD_TOUCH {return "Touchpad click"}
  let bits:Vec<u32> = [1,2,4,8,PAD_START,PAD_BACK,PAD_L3,PAD_R3,PAD_LB,PAD_RB,PAD_Y,PAD_A,PAD_B,PAD_X,PAD_LT,PAD_RT]
  let names:Vec<str> = ["D-pad up","D-pad down","D-pad left","D-pad right","Start","Back","Left stick click","Right stick click","Left bumper","Right bumper","Y","A","B","X","Left trigger","Right trigger"]
  for i in 0..bits.len() {if bits[i]==b {return names[i].clone()}}
@@ -55,7 +56,7 @@ pub fn padName(b:u32)->str {
 pub fn bindableKey(k:i32)->bool {reservedKey(k).is_empty() && !keyName(k).is_empty()}
 pub fn bindablePad(b:u32,system:str)->bool {!padName(b).is_empty() && reservedPad(b,system).is_empty()}
 pub fn lowestBit(b:u32)->u32 {
- for i in 0..18 {
+ for i in 0..19 {
   let bit:u32=1<<i.to_u32()
   if (b&bit)!=0 {return bit}
  }
@@ -116,7 +117,7 @@ pub fn readProfile(lines:Vec<str>,system:str,controls:Vec<Control>)->Profile {
    if pair.len()!=2 {break false}
    let key=std.num.parse_u64(pair[0]) ?? 9999
    let pad=std.num.parse_u64(pair[1]) ?? 9999999
-   if key>255 || pad>PAD_RT.to_u64() {break false}
+   if key>255 || pad>PAD_TOUCH.to_u64() {break false}
    p.binds.push(Bind{key:key.to_i32(),pad:pad.to_u32()})
   } else {true}
   // A later version may list more buttons than the saved line has.

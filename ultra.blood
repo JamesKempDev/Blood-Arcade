@@ -9,7 +9,7 @@ pub struct Ultra {
  tlb:Vec<u64> = [],r:Vec<u64> = [],cp:Vec<u64> = [],fp:Vec<u64> = [],fcr:u64=0,lo:u64=0,hi:u64=0,
  pc:u64=0,next:u64=0,delay:bool=false,bad:bool=false,opcode:u64=0,
  ticks:u64=0,line:u64=0,frame:u64=0,irq:u64=0,mask:u64=0,pal:bool=false,
- io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,
+ io:Vec<u64> = [],pad:u64=0,pad2:u64=0,stick:u64=0,stick2:u64=0,extra3:u64=0,extra4:u64=0,
  pixels:Vec<u32> = [],outW:u64=320,outH:u64=240,dpDelay:u64=0,pcm:Vec<i16> = [],samples:Vec<i16> = [],soundAt:u64=0,tone:UTone=UTone{},ears:Vec<i32> = [],
  metrics:UltraMetrics=UltraMetrics{},graphics:u64=0,audioTasks:u64=0,transfers:u64=0,drawWork:u64=0,taskCount:u64=0,dp:UltraDp=UltraDp{},rsp:UltraSp=UltraSp{},
  time:UltraTimes=UltraTimes{},link:bool=false,latch:u64=0,branch:u64=0,ahead:u64=0,cache:UltraCache=UltraCache{},raw:URaw=URaw{},lines:ULines=ULines{},texels:Vec<u64> = [],low:u64=0,hidden:Vec<u8> = [],exact:bool=false,queue:Vec<u32> = [],queueDp:UltraDp=UltraDp{},queueDue:bool=false,
@@ -212,7 +212,14 @@ priv fn joyUltra(mut s:Ultra) {
   if dst+size>63 {break}
   let cmd=s.pif[src]
   s.pif[pos]=size.to_u8()
-  if channel<2 && (cmd==0 || cmd==255) && size>=3 {
+  // Ports three and four carry a presence bit above the 32-bit reply.
+  // Controller Paks remain on the first two ports only.
+  let extra=if channel==2 {s.extra3} else if channel==3 {s.extra4} else {0}
+  if extra!=0 && (cmd==0 || cmd==255) && size>=3 {
+   s.pif[dst]=5;s.pif[dst+1]=0;s.pif[dst+2]=2
+  } else if extra!=0 && cmd==1 && size>=4 {
+   for i in 0..4 {s.pif[dst+i]=((extra>>(24-i*8))&255).to_u8()}
+  } else if channel<2 && (cmd==0 || cmd==255) && size>=3 {
    s.pif[dst]=5;s.pif[dst+1]=0;s.pif[dst+2]=if s.store.pak {1} else {2}
   } else if channel<2 && cmd==1 && size>=4 {
    let b=if channel==0 {ubuttons(s.pad,s.stick)} else {ubuttons(s.pad2,s.stick2)}
