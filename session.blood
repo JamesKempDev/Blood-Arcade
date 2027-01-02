@@ -237,7 +237,7 @@ pub fn systemOf(rom:Vec<u8>,name:str)->str {
  if lower(name).ends_with(".neo") || neoHeader(rom) {return "Neo Geo"}
  if lower(name).ends_with(".gba") || name.is_empty() && gaHeader(rom) {return "Game Boy Advance"}
  if superName(name) {return "Super Nintendo"}
- if isMars(rom) {return "32X"}
+ if lower(name).ends_with(".32x") || isMars(rom) {return "32X"}
  if isMega(rom,name) {return "Mega Drive"}
  let sega=segaSystem(rom,name)
  if !sega.is_empty() {return sega}
@@ -283,10 +283,10 @@ pub fn describe(data:Vec<u8>,system:str)->str {
  let kind=if t==0 {"ROM only"} else if t<=3 {"MBC1"} else if t<=6 {"MBC2"} else if t>=15 && t<=19 {"MBC3"} else if t>=25 && t<=30 {"MBC5"} else {"Other"}
  "${data.len()/1024} KB    /    $kind    /    Local"
 }
-pub fn Session.picture(s:Session)->[u32] {match s.kind {.Handheld => s.core.pixels, .Nes => s.nes.fixed.pixels, .Sega => s.sega.fixed.pixels, .Mega => s.mega.fixed.pixels, .Pce => s.pce.fixed.pixels, .Psx => s.psx.fixed.pixels, .N64 => if s.ultra.wideW>0 {s.ultra.wide} else {s.ultra.pixels}, .Neo => s.mega.neo.pixels, .Sat => s.sat.fixed.pixels, .Gba => s.gba.pixels, .Snes => s.snes.fixed.pixels}}
+pub fn Session.picture(s:Session)->[u32] {match s.kind {.Handheld => s.core.pixels, .Nes => s.nes.fixed.pixels, .Sega => s.sega.fixed.pixels, .Mega => if s.mega.fine>1 && s.mega.fixed.wide.len()==s.mega.vdp.wide*s.mega.vdp.tall*s.mega.fine*s.mega.fine {s.mega.fixed.wide} else {s.mega.fixed.pixels}, .Pce => s.pce.fixed.pixels, .Psx => s.psx.fixed.pixels, .N64 => if s.ultra.wideW>0 {s.ultra.wide} else {s.ultra.pixels}, .Neo => s.mega.neo.pixels, .Sat => s.sat.fixed.pixels, .Gba => s.gba.pixels, .Snes => s.snes.fixed.pixels}}
 // The picture as the library keeps it, never larger than the console's.
 pub fn shotPicture(s:Session)->Vec<u32> {
- if s.kind==.N64 && s.ultra.wideW>0 {largeShrunk(s.ultra.wide,s.ultra.wideW,s.ultra.wideH)} else {s.picture().to_vec()}
+ if s.kind==.N64 && s.ultra.wideW>0 {largeShrunk(s.ultra.wide,s.ultra.wideW,s.ultra.wideH)} else if s.kind==.Mega {s.mega.fixed.pixels.clone()} else {s.picture().to_vec()}
 }
 pub fn Session.sound(s:Session)->view Vec<i16> {match s.kind {.Handheld => s.core.audio.pcm, .Nes => s.nes.fixed.pcm, .Sega => s.sega.fixed.pcm, .Mega => s.mega.side.fixed.pcm, .Pce => s.pce.fixed.pcm, .Psx => s.psx.fixed.pcm, .N64 => s.ultra.pcm, .Neo => s.mega.side.fixed.pcm, .Sat => s.sat.fixed.pcm, .Gba => s.gba.fixed.pcm, .Snes => s.snes.fixed.pcm}}
 pub fn hasBattery(s:Session)->bool {match s.kind {.Handheld => s.core.cart.battery, .Nes => s.nes.pak.battery, .Sega => s.sega.battery, .Mega => s.mega.battery, .Pce => s.pce.battery, .Psx => true, .N64 => true, .Neo => true, .Sat => true, .Gba => gbaBattery(s.gba), .Snes => hasSave(s.snes)}}
@@ -394,7 +394,10 @@ priv fn fitPicture(mut s:Session) {
   let wide=s.ultra.wideW>0
   s.width=(if wide {s.ultra.wideW} else {s.ultra.outW}).to_i32();s.height=(if wide {s.ultra.wideH} else {s.ultra.outH}).to_i32()
  }
- if s.kind==.Mega {s.width=s.mega.vdp.wide.to_i32();s.height=s.mega.vdp.tall.to_i32()}
+ if s.kind==.Mega {
+  let sc=if s.mega.fine>1 && s.mega.fixed.wide.len()==s.mega.vdp.wide*s.mega.vdp.tall*s.mega.fine*s.mega.fine {s.mega.fine} else {1}
+  s.width=(s.mega.vdp.wide*sc).to_i32();s.height=(s.mega.vdp.tall*sc).to_i32()
+ }
  if s.kind==.Sega {s.height=segaTall(s.sega).to_i32()}
  if s.kind==.Snes {s.width=snWide(s.snes.ppu).to_i32();s.height=snTall(s.snes.ppu).to_i32()}
  if s.kind==.Sat {
@@ -552,6 +555,18 @@ pub fn advanceCrew(mut session:Session,buttons:u64,palette:i32,count:u64) needs 
    satFrameJit(mut session.sat,mut session.sh2Jit)
    fitPicture(mut session)
    session.frames+=1
+  }
+  return
+ }
+ if session.kind==.Mega {
+  for _ in 0..count {
+   if session.fault {break}
+   rememberFrame(mut session)
+   session.mega.pad=buttons
+   megaFrameHd(mut session.mega)
+   session.fault=session.mega.bad
+   fitPicture(mut session)
+   if !session.fault {session.frames+=1}
   }
   return
  }

@@ -1,0 +1,171 @@
+namespace orbit
+
+// Edge-aware 2x-4x pixel-art upscaling (Scale2x / Scale3x / Scale4x) for
+// Mega Drive, 32X and Mega-CD in 100% Blood. Native 1x pixels remain in
+// g.fixed.pixels so snapshots, previews and rewind never grow.
+
+priv fn scale2xBand(src:Vec<u32>,w:u64,h:u64,y0:u64,mut out:[u32]) {
+ let outW=w*2
+ let rows=out.len()/(outW*2)
+ for ly in 0..rows {
+  let y=y0+ly
+  if y>=h {break}
+  let up=if y>0 {(y-1)*w} else {0}
+  let mid=y*w
+  let dn=if y+1<h {(y+1)*w} else {(h-1)*w}
+  let r0=ly*2*outW
+  let r1=r0+outW
+  for x in 0..w {
+   let e=src[mid+x]
+   let b=src[up+x]
+   let h0=src[dn+x]
+   let d=src[mid+if x>0 {x-1} else {0}]
+   let f=src[mid+if x+1<w {x+1} else {w-1}]
+   let o=x*2
+   if b!=h0 && d!=f {
+    out[r0+o]=if d==b {d} else {e}
+    out[r0+o+1]=if b==f {f} else {e}
+    out[r1+o]=if d==h0 {d} else {e}
+    out[r1+o+1]=if h0==f {f} else {e}
+   } else {
+    out[r0+o]=e;out[r0+o+1]=e
+    out[r1+o]=e;out[r1+o+1]=e
+   }
+  }
+ }
+}
+
+priv fn scale3xBand(src:Vec<u32>,w:u64,h:u64,y0:u64,mut out:[u32]) {
+ let outW=w*3
+ let rows=out.len()/(outW*3)
+ for ly in 0..rows {
+  let y=y0+ly
+  if y>=h {break}
+  let up=if y>0 {(y-1)*w} else {0}
+  let mid=y*w
+  let dn=if y+1<h {(y+1)*w} else {(h-1)*w}
+  let r0=ly*3*outW
+  let r1=r0+outW
+  let r2=r1+outW
+  for x in 0..w {
+   let xm=if x>0 {x-1} else {0}
+   let xp=if x+1<w {x+1} else {w-1}
+   let a=src[up+xm];let b=src[up+x];let c=src[up+xp]
+   let d=src[mid+xm];let e=src[mid+x];let f=src[mid+xp]
+   let g=src[dn+xm];let h0=src[dn+x];let i=src[dn+xp]
+   let o=x*3
+   if b!=h0 && d!=f {
+    out[r0+o]=if d==b {d} else {e}
+    out[r0+o+1]=if (d==b && e!=c) || (b==f && e!=a) {b} else {e}
+    out[r0+o+2]=if b==f {f} else {e}
+    out[r1+o]=if (d==b && e!=g) || (d==h0 && e!=a) {d} else {e}
+    out[r1+o+1]=e
+    out[r1+o+2]=if (b==f && e!=i) || (h0==f && e!=c) {f} else {e}
+    out[r2+o]=if d==h0 {d} else {e}
+    out[r2+o+1]=if (d==h0 && e!=i) || (h0==f && e!=g) {h0} else {e}
+    out[r2+o+2]=if h0==f {f} else {e}
+   } else {
+    out[r0+o]=e;out[r0+o+1]=e;out[r0+o+2]=e
+    out[r1+o]=e;out[r1+o+1]=e;out[r1+o+2]=e
+    out[r2+o]=e;out[r2+o+1]=e;out[r2+o+2]=e
+   }
+  }
+ }
+}
+
+pub fn scaleMegaSerial(src:Vec<u32>,w:u64,h:u64,scale:u64,mut mid:Vec<u32>,mut out:Vec<u32>) {
+ if scale<=1 || w==0 || h==0 || src.len()<w*h {return}
+ let need=w*scale*h*scale
+ if out.len()!=need {out=Vec.filled<u32>(need,0xff000000)}
+ if scale==2 {
+  scale2xBand(src,w,h,0,mut out)
+ } else if scale==3 {
+  scale3xBand(src,w,h,0,mut out)
+ } else if scale==4 {
+  let midLen=w*2*h*2
+  if mid.len()!=midLen {mid=Vec.filled<u32>(midLen,0xff000000)}
+  scale2xBand(src,w,h,0,mut mid)
+  scale2xBand(mid,w*2,h*2,0,mut out)
+ }
+}
+
+pub fn scaleMegaHd(src:Vec<u32>,w:u64,h:u64,scale:u64,mut mid:Vec<u32>,mut out:Vec<u32>) needs {std.tasks.Tasks} {
+ if scale<=1 || w==0 || h==0 || src.len()<w*h {return}
+ let crew=std.tasks.Tasks.width()
+ if crew<=1 || h<32 {scaleMegaSerial(src,w,h,scale,mut mid,mut out);return}
+ let workers:u64=if crew>8 {8} else {crew}
+ let need=w*scale*h*scale
+ if out.len()!=need {out=Vec.filled<u32>(need,0xff000000)}
+ if scale==2 {
+  let step=(h+workers-1)/workers
+  std.tasks.par_for_chunks_mut(mut out,step*w*4,|k,mut band| scale2xBand(src,w,h,k*step,mut band))
+ } else if scale==3 {
+  let step=(h+workers-1)/workers
+  std.tasks.par_for_chunks_mut(mut out,step*w*9,|k,mut band| scale3xBand(src,w,h,k*step,mut band))
+ } else if scale==4 {
+  let midLen=w*2*h*2
+  if mid.len()!=midLen {mid=Vec.filled<u32>(midLen,0xff000000)}
+  let step1=(h+workers-1)/workers
+  std.tasks.par_for_chunks_mut(mut mid,step1*w*4,|k,mut band| scale2xBand(src,w,h,k*step1,mut band))
+  let h2=h*2
+  let w2=w*2
+  let step2=(h2+workers-1)/workers
+  std.tasks.par_for_chunks_mut(mut out,step2*w2*4,|k,mut band| scale2xBand(mid,w2,h2,k*step2,mut band))
+ }
+}
+
+pub fn megaFrameHd(mut g:Mega) needs {std.tasks.Tasks} {
+ megaFrame(mut g)
+ if g.fine>1 {scaleMegaHd(g.fixed.pixels,g.vdp.wide,g.vdp.tall,g.fine,mut g.fixed.mid,mut g.fixed.wide)}
+ else if !g.fixed.wide.is_empty() {g.fixed.wide=[];g.fixed.mid=[]}
+}
+
+test "Mega HD Scale2x, Scale3x and Scale4x smooth diagonals and match serial vs parallel" {
+ let w:u64=64;let h:u64=48
+ let src=Vec.filled<u32>(w*h,0xff101010)
+ // Draw a crisp 1-pixel diagonal stripe
+ for i in 0..32 {src[(i+4)*w+(i+8)]=0xffffffff}
+ for scale in [2u64,3,4] {
+  let m1=Vec.new<u32>();let o1=Vec.new<u32>()
+  let m2=Vec.new<u32>();let o2=Vec.new<u32>()
+  scaleMegaSerial(src,w,h,scale,mut m1,mut o1)
+  provide {std.tasks.PoolTasks} {scaleMegaHd(src,w,h,scale,mut m2,mut o2)}
+  assert o1.len()==w*scale*h*scale && o1==o2
+ }
+ // Verify Scale2x smoothed the inner corner of the diagonal at (9, 5)
+ let m=Vec.new<u32>();let o=Vec.new<u32>()
+ scaleMegaSerial(src,w,h,2,mut m,mut o)
+ // At (9,4) [above (9,5) is white? no, (8,4) is white, (9,5) is white, (8,5) has up=(8,4)=W and right=(9,5)=W -> top-right subpixel of (8,5) becomes white!]
+ assert o[(5*2)*(w*2)+(8*2+1)]==0xffffffff
+}
+
+test "Mega Drive 68000 clock boost runs cleanly and keeps snapshot validation passing" {
+ let g=Mega{}
+ assert loadMega(mut g,megaDemo())
+ g.pace=8
+ for _ in 0..5 {megaFrame(mut g)}
+ assert !g.bad && g.vdp.wide==320 && g.vdp.tall==224
+ let snap=megaPoint(mut g)
+ assert validMega(g,snap)
+}
+
+test "32X detection recognizes SEGA 32X headers and .32x extensions" {
+ let rom=Vec.filled<u8>(2048,0)
+ rom[0x100]=83;rom[0x101]=69;rom[0x102]=71;rom[0x103]=65
+ rom[0x104]=32;rom[0x105]=51;rom[0x106]=50;rom[0x107]=88
+ assert isMars(rom) && systemOf(rom,"Star Wars Arcade.bin")=="32X"
+ let plain=Vec.filled<u8>(2048,0)
+ assert !isMars(plain) && systemOf(plain,"Star Wars Arcade.32x")=="32X"
+}
+
+test "32X dual SH-2 clock boost runs without timer underflow and keeps snapshots valid" {
+ for pace in [6u64,8,12] {
+  let g=Mega{}
+  assert loadMega(mut g,marsDemo())
+  g.pace=pace
+  for _ in 0..6 {megaFrame(mut g)}
+  assert !g.bad && g.mars.there
+  let snap=megaPoint(mut g)
+  assert validMega(g,snap)
+ }
+}

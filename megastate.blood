@@ -30,7 +30,7 @@ priv fn validFm(f:Fm)->bool {
 }
 pub fn validMega(now:Mega,g:Mega)->bool {
  if g.side.fixed.rom.len()!=0 || g.flat || g.bad || g.disc.tracks.len()!=0 || g.name!=now.name || g.ram.len()!=65536 || (g.sram.len()!=now.sram.len() && now.serial.wires==0) || !validSerial(g.serial) || !validGun(g.gun) || (g.serial.wires!=0 && (g.serial.wires!=now.serial.wires || g.serial.data.len()!=now.serial.data.len())) || (g.from!=now.from && now.serial.wires==0) ||
- !within(g.banks,8,31) || g.banks[0]!=0 || g.ticks>1000000000000000 || g.pad>4095 || g.pad2>4095 || g.lines.len()!=3 {return false}
+ !within(g.banks,8,31) || g.banks[0]!=0 || g.ticks>1000000000000000 || g.fine<1 || g.fine>4 || g.pace<4 || g.pace>12 || g.spare>12 || g.cdSpare>12 || g.pad>4095 || g.pad2>4095 || g.lines.len()!=3 {return false}
  for p in g.lines {if p.data>255 || p.drive>255 || p.turn>9 || p.last>g.ticks {return false}}
  let c=g.cpu
  if !within(c.r,16,0xffffffff) || c.spare>0xffffffff || c.pc>0xffffffff || c.high>255 || c.f>31 || c.lost>0xffffffff || c.op>65535 || c.at>0xffffffff {return false}
@@ -63,6 +63,8 @@ pub fn installMega(mut now:Mega,move g:Mega) {
  let quick=now.cd.bios.quick
  let fast=now.cd.fast
  let ratio=now.cd.ratio
+ let fine=now.fine
+ let pace=now.pace
  now=move g
  now.abroad=abroad
  now.battery=battery
@@ -87,6 +89,8 @@ pub fn installMega(mut now:Mega,move g:Mega) {
  now.cd.bios.quick=quick
  now.cd.fast=fast
  now.cd.ratio=ratio
+ now.fine=fine
+ now.pace=pace
  now.fixed=move fixed
  now.side.fixed=move parts
  now.changed=true

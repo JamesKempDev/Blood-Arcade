@@ -2,7 +2,7 @@
 
 ## Start here
 
-Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.22.2**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
+Blood Arcade is a native Windows x64 retro game library and player for Game Boy, Game Boy Color, NES, Master System, Game Gear, Mega Drive, 32X, Mega-CD, PC Engine, PlayStation, Super Nintendo, Game Boy Advance, Neo Geo, PC Engine CD, Saturn and Nintendo 64. The current version is **0.22.3**. Read README.md for the user-facing controls, setup and compatibility notes. Start with `git status -sb`, `git log -1 --oneline` and `package.blood`.
 
 The 0.5.1 baseline was pushed to main as fe252eb. The 0.5.2 changes follow it on main as cff7f77, then the 0.5.3 controls, 0.5.4 controller menu, 0.5.5 library, 0.6.0 NES, 0.6.1 NES additions, 0.7.0 Sega systems, 0.8.0 Mega Drive, 0.9.0 add-ons, 0.9.1 disc loading, 0.9.2 Mega-CD message fixes, 0.9.3 sound fixes and 0.10.0 saves, sound chips, light guns and PC Engine, 0.11.0 graphics card support, 0.12.0 PlayStation, 0.12.1 a Drive page fix, 0.13.0 7z archives, 0.13.1 a PlayStation thread fix, 0.13.2 a memory card fix, 0.14.0 sharper PlayStation 3D and vibration, 0.14.1 PlayStation drawing times, 0.15.0 Super Nintendo, 0.15.1 its cartridge chips, 0.15.2 a crash fix, 0.15.3 a sound loader fix, 0.15.4 a floor edge fix and 0.15.5 a maths chip fix. Everything up to 0.18.2 is on main since PR 9, up to 0.19.5 since PR 10 and 0.19.6 since PR 11. The diagnostics branch starts at 3556001. The Nintendo 64 branch starts at the 0.20.0 commit cba8258. Check the actual working tree before editing, preserve local changes and stage only reviewed source and documentation. Track the Windows release at `Downloads/Blood Arcade.exe`. Keep other build outputs, games, credentials and local testing data outside Git.
 
@@ -64,7 +64,7 @@ The optional Mooneye runner in timing.blood returns without running ROMs when it
 | sega.blood, z80.blood | Master System and Game Gear bus, ports, boards and frame loop, and the Z80 |
 | vdp.blood, psg.blood | Sega picture and sound |
 | segastate.blood, segademo.blood, segatest.blood | Sega snapshots and battery files, the Coral Dive and Ember Run demos, tests |
-| mega.blood, m68k.blood | Mega Drive memory map, controllers, cartridge and frame loop, and the 68000 |
+| mega.blood, m68k.blood, megahd.blood | Mega Drive memory map, controllers, cartridge, frame loop, 68000, and 2x-4x edge-aware Scale2x/3x/4x upscaler |
 | mdp.blood, fm.blood | Mega Drive picture and FM sound |
 | megastate.blood, megademo.blood, megatest.blood | Mega Drive snapshots and battery files, the Aurora Reef demo, tests |
 | svp.blood | The extra processor of Virtua Racing |
@@ -1184,3 +1184,12 @@ Fixes distant road quad cracks at 2×–4× and optimizes HD VDP2 compositing in
 - **HD VDP1 quad seam closure (`sathd.blood`)**: In `shapeHd`, opaque distorted sprites and polygons (`kind 2..4`, `(mode & 0x8103) == 0`) now expand their max-X and max-Y vertices by `+(scale - 1)` to match their 1× pixel footprint (matching `kind 0/1`), closing `(scale - 1)`-pixel cracks between 1×-adjacent quads (e.g. Sega Rally's distant road and flat dust strips) identically on both CPU and GPU paths.
 - **HD VDP2 speedups (`sathd.blood`)**: Adds a `mode == 0` (`RPMD = 0`) fast path in `turned2Hd` that skips unused `gb`/`tb` rotation layer setup and caches the last `(x, y)` texel across HD sub-pixels when `!ta.on && ta.over == 0`, plus a `finish2Hd` fast path when color calculation and color offset are both off (`(r[0x74] & 0x7f) == 0 && (r[0x88] & 0x7f) == 0`).
 - **Checks**: `blood check --all-errors` clean, `blood lint` 0 findings, **481/481** Windows release tests passed, `--sat-card-check` passed all 18 scenes (**0 skipped, 0 differing pixels**), and `--regress demos 120 120` passed 16/16 systems (`Same`, `0 need review`). User-tested on Sega Rally (PAL 4× 1408×1024 + 200% SH-2 clock, 538 VDP1 cmds/frame): locked **50.0 FPS (100%, 0 over budget)** with CPU dropping **266% → 140%**, Saturn core **13.01 ms → 10.02 ms**, and HD VDP2 **4.58 ms → 2.87 ms**.
+
+## 0.22.3 Mega Drive / 32X / Mega-CD upscaling, clock boost & 32X detection (feat/mega-hd-boost)
+
+Adds 2×–4× edge-aware pixel-art upscaling, 150%–300% CPU clock boost, and improved 32X cartridge detection in 100% Blood (`megahd.blood`, `mega.blood`, `cd.blood`, `mars.blood`, `megastate.blood`, `session.blood`, `setup.blood`, `discmenu.blood`, `main.blood`, `diagnostics.blood`):
+
+- **F4 → Resolution (`Original / 2x / 3x / 4x`)**: Multithreaded Scale2x / Scale3x / Scale4x pixel-art upscaler (`megahd.blood`) writing to `MegaParts.wide` while keeping 1× native pixels in `g.fixed.pixels` so snapshots, previews, and rewind never grow.
+- **F7 → Console speed (`100% / 150% / 200% / 300%`)**: Boosts Mega Drive 68000 (`mega.blood`, preserving VDP DMA stalls and clamping controller port `last`), Mega-CD Sub-68000 (`cd.blood`, clamping `watchAt`), and 32X dual SH-2s (`mars.blood`, clamping `freeAt`/`guardAt`/`due`/`ready` to prevent timer underflow) while keeping VDP, Z80/FM/PSG, PWM, and CD audio locked to real time. Both settings persist per game in `extra.local.json` and appear in F12.
+- **32X detection (`mars.blood`, `session.blood`)**: `isMars` now handles SMD-interleaved ROMs and `"SEGA 32X"` / `"32X"` headers at `0x100..0x10f`, and `systemOf` checks `.32x` extensions (fixing Star Wars Arcade being misdetected as plain Mega Drive).
+- **Checks**: `blood check --all-errors` clean, `blood lint` 0 findings, **485/485** Windows release tests passed (including 4 new tests in `megahd.blood`), and `--regress demos 120 120` passed 16/16 systems (`Same`, `0 need review`). User-confirmed on Star Wars Arcade (32X) with upscaling and boosted Console speed.
