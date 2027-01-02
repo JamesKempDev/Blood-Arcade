@@ -111,3 +111,37 @@ test "gyro and touch are optional and release the stick" {
  assert isXInput([92,73,71,95,48,48])
  assert !isXInput([92,72,73,68])
 }
+
+test "4-seat controller hub handles saturation, hot-unplug, replug and feedback bounds" {
+ let a=App{names:[],profiles:loadProfiles([],false)}
+ let h=PadHub{devices:[
+  PadDevice{id:101,kind:XBOX_PAD,handle:1},
+  PadDevice{id:102,kind:DS4_PAD,handle:2},
+  PadDevice{id:103,kind:SENSE_PAD,handle:3},
+  PadDevice{id:104,kind:PRO_PAD,handle:4},
+  PadDevice{id:105,kind:HID_PAD,handle:5}
+ ]}
+ // First 4 devices occupy seats 0..3; 5th device is ignored without overflow.
+ syncSeats(mut a,h)
+ assert a.seats[0].id==101 && a.seats[1].id==102 && a.seats[2].id==103 && a.seats[3].id==104
+ assert a.seats[0].handle==1 && a.seats[3].handle==4
+ // Unplug seat 1 (DS4) and seat 3 (Switch Pro); seats 0 and 2 stay intact.
+ h.devices=[PadDevice{id:101,kind:XBOX_PAD,handle:1},PadDevice{id:103,kind:SENSE_PAD,handle:3}]
+ syncSeats(mut a,h)
+ assert a.seats[0].handle==1 && a.seats[1].handle==0 && a.seats[1].id==102
+ assert a.seats[2].handle==3 && a.seats[3].handle==0 && a.seats[3].id==104
+ // Replug DS4 with a new handle; it reclaims seat 1 by id.
+ h.devices.push(PadDevice{id:102,kind:DS4_PAD,handle:99})
+ syncSeats(mut a,h)
+ assert a.seats[1].handle==99 && a.seats[1].id==102 && a.seats[3].handle==0
+ // Extreme gyro & touch values clamp cleanly into signed 16-bit stick pairs.
+ let p=PadSample{gx:32767,gy:0-32768,tx:1919,ty:1079,touch:true}
+ padMotion(mut p,1,SENSE_PAD)
+ assert axis(p.raw[2]&65535)==32767 && axis(p.raw[2]>>16)==32767
+ padMotion(mut p,2,SENSE_PAD)
+ assert axis(p.raw[2]&65535)>0 && axis(p.raw[2]>>16)<0
+ // Out-of-bounds report sizes and unknown kinds return empty reports.
+ assert padReport(SENSE_PAD,false,9,0,0xffffffff,true,0).is_empty()
+ assert padReport(SENSE_PAD,false,1025,0,0xffffffff,true,0).is_empty()
+ assert padReport(HID_PAD,false,64,0,0xffffffff,false,0).is_empty()
+}

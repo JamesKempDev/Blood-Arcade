@@ -2606,3 +2606,50 @@ test "VR4300 JIT revalidates evicted overlay code after Index-Invalidate-I or DM
   assert a.r[1]==3480 && b.r[1]==3480 && j.evicted>=1
  }}
 }
+
+test "VR4300 JIT invalidates in-place KSEG0 code after guest CACHE Hit-Invalidate-I" {
+ provide {std.Unsafe} { provide {Jit} {
+  let a=Ultra{}
+  loadUltra(mut a,ultraDemo())
+  a.pc=0xffffffff80004000;a.next=0xffffffff80004004;a.delay=false
+  a.cp[12]=0x24000000;a.cp[16]=3;a.r[0]=0;a.r[1]=0;a.r[3]=30;a.r[4]=0xffffffff80004000
+  // Overlay A at 0x80004000: loop 30x (r1 += 5), then jump to 0x80004200 (different I-cache line!).
+  upoke(mut a,0x4000,0x24210005) // ADDIU r1, r1, 5
+  upoke(mut a,0x4004,0x2463ffff) // ADDIU r3, r3, -1
+  upoke(mut a,0x4008,0x1460fffd) // BNE r3, r0, 0x4000 (-3)
+  upoke(mut a,0x400c,0)          // NOP
+  upoke(mut a,0x4010,0x08001080) // J 0x80004200
+  upoke(mut a,0x4014,0)          // NOP
+  // At 0x80004200: execute CACHE 0x10 (Hit-Invalidate-I) on 0(r4), then idle.
+  upoke(mut a,0x4200,0xbc900000) // CACHE 0x10, 0(r4)
+  upoke(mut a,0x4204,0x1000ffff) // BEQ r0, r0, -1
+  upoke(mut a,0x4208,0)          // NOP
+  let b=a.clone()
+  let c=uTake(a);let d=uTake(b)
+  c.timed=true;d.timed=true
+  let j=CpuNative{}
+  defer {cpuDrop(mut j)}
+  // Run Overlay A (JIT compiles 0x4000) and let it reach 0x4200 (CACHE Hit-Invalidate-I).
+  for _ in 0..8 {
+   uRun(mut a,mut c,192)
+   if !cpuRunJit(mut b,mut d,mut j,192) {uRun(mut b,mut d,192)}
+  }
+  assert a.r[1]==150 && b.r[1]==150 && j.blocks>=1
+  // Overwrite 0x4000 in RDRAM with Overlay B (r1 += 19) and re-run 0x4200 CACHE Hit-Invalidate-I.
+  upoke(mut a,0x4000,0x24210013) // ADDIU r1, r1, 19
+  upoke(mut b,0x4000,0x24210013)
+  a.pc=0xffffffff80004200;a.next=0xffffffff80004204;a.delay=false;c.wait=1
+  b.pc=0xffffffff80004200;b.next=0xffffffff80004204;b.delay=false;d.wait=1
+  uRun(mut a,mut c,64)
+  if !cpuRunJit(mut b,mut d,mut j,64) {uRun(mut b,mut d,64)}
+  // Re-enter 0x4000: both must execute Overlay B (150 + 30*19 = 720).
+  a.r[3]=30;b.r[3]=30
+  a.pc=0xffffffff80004000;a.next=0xffffffff80004004;a.delay=false;c.wait=1
+  b.pc=0xffffffff80004000;b.next=0xffffffff80004004;b.delay=false;d.wait=1
+  for _ in 0..8 {
+   uRun(mut a,mut c,192)
+   if !cpuRunJit(mut b,mut d,mut j,192) {uRun(mut b,mut d,192)}
+  }
+  assert a.r[1]==720 && b.r[1]==720
+ }}
+}

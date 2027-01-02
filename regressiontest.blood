@@ -133,3 +133,193 @@ test "Saturn HD VDP2 turned2Hd and finish2Hd hot loops allocate zero heap memory
  satVdp2HdBudgetStep(v,r,mut w,mut out,wide,scale)
  assert out[0]!=0
 }
+
+@budget(max_heap_allocs: 0)
+priv fn satVdp1HdBudgetStep(v:Vdp1,mut draw:Vec<u16>,scale:u64) {
+ vdp1BandHd(v,mut draw,scale,0)
+}
+
+test "Saturn HD software VDP1 vdp1BandHd hot loop allocates zero heap memory after warmup" {
+ let v=Vdp1{}
+ startVdp1(mut v)
+ v.right=319;v.below=223
+ v.ram[0]=4;v.ram[2]=0;v.ram[3]=0x83e0
+ v.ram[6]=20;v.ram[7]=20;v.ram[8]=100;v.ram[9]=20
+ v.ram[10]=100;v.ram[11]=80;v.ram[12]=20;v.ram[13]=80
+ v.ram[16]=0x8000
+ let scale:u64=2
+ let draw=Vec.filled<u16>(131072*scale*scale,0)
+ satVdp1HdBudgetStep(v,mut draw,scale)
+ satVdp1HdBudgetStep(v,mut draw,scale)
+ assert draw[30*scale*(512*scale)+30*scale]==0x83e0
+}
+
+@budget(max_heap_allocs: 0)
+priv fn n64DrawPlannedBudgetStep(ram:Vec<u32>,hidden:Vec<u8>,q:Vec<u32>,plan:XPlan,mut w:XWork,mut g:UDraw) {
+ xDrawPlanned(ram,hidden,q,plan,mut w,mut g,true)
+}
+
+test "N64 xDrawPlanned raster hot loop allocates zero heap memory after warmup" {
+ let u=Ultra{exact:true}
+ assert loadUltra(mut u,ultraDemo())
+ let dp=UltraDp{image:0,size:2,width:64,x0:0,y0:0,x1:64,y1:64,fill:0x001f001f,other:3u64<<52}
+ // Fill Rectangle (op=54): (4,4)-(28,28) in 10.2 fixed point.
+ let q:Vec<u32> = [((54u64<<24)|((28u64*4)<<12)|(28u64*4)).to_u32(),(((4u64*4)<<12)|(4u64*4)).to_u32()]
+ let part=XPart{from:0,to:2,dp:dp.clone(),tall:64,width:64,size:2,scale:1}
+ let plan=xPlanPart(q,part,1)
+ let w=XWork{dp:dp.clone(),wide:64,tall:64,scale:1,lot:0,crew:1,c:Vec.filled<u32>(4096,0),z:Vec.filled<u32>(4096,0),heldC:Vec.filled<u8>(4096,0),heldZ:Vec.filled<u8>(4096,0)}
+ let g=uDrawState()
+ let hidden=Vec.filled<u8>(65536,0)
+ n64DrawPlannedBudgetStep(u.ram,hidden,q,plan,mut w,mut g)
+ n64DrawPlannedBudgetStep(u.ram,hidden,q,plan,mut w,mut g)
+ assert w.c[10*64+10]!=0
+}
+
+@overflow(wrap)
+priv fn testRng(mut state:u64)->u64 {
+ state=state*6364136223846793005+1442695040888963407
+ (state>>32)&0xffffffff
+}
+
+test "VR4300 x64 JIT differential property test matches uRun on random instruction blocks" (seed:u64) {
+ provide {std.Unsafe} { provide {Jit} {
+  let rng:u64=seed+1
+  let _=testRng(mut rng)
+  let a=costCpu([])
+  // Base scratch address in r1 = 0x80010000; loop counter in r2 = 120; seed registers r3..r10.
+  a.r[1]=0xffffffff80010000
+  a.r[2]=120
+  for r in 3..11 {a.r[r]=testRng(mut rng)&0xffff}
+  let prog=Vec.new<u64>()
+  // Generate 20 random MIPS ALU/shift/mem instructions using r3..r10 (preserving r0, r1, r2).
+  for _ in 0..20 {
+   let k=testRng(mut rng)%13
+   let rs=3+testRng(mut rng)%8
+   let rt=3+testRng(mut rng)%8
+   let rd=3+testRng(mut rng)%8
+   let imm=testRng(mut rng)&0xffff
+   let sa=testRng(mut rng)&31
+   let off=(testRng(mut rng)%16)*4
+   let op:u64=if k==0 {(9<<26)|(rs<<21)|(rt<<16)|imm}            // ADDIU rt, rs, imm
+    else if k==1 {(rs<<21)|(rt<<16)|(rd<<11)|0x21}               // ADDU rd, rs, rt
+    else if k==2 {(rs<<21)|(rt<<16)|(rd<<11)|0x23}               // SUBU rd, rs, rt
+    else if k==3 {(rs<<21)|(rt<<16)|(rd<<11)|0x24}               // AND rd, rs, rt
+    else if k==4 {(rs<<21)|(rt<<16)|(rd<<11)|0x25}               // OR rd, rs, rt
+    else if k==5 {(rs<<21)|(rt<<16)|(rd<<11)|0x26}               // XOR rd, rs, rt
+    else if k==6 {(rs<<21)|(rt<<16)|(rd<<11)|0x2a}               // SLT rd, rs, rt
+    else if k==7 {(rs<<21)|(rt<<16)|(rd<<11)|0x2b}               // SLTU rd, rs, rt
+    else if k==8 {(rt<<16)|(rd<<11)|(sa<<6)|0x00}                // SLL rd, rt, sa
+    else if k==9 {(rt<<16)|(rd<<11)|(sa<<6)|0x02}                // SRL rd, rt, sa
+    else if k==10 {(rt<<16)|(rd<<11)|(sa<<6)|0x03}               // SRA rd, rt, sa
+    else if k==11 {(43<<26)|(1<<21)|(rt<<16)|off}                // SW rt, off(r1)
+    else {(35<<26)|(1<<21)|(rt<<16)|off}                         // LW rt, off(r1)
+   prog.push(op)
+  }
+  // Loop back to 0x80004000, then idle.
+  prog.push(0x2442ffff) // ADDIU r2, r2, -1
+  let back=(0x10000-(prog.len()+1))&0xffff
+  prog.push(0x14400000|back) // BNE r2, r0, 0x80004000
+  prog.push(0)               // NOP delay slot
+  prog.push(0x1000ffff)      // BEQ r0, r0, -1 (idle)
+  prog.push(0)               // NOP
+  for i in 0..prog.len() {upoke(mut a,0x4000+4*i,prog[i])}
+  let ran=cpuParityCheck(a,[128,1024,1024,1024,1024])
+  assert ran>=50
+ }}
+}
+
+test "SH-2 x64 JIT differential property test matches interpreter on random instruction blocks" (seed:u64) {
+ provide {std.Unsafe} { provide {Jit} {
+  let rng:u64=seed+7
+  let _=testRng(mut rng)
+  let jit=Sh2Jit{}
+  defer {sh2JitDrop(mut jit)}
+  let sa=saturnBench()
+  sa.master.held=false;sa.master.sr=0xf0;sa.master.pc=0x06004000
+  sa.master.r[0]=8
+  sa.master.r[14]=0x06006000
+  sa.master.r[15]=0x06008000
+  for r in 1..9 {sa.master.r[r]=testRng(mut rng)&0xffff}
+  let prog=Vec.new<u64>()
+  // Generate 20 random SH-2 ALU/shift/swap/mul/mem instructions on R1..R8 (preserving R0, R14, R15).
+  for _ in 0..20 {
+   let k=testRng(mut rng)%13
+   let rn=1+testRng(mut rng)%8
+   let rm=1+testRng(mut rng)%8
+   let imm=testRng(mut rng)&0xff
+   let op:u64=if k==0 {0xe000|(rn<<8)|imm}             // MOV #imm, Rn
+    else if k==1 {0x300c|(rn<<8)|(rm<<4)}             // ADD Rm, Rn
+    else if k==2 {0x3008|(rn<<8)|(rm<<4)}             // SUB Rm, Rn
+    else if k==3 {0x2009|(rn<<8)|(rm<<4)}             // AND Rm, Rn
+    else if k==4 {0x200b|(rn<<8)|(rm<<4)}             // OR Rm, Rn
+    else if k==5 {0x200a|(rn<<8)|(rm<<4)}             // XOR Rm, Rn
+    else if k==6 {0x4000|(rn<<8)}                     // SHLL Rn
+    else if k==7 {0x4001|(rn<<8)}                     // SHLR Rn
+    else if k==8 {0x4008|(rn<<8)}                     // SHLL2 Rn
+    else if k==9 {0x4009|(rn<<8)}                     // SHLR2 Rn
+    else if k==10 {0x6008|(rn<<8)|(rm<<4)}            // SWAP.B Rm, Rn
+    else if k==11 {0x2e02|(rm<<4)}                    // MOV.L Rm, @R14
+    else {0x60e2|(rn<<8)}                             // MOV.L @R14, Rn
+   prog.push(op)
+  }
+  // DT R0; BF 0x06004000; SLEEP; NOP
+  prog.push(0x4010) // DT R0
+  let disp=(256-(prog.len()+2))&0xff
+  prog.push(0x8b00|disp) // BF 0x06004000
+  prog.push(0x001b)      // SLEEP
+  prog.push(0x0009)      // NOP
+  for i in 0..prog.len() {satWrite(mut sa.b,0x6004000+i*2,1,prog[i])}
+  let sb=sa.clone()
+  runSh2(mut sa.master,mut sa.b,sa.fixed.rom,2000)
+  runSatSh2Jit(mut sb.master,mut sb.b,sb.fixed.rom,2000,mut jit)
+  assert sa.master.pc==sb.master.pc && sa.master.sr==sb.master.sr
+  assert sa.master.high==sb.master.high && sa.master.low==sb.master.low
+  assert sa.master.asleep && sb.master.asleep
+  for i in 0..16 {assert sa.master.r[i]==sb.master.r[i]}
+  assert satRead(mut sa.b,0x6006000,2)==satRead(mut sb.b,0x6006000,2)
+  assert jit.executed>=50
+ }}
+}
+
+test "ROM header and system detection never trap on arbitrary or SMD-like bytes" (seed:u64) {
+ let rng:u64=seed+31
+ let _=testRng(mut rng)
+ for _ in 0..12 {
+  let len=testRng(mut rng)%600
+  let rom=Vec.filled<u8>(len,0)
+  for i in 0..len {rom[i]=(testRng(mut rng)&255).to_u8()}
+  let extPick=testRng(mut rng)%5
+  let name=if extPick==0 {"game.bin"} else if extPick==1 {"game.32x"} else if extPick==2 {"game.smd"} else if extPick==3 {"game.md"} else {""}
+  let mars=isMars(rom)
+  let _=megaRegions(rom)
+  let sys=systemOf(rom,name)
+  assert (!mars && extPick!=1) || sys=="32X"
+ }
+}
+
+test "Controller packet and orbit.ini profile parsers never trap on arbitrary inputs" (seed:u64) {
+ let rng:u64=seed+53
+ let _=testRng(mut rng)
+ for _ in 0..12 {
+  let len=testRng(mut rng)%96
+  let pkt=Vec.filled<u8>(len,0)
+  for i in 0..len {pkt[i]=(testRng(mut rng)&255).to_u8()}
+  let bt=(testRng(mut rng)&1)==1
+  let _=sonyInput(SENSE_PAD,bt,pkt)
+  let _=sonyInput(DS4_PAD,bt,pkt)
+  let _=proInput(pkt)
+  let kind=if testRng(mut rng)%3==0 {SENSE_PAD} else if (testRng(mut rng)&1)==0 {DS4_PAD} else {PRO_PAD}
+  let bytes=testRng(mut rng)%120
+  let rep=padReport(kind,bt,bytes,(testRng(mut rng)&255).to_u8(),(testRng(mut rng)&65535).to_u32(),(testRng(mut rng)&1)==1,testRng(mut rng)%6)
+  assert rep.is_empty() || rep.len()==bytes
+  let a=App{names:[],profiles:loadProfiles([],false)}
+  let lines:Vec<str> = [
+   "Gamepad.${testRng(mut rng)%500}|Nintendo 64=A:1,B:2",
+   "PadOptions.${testRng(mut rng)%500}|${testRng(mut rng)%6}|${if bt {"true"} else {"false"}}",
+   "Gamepad.bad|no-pipe-match",
+   "PadOptions.broken"
+  ]
+  loadPadPrefs(mut a,lines)
+  assert a.personal.len()<=256 && a.options.len()<=128
+ }
+}
