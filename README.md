@@ -70,6 +70,8 @@ These choices follow the cartridge contents, like saves, and live in library.loc
 
 ## Controls
 
+[Proposed controller features and Japanese game translation](CONTROLLER-ROADMAP.md) are documented separately from the controls available today.
+
 **Universal controllers in 0.22.0** — Blood Arcade supports Xbox / XInput, PlayStation DualShock 4, DualSense, Nintendo Switch Pro, and generic USB / Bluetooth HID gamepads in 100% Blood via Windows Raw Input and HID, with up to four active seats (including Nintendo 64 ports 3 and 4). Button prompts adapt to the active controller model, and each controller keeps its own per-system remapping and options across reconnects in `orbit.ini`.
 
 Press **F6** in the library or during a game, or choose Settings then Controls. A running game waits while the screen is open. Press **P** or click the controller selector at the top to switch between P1–P4; DualShock 4 and DualSense also offer **Stick only / Gyro aim / Touch stick**, DualSense adds **Trigger Free / Firm**, and **Test buzz** checks rumble. Each system keeps its own mapping for the keyboard and controller, stored in orbit.ini. Player 2 has one list, used by the NES, the Master System, the Mega Drive, the PC Engine, the PlayStation, Super Nintendo and Neo Geo.
