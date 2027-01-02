@@ -929,7 +929,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.22.0  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.22.1  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -1214,7 +1214,9 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
   } else {
    if a.fetch.reply!=0 {restFetch(mut a.fetch)}
    // Whatever may be asked for here needs the picture in the memory.
-   if modal || a.paused || !focus || p.click || key!=0 || edge!=0 {paintFetch(mut glass,mut machine.ultra)}
+   let fetchKey=key==9 || key==27 || key==32 || (key>=112 && key<=123)
+   let fetchPad=(edge&(PAD_Y|PAD_R3|PAD_START))!=0
+   if modal || a.paused || !focus || p.click || fetchKey || fetchPad {paintFetch(mut glass,mut machine.ultra)}
    let row=record(a,a.active)
    let nowPlay=Win.tick()
    if row<a.records.len() && focus && !modal && !a.paused && nowPlay-a.playedAt<1000 {a.records[row].played+=nowPlay-a.playedAt}

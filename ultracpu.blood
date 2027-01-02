@@ -350,7 +350,7 @@ priv struct UFetch {timed:bool=false,beat:u64=0,k:u64=0,queue:u64=0,quiet:u64=0,
  mode:u64=0,wait:u64=1,tag:u64=0,base:u64=0,readTag:[u64;64]=[0;64],readBase:[u64;64]=[0;64],writeTag:[u64;64]=[0;64],writeBase:[u64;64]=[0;64],
  itag:[u32;512]=[0;512],code:[u32;4096]=[0;4096],mark:[u32;4096]=[0;4096],dtag:[u32;512]=[0;512],data:[u32;2048]=[0;2048],
  // Away from held: read as a pair, the two kept every instruction waiting.
- overlap:u64=0,invalCount:u64=0,invalLines:[u32;64]=[0;64]}
+ overlap:u64=0,invalCount:u64=0,invalLines:[u32;256]=[0;256]}
 // What is remembered about pages holds for one kind of program only.
 priv fn uKeep(s:Ultra,mut cache:UFetch) {
  let mode=uMode(s)

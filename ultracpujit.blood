@@ -373,7 +373,7 @@ priv fn cpuSyncCode(mut j:CpuNative,s:Ultra,mut c:UFetch) needs {Jit} {
   cpuClearDisp(mut j)
   c.invalCount=0
  } else if c.invalCount>0 {
-  let dirty=c.invalCount>64
+  let dirty=c.invalCount>256
   if !dirty {
    for i in 0..c.invalCount {
     let l=(c.invalLines[i].to_u64()>>5)&262143
@@ -2560,5 +2560,49 @@ test "VR4300 JIT: ADD.D, SUB.D, MUL.D, DIV.S/D, SQRT.S/D, TRUNC.W.D, and CVT.W.D
    let ran=cpuParityCheck(a,[1024,1024,1024,1024,1024,1024,1024,1024])
    assert ran>=100
   }
+ }}
+}
+
+test "VR4300 JIT revalidates evicted overlay code after Index-Invalidate-I or DMA refill" {
+ provide {std.Unsafe} { provide {Jit} {
+  let a=Ultra{}
+  loadUltra(mut a,ultraDemo())
+  a.pc=0xffffffff80004000;a.next=0xffffffff80004004;a.delay=false
+  a.cp[12]=0x24000000;a.cp[16]=3;a.r[0]=0;a.r[1]=0;a.r[2]=0;a.r[3]=40
+  // Overlay A at 0x80004000: loop 40x (r1 += 10) so JIT compiles 0x4000, then jump to 0x80008000 (same I-cache line 0!)
+  upoke(mut a,0x4000,0x2421000a) // ADDIU r1, r1, 10
+  upoke(mut a,0x4004,0x2463ffff) // ADDIU r3, r3, -1
+  upoke(mut a,0x4008,0x1460fffd) // BNE r3, r0, 0x4000 (-3)
+  upoke(mut a,0x400c,0)          // NOP
+  upoke(mut a,0x4010,0x08002000) // J 0x80008000
+  upoke(mut a,0x4014,0)          // NOP
+  // Trampoline at 0x80008000 (evicts 0x4000 from 16 KB I-cache line 0)
+  upoke(mut a,0x8000,0x24420001) // ADDIU r2, r2, 1
+  upoke(mut a,0x8004,0x1000ffff) // BEQ r0, r0, -1 (idle)
+  upoke(mut a,0x8008,0)          // NOP
+  let b=a.clone()
+  let c=uTake(a);let d=uTake(b)
+  c.timed=true;d.timed=true
+  let j=CpuNative{}
+  defer {cpuDrop(mut j)}
+  // Run Overlay A -> compiles 0x4000, then jumps to 0x80008000 (evicting 0x4000 from I-cache)
+  for _ in 0..8 {
+   uRun(mut a,mut c,192)
+   if !cpuRunJit(mut b,mut d,mut j,192) {uRun(mut b,mut d,192)}
+  }
+  assert a.r[1]==400 && b.r[1]==400 && j.blocks>=1
+  // Now overwrite Overlay A at 0x4000 with Overlay B (r1 += 77) directly in RDRAM
+  // (simulating PI DMA or decompression while 0x4000 is evicted from I-cache)
+  upoke(mut a,0x4000,0x2421004d) // ADDIU r1, r1, 77
+  upoke(mut b,0x4000,0x2421004d)
+  a.r[3]=40;b.r[3]=40
+  a.pc=0xffffffff80004000;a.next=0xffffffff80004004;a.delay=false;c.wait=1
+  b.pc=0xffffffff80004000;b.next=0xffffffff80004004;b.delay=false;d.wait=1
+  for _ in 0..8 {
+   uRun(mut a,mut c,192)
+   if !cpuRunJit(mut b,mut d,mut j,192) {uRun(mut b,mut d,192)}
+  }
+  // Both must execute Overlay B (400 + 40*77 = 3480), not stale Overlay A (400 + 40*10 = 800)!
+  assert a.r[1]==3480 && b.r[1]==3480 && j.evicted>=1
  }}
 }
