@@ -136,7 +136,7 @@ priv fn turnArt(mut g:Mega,angle:f64,size:f64,ripple:f64) {
   let v=y.to_f64()-56.0
   let u=bend-120.0
   let x=128.0+u*co-v*si
-  let w=if g.cd.stage==2 {128.0} else {121.0}
+  let w=if g.cd.stage==2 {128.0} else {119.0}
   let h=w+u*si+v*co
   // Anything beyond the canvas is empty, but the start must fit 13 bits.
   wordPut(mut g.cd,PATHS+y*8,((x+8192.0)*8.0).to_i64()&65535)
@@ -285,13 +285,22 @@ pub fn stepShow(mut g:Mega)->bool {
  let key=pressed(mut g)
  playTune(mut g,f)
  if f%3==0 {
-  let t=f.to_f64()/150.0
-  let rest=if t>=1.0 {0.0} else {(1.0-t)*(1.0-t)}
-  let size=if t<1.0 {0.04+0.93*(1.0-rest)} else {0.97+std.f64.sin((f-150).to_f64()*0.05)*0.03}
-  let last=f>430
-  let out=if last {(f-430).to_f64()/50.0} else {0.0}
-  let sway=if t>=1.0 {std.f64.sin((f-150).to_f64()*0.025)*0.05} else {0.0}
-  turnArt(mut g,rest*12.0+sway+out*out*3.0,size+out*out*7.0,if f>165 && f<250 {(250-f).to_f64()*0.12} else {0.0})
+  // The wordmark is almost twice as wide as the stamp window is tall.
+  // Keep it compact through the spin, then ease up to full size. Retrace
+  // the same path on exit so the letters never cross a window edge.
+  let t=if f<150 {f.to_f64()/150.0} else if f<=430 {1.0} else if f<480 {(480-f).to_f64()/50.0} else {0.0}
+  let rest=1.0-t
+  let size=if t<0.58 {
+   let u=1.0-t/0.58
+   0.40-0.36*u*u
+  } else {
+   let u=(t-0.58)/0.42
+   0.40+0.54*u*u*(3.0-2.0*u)
+  }
+  let phase=if f>=150 {(f-150).to_f64()*0.025} else {0.0}
+  let sway=std.f64.sin(phase)*0.035*t
+  let pulse=std.f64.sin(phase*2.0)*0.02*t
+  turnArt(mut g,rest*rest*rest*12.0+sway,size+pulse,if f>165 && f<250 {(250-f).to_f64()*0.12} else {0.0})
   turnFloor(mut g,std.f64.sin(f.to_f64()*0.02)*60.0,2.0)
  }
  sendPart(mut g,f%3)
