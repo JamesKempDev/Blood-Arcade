@@ -476,7 +476,7 @@ priv fn ui(mut a:App,p:Pen,key:u64,edge:u32)->i32 needs {Win,Net,std.sys.Fs,std.
  icon(d,x+303,266,19,if star(a,i) {0xff5770} else {0xffffff},if star(a,i) {0xeb52} else {0xeb51})
  if a.details {
   label(d,x,355,22,0xffffff,"Cartridge")
-  label(d,x+151,360,16,0x85f5d6,"Compatibility    ${readRating(a.keys[idx])}")
+  label(d,x+151,360,16,0x85f5d6,"Compatibility    ${ratingName(readRating(a.keys[idx]))}")
   label(d,x,402,17,0xe0e0ef,clip(name,42))
   let hidden=isHidden(a.catalog,a.keys[idx])
   let inside=groupsWith(a.catalog,a.keys[idx])
@@ -868,7 +868,9 @@ priv fn showMeter(d:u64,r:Viewport,m:Meter,l:Lab,paused:bool,rewind:bool) needs 
  Win.select(d,Win.stock(18))
  Win.select(d,Win.stock(8))
  Win.mode(d,1)
- box(d,x,y,if r.w>=420 {400} else {165},31,10,0x12141e)
+ let detail=r.w>=420 && r.h>=80 && !l.timing.summary.is_empty()
+ box(d,x,y,if r.w>=420 {400} else {165},if detail {54} else {31},10,0x12141e)
+ if detail {label(d,x+11,y+27,15,0xffffff,l.timing.summary)}
  label(d,x+11,y+6,16,meterTone(m,paused || rewind),overlayLine(m,l,paused,rewind,r.w>=420))
 }
 priv fn meterTone(m:Meter,still:bool)->u32 {if !still && m.percent>0 && m.percent<95 {0xffac78} else {0x85f5d6}}
@@ -893,10 +895,12 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
   exePath=full.clone()
  }
  let args=std.os.args()
+ if !args.is_empty() && (args[0]=="--matrix" || args[0]=="--matrix-worker") {matrixCommand(args)?;return}
  if !args.is_empty() && (args[0]=="--regress" || args[0]=="--regression-worker") {
   regressionCommand(args)?
   return
  }
+ if !args.is_empty() && args[0]=="--timing-check" {timingCheck()?;return}
  if !args.is_empty() && args[0]=="--window64" {window64(args)?;return}
  if !args.is_empty() && args[0]=="--bench64" {bench64(args)?;return}
  if !args.is_empty() && args[0]=="--accuracy64" {accuracy64(args)?;return}
@@ -946,7 +950,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.22.4  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.23.1  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -981,8 +985,11 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  defer closeGlass(mut glass)
  let desktop=Desktop{}
  let meter=Meter{}
+ let displayClock=DisplayClock{}
  let deadline=counter()
  while Win.alive(h)!=0 {
+  let pass=preciseTime()
+  let sample=FrameCost{stamp:pass}
   let click=false
   let miss=false
   let key:u64=0
@@ -1028,8 +1035,8 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
    key=0
   }
   if a.active>=0 && !a.shelf.open && !a.remap.open && !a.lab.open {
-   if key==119 {a.lab.open=true;key=0}
-   if key==123 {writeReport(mut a.lab,machine);a.status=a.lab.message.clone();key=0}
+   if key==119 {a.lab.open=true;a.lab.last=lastTest(a.lab.key);key=0}
+   if key==123 {writeReport(mut a.lab,machine);pass=preciseTime();sample.stamp=pass;a.lab.timing.previous=0;a.status=a.lab.message.clone();key=0}
    if key==122 {a.full= !a.full; a.expanded=false}
    if key==121 {a.expanded= !a.expanded; a.full=false}
    if (a.full || a.expanded) && ((click && !aiming(a,machine)) || key==27) {
@@ -1110,6 +1117,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
   if large && a.paused && (edge&PAD_B)!=0 {a.full=false;a.expanded=false;edge&=PAD_B^0xffffffff}
   a.lab.profile.current=PlayerTimes{}
   let previousFrames=machine.frames
+  if library || modal || !focus || a.paused || a.rewinding || a.fast {a.lab.timing.previous=0}
   let priorHealth=if library {""} else {health(a.lab.monitor.data,machine)}
   if a.active<0 {
    meter=Meter{}
@@ -1218,7 +1226,8 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
      a.shelf=Shelf{}
      a.rewinding=false
      setDuration(mut machine,a.display.rewind)
-     a.lab=Lab{rating:readRating(a.keys[chosen.to_u64()])}
+     let playKey=a.keys[chosen.to_u64()].clone()
+     a.lab=Lab{rating:readRating(playKey),key:playKey.clone(),system:machine.system.clone(),last:lastTest(playKey)}
      a.active=chosen
      a.recent=a.names[chosen.to_u64()].clone()
      a.suspended=a.recent.clone()
@@ -1300,9 +1309,13 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
     }
     if machine.kind==.Sat {chooseSatCard(mut glass,mut machine.sh2Jit,a.card && machine.sat.fine>1)}
     if machine.kind==.Mega || machine.kind==.Snes || machine.kind==.Gba || machine.kind==.Neo || machine.kind==.Psx {chooseMega(mut machine,extraFor(a.extras,a.nes.key))}
+    sample.checkpoint=machine.history.capacity>0 && machine.history.phase==0
     player(mut a,mut machine,p,key,hands,edge,buttons2,mut glass)
     if priorHealth!=health(a.lab.monitor.data,machine) {refresh=true}
-    if a.active<0 {a.lab=Lab{}}
+    if a.active<0 {
+     if !(try recordPlay(a.lab)).is_ok() {toast(mut a,"Could not save local compatibility data.")}
+     a.lab=Lab{}
+    }
     if a.setupChanged {
      a.setupChanged=false
      let choice=a.nes.clone()
@@ -1311,7 +1324,10 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
     }
     if a.active>=0 && !a.rewinding && !a.paused && !a.fast && !machine.fault {
      if sound.rate!=soundRate(machine) {stopAudio(sound);sound=startAudio(soundRate(machine))}
+     let audioStart=preciseTime()
      sendAudio(mut sound,machine.sound(),a.volume)
+     sample.audio=benchNs(preciseTime()-audioStart,hz)/1000
+     sample.dry=sound.drained;sample.full=sound.saturated
     }
     if a.active<0 || (!a.rewinding && Win.tick()-savedAt>1500) {
      a.saveError= !(try keepBattery(mut machine)).is_ok()
@@ -1355,6 +1371,9 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
   let carded=playing && a.card && glass.ready
   if !carded && hideGlass(mut glass) {painted=""}
   if playing {
+   let drawStart=preciseTime()
+   let normal=machine.frames==previousFrames+1 && !machine.fault && !a.paused && !a.fast && !a.rewinding && focus
+   if normal && carded {displayBegin(mut displayClock,mut a.lab.timing,pass)}
    let area=gameArea(view,large,width,height)
    let r=screenArea(area,machine.width,machine.height,a.display.scale)
    if !carded && (large || refresh) {
@@ -1408,6 +1427,8 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
     let info:Vec<u32> = [40,machine.width.to_u32(),4294967295-machine.height.to_u32()+1,2097153,0,0,0,0,0,0]
     let _=Win.stretch(out,r.x,r.y,r.w,r.h,0,0,machine.width,machine.height,machine.picture(),info,0,0xcc0020)
    }
+   displayEnd(mut displayClock)
+   sample.draw=benchNs(preciseTime()-drawStart,hz)/1000
    sampleRate(mut meter,counter(),hz,machine.frames-previousFrames,machine.rate,machine.period)
    let stamp=Win.tick()
    if a.paused || a.rewinding {a.lab.monitor.data.at=0}
@@ -1422,15 +1443,28 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
      noteGlass(mut glass,out,(area.w-bar)/2,area.h-60,bar,41,rewindNote(machine),0xffffff,filled)
     } else if a.display.overlay && r.w>=185 {
      let lines=overlayLine(meter,a.lab,a.paused,a.rewinding,r.w>=420)
-     let details=machine.kind==.N64 && machine.ultra.exact && !a.lab.profile.summary.is_empty() && r.w>=420 && r.h>=80
-     if details {lines.push("\n${a.lab.profile.summary}")}
-     noteGlass(mut glass,out,r.x-area.x+10,r.y-area.y+10,if r.w>=420 {400} else {166},if details {54} else {32},lines,meterTone(meter,a.paused || a.rewinding),-1)
+     let details= !a.lab.timing.summary.is_empty() && r.w>=420 && r.h>=80
+     if details {lines.push("\n${a.lab.timing.summary}")}
+     let extra=details && machine.kind==.N64 && machine.ultra.exact && !a.lab.profile.summary.is_empty() && r.h>=102
+     if extra {lines.push("\n${a.lab.profile.summary}")}
+     noteGlass(mut glass,out,r.x-area.x+10,r.y-area.y+10,if r.w>=420 {400} else {166},if extra {76} else if details {54} else {32},lines,meterTone(meter,a.paused || a.rewinding),-1)
     }
     let swap=preciseTime()
     showGlass(mut glass)
     a.lab.profile.current.swap=preciseTime()-swap
     if !glass.ready {painted=""}
    }
+   if normal {
+    let end=preciseTime()
+    sample.frame=machine.frames;sample.at=benchNs(end,hz)/1000
+    sample.work=benchNs(end-pass,hz)/1000
+    sample.core=benchNs(a.lab.profile.current.core,hz)/1000
+    sample.swap=benchNs(a.lab.profile.current.swap,hz)/1000
+    sample.submit=benchNs(a.lab.profile.current.submit,hz)/1000
+    sample.save=benchNs(a.lab.profile.current.save+a.lab.profile.current.read,hz)/1000
+    sample.cpu=a.lab.monitor.data.cpu
+    logCost(mut a.lab.timing,sample,targetUs(machine),playerMode(machine,carded,a.sharp))
+   } else {a.lab.timing.previous=0}
    if a.lab.profile.current.start!=0 && machine.frames==previousFrames+1 && !machine.fault {
     let mode=machine.ultra.fine*1000+machine.ultra.pace*10+cBit(machine.ultra.card.on,0)+cBit(machine.ultra.fastGpu,1)
     playerDone(mut a.lab.profile,preciseTime(),hz,machine.ultra.pal,mode,a.lab.monitor.data.still==0)
@@ -1461,7 +1495,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  cancelLogin(mut a.cloud)
  restUpgrade(mut a.upgrade)
  paintFetch(mut glass,mut machine.ultra)
- if a.active>=0 {remember(mut a,mut machine)?}
+ if a.active>=0 {remember(mut a,mut machine)?;recordPlay(a.lab)?}
  keepBattery(mut machine)?
 }
 pub fn main() fails {std.sys.IoError} {provide {std.Unsafe} {provide {Win,Gl,Card,Paint,PaintText,Wave,Net,Jit,std.sys.Host,std.tasks.PoolTasks} {run()?}}}
@@ -1582,7 +1616,7 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32,mut glass:
  if a.paused && a.settings && (e&PAD_B)!=0 {if a.swapOpen {a.swapOpen=false} else {a.settings=false;a.graphics=false;a.setup=false}}
  if a.graphics {graphicsPanel(mut a,m,p)} else if a.setup {setupPanel(mut a,mut m,p)} else if a.settings {displayPanel(mut a,mut m,p)} else {
   label(d,759,102,22,0xffffff,"Playback")
-  if btn(p,889,96,152,if a.lab.recording {"Recording   F8"} else {"Diagnostics F8"},a.lab.recording) {a.lab.open=true;return}
+  if btn(p,889,96,152,if a.lab.recording {"Recording   F8"} else {"Diagnostics F8"},a.lab.recording) {a.lab.open=true;a.lab.last=lastTest(a.lab.key);return}
   if btn(p,759,151,135,if a.paused {"Resume"} else {"Pause"},true) {a.paused= !a.paused}
   if btn(p,904,151,136,if a.fast {"Speed  ${a.display.boost}x"} else {"Speed  1x"},a.fast) {a.fast= !a.fast}
   if btn(p,759,203,135,"Graphics  F4",false) {a.settings=true;a.graphics=true}
@@ -1643,7 +1677,11 @@ priv fn player(mut a:App,mut m:Session,p:Pen,k:u64,b:u32,e:u32,b2:u32,mut glass:
    let frameInput=if a.lab.recording {traceInput(m,input,two)} else {TraceFrame{}}
    if m.kind==.N64 && m.ultra.exact {
     playerStep64(mut m,mut glass,input,a.lab.recording || turn+1==turns,mut a.lab.profile.current)
-   } else {advanceCrew(mut m,input,0,1)}
+   } else {
+    let startCore=preciseTime()
+    advanceCrew(mut m,input,0,1)
+    a.lab.profile.current.core=preciseTime()-startCore
+   }
    if a.lab.recording {
     paintFetch(mut glass,mut m.ultra)
     finishTrace(mut a.lab,m,frameInput)}

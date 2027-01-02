@@ -1,4 +1,4 @@
-# Blood Arcade 0.22.4 for Windows x64
+# Blood Arcade 0.23.1 for Windows x64
 
 [Download Blood Arcade.exe](https://raw.githubusercontent.com/JamesKempDev/Blood-Arcade/main/Downloads/Blood%20Arcade.exe) and run it from a writable folder. Existing players can use Settings → Updates.
 
@@ -6,20 +6,33 @@ If Rogue Squadron stopped during startup on 0.21.7.30, choose **Details → Rest
 
 Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. The embedded OpenGL compute shaders for high-resolution Nintendo 64 and Saturn graphics are written in GLSL. Without a suitable card the same work is done in Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
+**Super Nintendo in 0.23.1** — Fixed a startup freeze with **F7 → Console speed** at 150%, 200% and 300%. If an old session opens on a blank screen, choose **Details → Restart** for a fresh boot. The built-in Lantern Run demo exercises all four clocks and resolutions in the F8 benchmark.
+
 ## Diagnostics
 
 **Saturn HD in 0.21.14** — Enable Graphics card in Settings and choose 2×, 3× or 4× resolution with F4. On compatible OpenGL 4.3 devices the GPU draws VDP1 sprites and polygons. Blood composites the VDP2 layers on the CPU. Original resolution, unsupported drawing modes and lists that exceed GPU limits use software rendering. F12 reports the GPU and CPU list counts, the last GPU device time and the recent average cost of each video chip. Switch Graphics card off to compare with software rendering.
 
-**F3** toggles the live meter. Wider pictures include process CPU usage (100% is one logical CPU) and the peak of generated audio before volume adjustment. With Nintendo 64 exact graphics, a second line shows the time for emulation (Core) and for sending work to the graphics card (Submit), and the slowest 1% of frames (P99). **F12** has the full breakdown. The meter samples twice a second. **F8** pauses play for a snapshot with the main processor address, frame number, audio queue and possible stalls. A still picture and repeated addresses are clues. Menus and waiting for input can look the same.
+## Performance and accuracy in 0.23.0
+
+**F3** toggles the live meter. Wider pictures include process CPU usage (100% is one logical CPU) and the peak of generated audio before volume adjustment. On a wide display you also get the 1% low FPS, 95th percentile frame spacing, frames over budget and audio drains. With Nintendo 64 exact graphics, a third line shows the time for emulation (Core) and for sending work to the graphics card (Submit), and the 99th percentile work time (P99). **F12** has the full breakdown. The meter samples twice a second. **F8** pauses play for a snapshot with the main processor address, frame number, audio queue and possible stalls. A still picture and repeated addresses are clues. Menus and waiting for input can look the same.
 
 - **F12** or **Save report** replaces Diagnostics.local.txt beside the program. It contains measurements and replay results. It omits game names, identifiers, paths, pictures, sound, inputs and saves. Nothing is uploaded.
 - **1** starts recording and resumes play. Open F8 and press 1 to stop early. **2** runs a muted replay on a private copy, comparing picture and audio checksums, processor address and fault status every frame. **3** frees it. The original game stays where you left it. The copy uses extra memory and needs the same disc available.
 - Each recording covers up to 600 emulated frames, including both players, analog sticks, light gun and clock inputs. Rewind, opening slots, quick load or setup can stop a recording. Recordings stay in memory unless you choose Keep case. A match verifies repeatability. Hardware accuracy needs separate checks.
 - **4** cycles your own compatibility rating. Find it again in Library → Details. Ratings live beside saves and are independent of automatic warnings.
 
+- **8** in F8 switches the preview to the frame graph. The white line marks the system's target. Orange marks gaps over 125% of target. Pink marks an empty audio queue after playback began. A drained queue indicates a risk of a dropout. It cannot tell you what came out of the speakers.
+- **F12** includes up to ten seconds of normal play, plus the lead-in to the worst recorded incident in the current mode. Play normally for a few seconds first. The report separates time between displayed frames from time spent working. It lists the longest measured stage as a clue. GPU display time overlaps host work and may be unavailable or delayed.
+- **9** in F8 benchmarks the built-in demos at every supported resolution and console clock combination. Leave play paused for steadier results. Open **Test results** and read `latest-matrix.txt`. The sweep can take several minutes. The 1% low uses the average of the slowest 1% of frame times, rounded up to at least one frame. In offline tests this measures uncapped throughput.
+- **Compatibility** records live in `Regression/Compatibility` on this computer. Gameplay summaries, automated checks and individual benchmark settings are separate. Reopen F8 to see the last automated result. A matching output means the observations repeated. It does not certify console accuracy or replace your own rating.
+
 ## Automated regression tests
 
 While a game is open, press **F8**. **Test demos (6)** runs 120 frames on each of the sixteen systems. **Test Games (7)** runs 600 frames per local game. The tests run in the background, so you can leave Diagnostics. **Test results** opens the Regression folder. Open `latest-demos.txt` or `latest-local.txt` to see progress and the final summary.
+
+Run `"Blood Arcade.exe" --matrix demos 120` for all systems, append a system index (0–15) for just one, or replace `demos` with one local game path. Use 1–3600 measured frames. Runs start fresh without loading saves. The sweep compares against the previous run with the same selection and frame count. PlayStation enhanced modes use the native picture for the checksum. Nintendo 64 GPU results include readback. Keep the whole Regression folder private.
+
+Standard tests compare video, audio, CPU position, warnings and replay separately from speed. Mean, P95, P99 and worst work times exclude screenshot writes and checksum calculations. The older overall speed figure includes diagnostics. Keep older results beside the program for before-and-after comparisons.
 
 To repeat a gameplay moment, start a recording with **1**, play, then open F8 and stop it with **1**. Use **Keep case (5)** to save the starting checkpoint and inputs. The next suite that includes the same game checks the latest case after the cold boot. It reports the first frame that differs. **Clear (3)** only clears the in-memory recording. Older saved cases remain in Regression/Cases.
 

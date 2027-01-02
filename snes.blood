@@ -352,7 +352,7 @@ priv fn snPut(mut s:Snes,m:u64,a:u64,v:u64) {
 priv fn runSound(mut s:Snes) {
  // The sound computer has a clock of its own, 1.024 MHz.
  let to=s.ticks*128000/(if s.european {2660171} else {2684659})
- runSpc(mut s.apu,to,mut s.fixed.pcm)
+ runSpc(mut s.apu,to,mut s.fixed.pcm,s.pace>4)
 }
 priv fn snH(s:Snes)->u64 {if s.ticks>s.start {s.ticks-s.start} else {0}}
 priv fn latchPlace(mut s:Snes) {

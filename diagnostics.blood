@@ -73,6 +73,8 @@ priv struct TraceFrame {
  video:u64=0,audio:u64=0,pc:u64=0,fault:bool=false
 }
 priv struct Lab {
+ key:str="",system:str="",last:str="",
+ timing:FrameLog=FrameLog{},graph:bool=false,
  profile:PlayerProfile=PlayerProfile{},
  open:bool=false,monitor:Monitor=Monitor{},recording:bool=false,
  seed:Vec<Session> = [],trial:Vec<Session> = [],frames:Vec<TraceFrame> = [],
@@ -201,11 +203,12 @@ priv fn reportText(l:Lab,s:Session)->str {
  } else if s.kind==.Psx {
   "Console speed: ${s.psx.pace*25}%\n"
  } else {""}
- "Blood Arcade 0.22.4\nSystem: ${s.system}\nRating: ${ratingName(l.rating)}\nStatus: ${health(v,s)}\nFrame: ${s.frames}\nMain PC (decimal): ${programAddress(s)}\nImage: ${s.width} x ${s.height}\nFPS: ${v.fps/10}.${v.fps%10}\nSpeed: ${v.speed}%\nCPU (one logical core = 100%): ${v.cpu}%\nAudio: ${soundRate(s)} Hz, peak ${v.peak}%, queued ${v.queued} blocks, device failed ${v.failed}\nRecent PC samples:$history\nStatic frames: ${v.still}\nRepeated PC samples: ${v.looping}\nTrace frames: ${l.frames.len()}\nReplay: ${l.result}\n$extra"
+ "Blood Arcade 0.23.1\nSystem: ${s.system}\nRating: ${ratingName(l.rating)}\nStatus: ${health(v,s)}\nFrame: ${s.frames}\nMain PC (decimal): ${programAddress(s)}\nImage: ${s.width} x ${s.height}\nFPS: ${v.fps/10}.${v.fps%10}\nSpeed: ${v.speed}%\nCPU (one logical core = 100%): ${v.cpu}%\nAudio: ${soundRate(s)} Hz, peak ${v.peak}%, queued ${v.queued} blocks, device failed ${v.failed}\nRecent PC samples:$history\nStatic frames: ${v.still}\nRepeated PC samples: ${v.looping}\nTrace frames: ${l.frames.len()}\nReplay: ${l.result}\n$extra\n${frameReport(l.timing)}"
 }
 priv fn writeReport(mut l:Lab,s:Session) needs {std.sys.Fs} {
  let path="Diagnostics.local.txt"
- l.message=if (try std.sys.Fs.write_atomic(path,std.bytes.of_str(reportText(l,s)))).is_ok() {"Saved Diagnostics.local.txt beside Blood Arcade."} else {"Could not write report. Check folder access."}
+ let saved=(try recordPlay(l)).is_ok()
+ l.message=if (try std.sys.Fs.write_atomic(path,std.bytes.of_str(reportText(l,s)))).is_ok() {if saved {"Saved Diagnostics.local.txt beside Blood Arcade."} else {"Saved report. Compatibility write failed."}} else {"Could not write report. Check folder access."}
 }
 priv fn overlayLine(m:Meter,l:Lab,paused:bool,rewind:bool,wide:bool)->str {
  let v=l.monitor.data.clone()
@@ -256,9 +259,9 @@ priv fn labView(mut l:Lab,mut s:Session,p:Pen,k:u64,e:u32,key:str) needs {Win,st
  label(d,76,354,16,0xccc5de,"${s.width} x ${s.height}       ${soundRate(s)} Hz       ${v.queued} audio blocks queued")
  label(d,76,384,16,0xccc5de,"Static frames   ${v.still}       Repeated PC samples   ${v.looping}")
  label(d,76,426,15,0xaaaac1,"Static menus and idle loops can trigger a warning.")
- label(d,76,453,15,0xaaaac1,"Reports exclude game names, inputs and save data.")
+ label(d,76,453,15,0xaaaac1,clip(l.last,54))
  box(d,568,224,478,270,18,0x070810)
- if l.trial.is_empty() {labPreview(d,s)} else {labPreview(d,l.trial[0]);replayStep(mut l)}
+ if l.graph && l.trial.is_empty() {timingGraph(d,l.timing)} else if l.trial.is_empty() {labPreview(d,s)} else {labPreview(d,l.trial[0]);replayStep(mut l)}
  let busy= !l.trial.is_empty()
  label(d,54,515,19,0xffffff,if busy {"Playback   ${l.pos} / ${l.frames.len()}"} else {"Input recording    ${l.frames.len()} / 600 frames"})
  label(d,570,515,19,0xffffff,"My compatibility rating")
@@ -273,11 +276,11 @@ priv fn labView(mut l:Lab,mut s:Session,p:Pen,k:u64,e:u32,key:str) needs {Win,st
  if btn(p,408,554,128,"Clear    3",false) || k==51 {
   let rating=l.rating
   let data=std.mem.replace(mut l.monitor,Monitor{})
-  l=Lab{open:true,rating,monitor:move data}
+  l=Lab{open:true,rating,monitor:move data,key:key.clone(),system:s.system.clone(),last:lastTest(key)}
  }
  if btn(p,568,554,477,"${ratingName(l.rating)}     /     Change    4",false) || k==52 {
   let next=(l.rating+1)%5
-  if (try std.sys.Fs.write_atomic("$key.rating",std.bytes.of_str(ratingName(next)))).is_ok() {l.rating=next;l.message="Rating saved in Library details."}
+  if (try std.sys.Fs.write_atomic("$key.rating",std.bytes.of_str(ratingName(next)))).is_ok() {l.rating=next;l.message=if (try recordPlay(l)).is_ok() {"Rating saved in Library details."} else {"Rating saved. Compatibility write failed."}}
   else {l.message="Could not save rating."}
  }
  if btn(p,568,602,162,"Keep case    5",false) || k==53 {
@@ -289,7 +292,11 @@ priv fn labView(mut l:Lab,mut s:Session,p:Pen,k:u64,e:u32,key:str) needs {Win,st
  if btn(p,894,602,151,"Test Games  7",false) || k==55 {
   l.message=if runChild("--regress Games 600 600",0)==0 {"Running local Games in background. See Regression/latest-local.txt."} else {"Could not start the local suite."}
  }
- label(d,54,609,16,0xff9db0,clip(l.result,53))
+ if btn(p,52,602,174,if l.graph {"Preview    8"} else {"Frame times    8"},l.graph) || k==56 {l.graph= !l.graph}
+ if btn(p,236,602,155,"Benchmark   9",false) || k==57 {
+  l.message=if runChild("--matrix demos 120",0)==0 {"Testing demo settings. See Regression/latest-matrix.txt."} else {"Could not start benchmark."}
+ }
+ label(d,400,609,15,0xff9db0,clip(l.result,19))
  label(d,54,640,16,0xc3c4db,if l.message.is_empty() {"F8 returns here. Replay checks video, audio and CPU position on a private copy. Keep test case saves a private checkpoint and inputs."} else {l.message.clone()})
 }
 test "diagnostic replay agrees on every system without mutating the original" {
