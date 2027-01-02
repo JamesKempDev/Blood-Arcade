@@ -269,7 +269,7 @@ test "the signal processor reads on and a table colours each dot" {
  for i in 0..8 {setLong(mut s.b,0x6004000+i*4,i+10)}
  // The usual form of a transfer into page 1, four long words.
  s.b.brain.ra=0x6004000/4
- brainMove(mut s.b,(2<<15)|(1<<8)|4)
+ let _=brainMove(mut s.b,(2<<15)|(1<<8)|4)
  for i in 0..4 {assert s.b.brain.data[64+i].to_u64()==i+10}
  assert s.b.brain.ra==0x6004010/4
  // The top bit leaves the dot out, but its line colour is still noted.
@@ -456,4 +456,250 @@ test "a game can still change sides as the picture begins" {
  assert s.b.v1.show[5]==0 && s.b.v1.reg[1]==2
  satFrame(mut s)
  assert s.b.v1.reg[1]==3 && s.b.v1.show[5]==0x1234
+}
+test "Saturn Phase 1: SCU DSP T0/LPS/PRG-DMA, SCU DMA stride, cartridges, 3D pad, CD paging, SH-2 cache" {
+ let s=saturnBench()
+ // 1. SCU DMA non-VDP destination stride (put = 8 bytes) and Work RAM-L mirror (0x300000).
+ for i in 0..4 {setLong(mut s.b,0x6004000+i*4,0x11110000+i)}
+ setLong(mut s.b,0x5fe0000,0x6004000)
+ setLong(mut s.b,0x5fe0004,0x00300100)
+ setLong(mut s.b,0x5fe0008,16)
+ setLong(mut s.b,0x5fe000c,0x103)
+ setLong(mut s.b,0x5fe0014,7)
+ setLong(mut s.b,0x5fe0010,0x101)
+ assert satRead(mut s.b,0x200100,2)==0x11110000 && satRead(mut s.b,0x200104,2)==0 && satRead(mut s.b,0x200108,2)==0x11110001 && satRead(mut s.b,0x200118,2)==0x11110003
+ // 2. SCU DSP T0 DMA flag, LPS single-step timing, and PRG DMA reset to PC=0.
+ setLong(mut s.b,0x6004200,0xf0000000)
+ s.b.brain.ra=0x6004200/4
+ s.b.brain.pc=5
+ let _=brainMove(mut s.b,(2<<15)|(4<<8)|1)
+ assert s.b.brain.pc==0 && (brainStatus(mut s.b.brain)&0x800000)!=0 && holds(s.b.brain,32|8)
+ // LPS repeats the next ALU instruction one step at a time.
+ s.b.brain.lop=3
+ s.b.brain.a=10
+ s.b.brain.p=1
+ s.b.brain.code[0]=0xe8000000
+ s.b.brain.code[1]=((4u64<<26)|(2u64<<17)).to_u32()
+ s.b.brain.code[2]=0xf0000000
+ s.b.brain.pc=0
+ s.b.brain.run=true
+ brainRun(mut s.b,2)
+ assert s.b.brain.lps && s.b.brain.a==11 && s.b.brain.dmaLeft==0
+ brainRun(mut s.b,10)
+ assert !s.b.brain.lps && !s.b.brain.run && s.b.brain.a==14
+ // 3. Cartridge modes: 1 MB RAM (0x5a, mirrored 512 KB banks), Backup RAM (0x21, device 1), None (0xffff).
+ s.b.cart=1
+ assert satRead(mut s.b,0x4ffffff,0)==0x5a
+ satWrite(mut s.b,0x2400000,2,0x12345678)
+ satWrite(mut s.b,0x2600000,2,0x89abcdef)
+ assert satRead(mut s.b,0x2480000,2)==0x12345678 && satRead(mut s.b,0x2680000,2)==0x89abcdef
+ s.b.cart=2
+ assert satRead(mut s.b,0x4ffffff,0)==0x21
+ let head:u64=0x6010000
+ let from:u64=0x6020000
+ let w=std.bytes.of_str("EXTSAVE_001")
+ for i in 0..11 {satWrite(mut s.b,head+i,0,w[i].to_u64())}
+ setLong(mut s.b,head+28,1000)
+ for i in 0..1000 {satWrite(mut s.b,from+i,0,(i*3+5)&255)}
+ let c=Sh2{r:Vec.filled<u64>(16,0)}
+ c.r[4]=1;c.r[5]=head;c.r[6]=from;c.r[7]=0
+ backupCall(mut s.b,mut c,20)
+ assert c.r[0]==0 && s.b.cartChanged
+ c.r[4]=1;c.r[5]=head;c.r[6]=0x6040000
+ backupCall(mut s.b,mut c,21)
+ assert c.r[0]==0 && satRead(mut s.b,0x6040000,0)==5 && satRead(mut s.b,0x6040000+999,0)==(999*3+5)&255
+ s.b.cart=3
+ assert satRead(mut s.b,0x4ffffff,0)==0xff
+ // 4. SMPC 3D Control Pad (ID 0x16, 8 bytes) & SETTIME (0x16).
+ s.b.smpc.analog=true
+ s.b.smpc.lx=[200,128];s.b.smpc.ly=[40,128];s.b.smpc.rt=[180,0];s.b.smpc.lt=[90,0]
+ s.b.smpc.reg[1]=0;s.b.smpc.reg[3]=8
+ s.b.smpc.command=0x10
+ smpcDone(mut s.b)
+ assert s.b.smpc.reg[0x21]==0xf1 && s.b.smpc.reg[0x23]==0x16 && s.b.smpc.reg[0x29]==200 && s.b.smpc.reg[0x2b]==40 && s.b.smpc.reg[0x2d]==180 && s.b.smpc.reg[0x2f]==90
+ // 5. CD-Block ReadDirectory (0x71) paging past 254 files & PutSectorData (0x64).
+ s.b.cd.files.clear()
+ for i in 0..300 {s.b.cd.files.push(SatFile{fad:200+i,size:2048})}
+ let _=orderDisc(mut s.b,0x7100,0,0,260)
+ let scope=orderDisc(mut s.b,0x7200,0,0,0)
+ assert scope[1]==40 && scope[3]==260
+ let _=orderDisc(mut s.b,0x6400,0,0x100,1)
+ for k in 0..1024 {cdPut(mut s.b,0x5818000,65535,0xaa00|(k&255))}
+ let done=orderDisc(mut s.b,0x600,0,0,0)
+ assert done[1]==1024 && s.b.cd.parts[1].list.len()==1 && s.b.cd.parts[1].list[0].data[16]==0xaa
+ // 6. SH-2 associative cache purge (0x40000000) & 2-way cache-RAM split (CCR bit 3).
+ s.slave.loopAt=0x6004000;s.slave.loopTo=0x6004010
+ shWrite(mut s.slave,mut s.b,s.fixed.rom,0x46008000,2,0)
+ assert s.slave.loopTo==0x6004010
+ shWrite(mut s.slave,mut s.b,s.fixed.rom,0x46004000,2,0)
+ assert s.slave.loopTo==0
+ s.slave.chip[0x92]=8
+ shWrite(mut s.slave,mut s.b,s.fixed.rom,0xc0000000,1,0xbeef)
+ assert shRead(mut s.slave,mut s.b,s.fixed.rom,0xc0000800,1)==0xbeef
+}
+test "Saturn Phase 2: VDP1 RGB/HSS/erase/mesh, VDP2 3-layer EXCCEN, SCSP EFREG/MEMS" {
+ // 1. VDP1 Gouraud & half-luminance only affect RGB pixels, not palette indices.
+ let v=Vdp1{}
+ startVdp1(mut v)
+ v.right=319;v.below=223
+ let shade=Shade3{r:24<<16,g:16<<16,b:16<<16}
+ let pShade=Brush{mode:4,shade:true}
+ stroke(mut v,pShade,10,10,0x0042,shade)
+ stroke(mut v,pShade,11,10,0x8010,shade)
+ assert v.draw[10*512+10]==0x0042 && v.draw[10*512+11]==0x8018
+ let pHalf=Brush{mode:2}
+ stroke(mut v,pHalf,12,10,0x0042,Shade3{})
+ stroke(mut v,pHalf,13,10,0x801e,Shade3{})
+ assert v.draw[10*512+12]==0x0042 && v.draw[10*512+13]==0x800f
+ // 2. VDP1 512x512 rotated 8-bit erase clears rows > 255.
+ v.reg[0]=3;v.reg[3]=0x5555;v.reg[4]=0;v.reg[5]=(32<<9)|400
+ v.draw[350*256+10]=0x1234
+ erase1(mut v.draw,v.reg)
+ assert v.draw[350*256+10]==0x5555
+ // 3. VDP1 smoothMesh blends 50/50 RGB instead of checkerboard dropping.
+ v.reg[0]=0
+ v.draw[20*512+21]=0x801e
+ v.smoothMesh=true
+ stroke(mut v,Brush{mode:0x100},21,20,0x83c0,Shade3{})
+ assert v.draw[20*512+21]==0x81ef
+ // 4. VDP1 High-Speed Shrink (mode & 0x1000) skips odd source texels.
+ v.ram[0]=0x801f;v.ram[1]=0x7fff;v.ram[2]=0x83e0;v.ram[3]=0x7fff
+ let pHss=Brush{mode:0x1000,tex:true,kind:5,wide:8}
+ streak(mut v,pHss,0,30,3,30,0,false,Shade3{},Shade3{},false)
+ assert v.draw[30*512]==0x801f && v.draw[30*512+1]==0x83e0
+ // 5. VDP2 3-layer Extended Colour Calculation (EXCCEN).
+ let s=saturnBench()
+ let b=s.b.clone()
+ // NBG0 (red, pri 7, cc on, ratio 15), NBG1 (green, pri 6, cc on, ratio 15), back (blue).
+ for (a,v2) in [(0u64,0x8000u64),(0x20,3),(0x28,0x3232),(0x3c,0x20),(0xf8,0x0607),(0xec,0x0403),(0x108,0x0f0f),(0xae,0x1000)] {satWrite(mut b,0x5f80000+a,1,v2)}
+ satWrite(mut b,0x5e02000,1,0xfc00)
+ for i in 0..512 {satWrite(mut b,0x5e00000+i*2,1,0x801f);satWrite(mut b,0x5e40000+i*2,1,0x83e0)}
+ let out=Vec.new<u32>()
+ drawSat(mut b,mut out,0,224)
+ let px=out[5]
+ let rr=(px>>16)&255
+ let gg=(px>>8)&255
+ let bb=px&255
+ assert rr>110 && rr<145 && gg>50 && gg<80 && bb>50 && bb<80
+ // 6. SCSP DSP EFREG overwrites (does not accumulate).
+ let g=Mega{}
+ startSatSound(mut g)
+ g.scsp.mixs[0]=0x10000
+ g.scsp.reg[0x380]=0x8000
+ // Step 0 computes acc from mixs[0]*coef[0]; steps 1 and 2 both write acc to EFREG[0].
+ g.scsp.reg[0x401]=0x8000|(1<<13)|(32<<6)
+ g.scsp.reg[0x402]=2
+ g.scsp.reg[0x405]=0x8000|(1<<13)|(32<<6)
+ g.scsp.reg[0x406]=0x1000|2
+ g.scsp.reg[0x409]=0x8000|(1<<13)|(32<<6)
+ g.scsp.reg[0x40a]=0x1000|2
+ g.scsp.stale=true
+ effects(mut g)
+ assert g.scsp.efreg[0]==0-4096
+}
+test "Saturn SH-2 x64 JIT matches interpreter bit-for-bit on ops, Dusk Rings, and self-modifying code" {
+ provide {std.Unsafe} { provide {std.sys.MemFs,Jit} {
+  let jit=Sh2Jit{}
+  // 1. Exact register, flag, memory and tick parity across ALU, shifts, mul, mem, and branches.
+  let sa=saturnBench()
+  sa.master.held=false;sa.master.sr=0xf0;sa.master.pc=0x06004000;sa.master.r[15]=0x06008000;sa.master.gbr=0x06007000
+  // Program: loop 10 times accumulating DMULS, MULU, ADDC, SUBC, shifts, memory loads/stores, BSR/RTS.
+  let prog:Vec<u64> = [
+   0xe00a, // 00: MOV #10, R0
+   0xe100, // 02: MOV #0, R1
+   0xe203, // 04: MOV #3, R2
+   0xe3fd, // 06: MOV #-3, R3
+   0x312c, // 08: ADD R2, R1
+   0x313d, // 0a: DMULS.L R3, R1
+   0x041a, // 0c: STS MACL, R4
+   0x2f46, // 0e: MOV.L R4, @-R15
+   0x65f6, // 10: MOV.L @R15+, R5
+   0x4508, // 12: SHLL2 R5
+   0x4509, // 14: SHLR2 R5
+   0x6658, // 16: SWAP.B R5, R6
+   0x6669, // 18: SWAP.W R6, R6
+   0x265d, // 1a: XTRCT R5, R6
+   0x261e, // 1c: MULU.W R1, R6
+   0x071a, // 1e: STS MACL, R7
+   0xc204, // 20: MOV.L R0, @(16, GBR)
+   0xc604, // 22: MOV.L @(16, GBR), R0
+   0x4010, // 24: DT R0
+   0x8bf2, // 26: BF 0x06004008 (loop!)
+   0x001b, // 28: SLEEP (halt cleanly at exact PC)
+   0x0009
+  ]
+  for i in 0..prog.len() {satWrite(mut sa.b,0x6004000+i*2,1,prog[i])}
+  let sb=sa.clone()
+  runSh2(mut sa.master,mut sa.b,sa.fixed.rom,2000)
+  runSatSh2Jit(mut sb.master,mut sb.b,sb.fixed.rom,2000,mut jit)
+  assert sa.master.pc==sb.master.pc && sa.master.sr==sb.master.sr && sa.master.high==sb.master.high && sa.master.low==sb.master.low && sa.master.asleep && sb.master.asleep
+  for i in 0..16 {assert sa.master.r[i]==sb.master.r[i]}
+  assert satRead(mut sa.b,0x6007010,2)==satRead(mut sb.b,0x6007010,2)
+  assert jit.executed>100
+  // 2. Self-modifying code test: overwrite compiled block in Work RAM-H and verify JIT picks up new code.
+  let s=saturnBench()
+  s.master.held=false;s.master.sr=0xf0;s.master.pc=0x06004000
+  satWrite(mut s.b,0x6004000,1,0xe005);satWrite(mut s.b,0x6004002,1,0x001b);satWrite(mut s.b,0x6004004,1,0x0009)
+  runSatSh2Jit(mut s.master,mut s.b,s.fixed.rom,50,mut jit)
+  assert s.master.r[0]==5
+  satWrite(mut s.b,0x6004000,1,0xe02a)
+  s.master.pc=0x06004000;s.master.ticks=0;s.master.asleep=false
+  runSatSh2Jit(mut s.master,mut s.b,s.fixed.rom,50,mut jit)
+  assert s.master.r[0]==42
+  // 3. Full Dusk Rings Saturn game run under SH-2 x64 JIT.
+  let a=quickRings()
+  let b=a.clone()
+  let before=jit.executed
+  for f in 0..40 {
+   let pad:u64=if f<20 {1|256} else {2|16}
+   a.sat.b.smpc.pads[0]=pad
+   b.sat.b.smpc.pads[0]=pad
+   satFrame(mut a.sat)
+   satFrameJit(mut b.sat,mut jit)
+  }
+  assert jit.executed>before+500000 && jit.blocks>10 && b.sat.b.bios.unknown==0 && b.sat.b.bios.wild==0
+  assert ringLong(mut a,0)==ringLong(mut b,0) && ringLong(mut a,16)==ringLong(mut b,16) && ringLong(mut a,20)==ringLong(mut b,20)
+  // 4. Pass 2 parity: Work RAM-L, uncached 0x26000000, 4 KB cache-RAM (0xc0000000), ROT*, NEGC, CMP/STR, DIV0S/DIV1, STC.
+  let p2a=saturnBench()
+  p2a.master.held=false;p2a.master.sr=0xf0;p2a.master.pc=0x06004000
+  p2a.master.r[1]=0x00201000 // Work RAM-L
+  p2a.master.r[2]=0x26009000 // Uncached Work RAM-H
+  p2a.master.r[3]=0xc0000100 // 4 KB Cache-RAM
+  p2a.master.r[4]=0x12345678
+  p2a.master.r[5]=0x00000007
+  p2a.master.r[6]=0x12345678
+  let prog2:Vec<u64> = [
+   0x2142, // MOV.L R4, @R1 (Work RAM-L store)
+   0x6712, // MOV.L @R1, R7 (Work RAM-L load)
+   0x2272, // MOV.L R7, @R2 (Uncached Work RAM-H store)
+   0x6822, // MOV.L @R2, R8 (Uncached Work RAM-H load)
+   0x2382, // MOV.L R8, @R3 (Cache-RAM store)
+   0x6932, // MOV.L @R3, R9 (Cache-RAM load)
+   0x4904, // ROTL R9
+   0x4924, // ROTCL R9
+   0x4905, // ROTR R9
+   0x4925, // ROTCR R9
+   0x6a9a, // NEGC R9, R10
+   0x246c, // CMP/STR R6, R4
+   0x0b02, // STC SR, R11
+   0x0019, // DIV0U
+   0x2457, // DIV0S R5, R4
+   0x3454, // DIV1 R5, R4
+   0x3454, // DIV1 R5, R4
+   0x3454, // DIV1 R5, R4
+   0x001b, // SLEEP
+   0x0009
+  ]
+  for i in 0..prog2.len() {satWrite(mut p2a.b,0x6004000+i*2,1,prog2[i])}
+  let p2b=p2a.clone()
+  let fbBefore=jit.fallbacks
+  runSh2(mut p2a.master,mut p2a.b,p2a.fixed.rom,200)
+  runSatSh2Jit(mut p2b.master,mut p2b.b,p2b.fixed.rom,200,mut jit)
+  assert p2a.master.pc==p2b.master.pc && p2a.master.sr==p2b.master.sr && p2a.master.asleep && p2b.master.asleep
+  for i in 0..16 {assert p2a.master.r[i]==p2b.master.r[i]}
+  assert satRead(mut p2a.b,0x201000,2)==satRead(mut p2b.b,0x201000,2) && satRead(mut p2a.b,0x6009000,2)==satRead(mut p2b.b,0x6009000,2)
+  // Only SLEEP (1 fallback) should fall back — zero fallbacks on Work RAM-L, uncached H, cache-RAM, ROT*, NEGC, CMP/STR, DIV1, STC!
+  assert jit.fallbacks==fbBefore+1
+  sh2JitDrop(mut jit)
+ } }
 }

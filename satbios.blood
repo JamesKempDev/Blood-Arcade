@@ -168,6 +168,15 @@ pub fn satArea(near:Vec<u8>)->u64 {
  if best==0 {4} else {best}
 }
 pub fn satEurope(near:Vec<u8>)->bool {near.len()>=2352 && satArea(near)>=10}
+// Games that specifically expect the 1 MB Extended RAM cartridge (ID 0x5a).
+pub fn satNeeds1M(near:Vec<u8>)->bool {
+ if near.len()<2352 {return false}
+ let id=std.text.from_utf8_lossy(near.slice(16+0x20,16+0x2a)).trim()
+ for code in ["T-3104G","T-3105G","T-3108G","T-3109G","T-3111G","T-3116G","T-3117G","T-3119G","T-1214G","T-1215G","T-1215H","T-1219G","T-15014G","T-20604G"] {
+  if id.starts_with(code) {return true}
+ }
+ false
+}
 priv fn loadStep(mut s:Saturn) {
  let phase=s.b.bios.phase
  if phase==1 {
@@ -259,7 +268,12 @@ pub fn bootSat(mut s:Saturn,bios:Vec<u8>,move disc:Disc)->bool {
  s=Saturn{own:bios.len()==0}
  s.b.disc=move disc
  s.mark=s.b.disc.key.clone()
- if s.b.disc.near.len()>=2352 {s.b.area=satArea(s.b.disc.near);s.b.european=s.b.area>=10}
+ if s.b.disc.near.len()>=2352 {
+  s.b.area=satArea(s.b.disc.near)
+  s.b.european=s.b.area>=10
+  s.b.want1m=satNeeds1M(s.b.disc.near)
+  s.b.cart=if s.b.want1m {1} else {0}
+ }
  startBoard(mut s.b)
  s.b.bios.brief=brief
  s.fixed.rom=if s.own {ownSat()} else {bios.clone()}

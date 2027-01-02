@@ -15,7 +15,7 @@ pub fn satPoint(mut s:Saturn)->Saturn {
  point
 }
 pub fn validSat(now:Saturn,s:Saturn)->bool {
- s.name==now.name && s.own==now.own && s.b.high.len()==524288 && s.b.low.len()==524288 && (s.b.extra.len()==0 || s.b.extra.len()==0x200000) && s.b.backup.len()==32768 &&
+ s.name==now.name && s.own==now.own && s.b.high.len()==524288 && s.b.low.len()==524288 && (s.b.extra.len()==0 || s.b.extra.len()==0x80000 || s.b.extra.len()==0x200000) && s.b.backup.len()==32768 && (s.b.cartBackup.len()==0 || s.b.cartBackup.len()==524288) &&
  s.b.v1.ram.len()==262144 && s.b.v1.draw.len()==131072 && s.b.v1.show.len()==131072 && s.b.v2.ram.len()==262144 && s.b.v2.colors.len()==2048 && s.b.v2.ink.len()==2048 &&
  s.b.side.ram.len()==524288 && s.b.side.scsp.voices.len()==32 && s.b.cd.filters.len()==24 && s.b.cd.parts.len()==24 && s.b.disc.tracks.len()==0 && s.fixed.rom.len()==0
 }
@@ -37,6 +37,7 @@ pub fn installSat(mut now:Saturn,move s:Saturn) {
  now.b.smpc.clock=clock
  now.cardAt=move cardAt
  now.b.changed=true
+ now.b.dirtyPages=[0xffffffffffffffff,0xffffffffffffffff,0xffffffffffffffff,0xffffffffffffffff]
  now.fixed.pcm.clear()
 }
 pub fn saveSat(mut s:Saturn,ext:str) needs {std.sys.Fs} fails {std.sys.IoError} {
@@ -56,19 +57,32 @@ pub fn recallSat(mut s:Saturn,ext:str)->bool needs {std.sys.Fs} {
  true
 }
 priv fn satCard(s:Saturn)->str {if s.cardAt.is_empty() {"${s.name}.sav"} else {"${s.cardAt}.sav"}}
+priv fn satCartCard(s:Saturn)->str {if s.cardAt.is_empty() {"${s.name}.cart.sav"} else {"${s.cardAt}.cart.sav"}}
 pub fn restoreSat(mut s:Saturn,path:str)->bool needs {std.sys.Fs} fails {std.sys.IoError} {
  s.name=path.clone()
  let file=satCard(s)
- if !std.sys.Fs.exists(file)? {return true}
- let data=std.sys.Fs.read(file)?
- if data.len()!=32768 {return false}
- s.b.backup=move data
+ if std.sys.Fs.exists(file)? {
+  let data=std.sys.Fs.read(file)?
+  if data.len()!=32768 {return false}
+  s.b.backup=move data
+ }
+ let cfile=satCartCard(s)
+ if std.sys.Fs.exists(cfile)? {
+  let cdata=std.sys.Fs.read(cfile)?
+  if cdata.len()==524288 {s.b.cartBackup=move cdata}
+ }
  true
 }
 pub fn persistSat(mut s:Saturn) needs {std.sys.Fs} fails {std.sys.IoError} {
- if s.name.is_empty() || !s.b.changed {return}
- std.sys.Fs.write_atomic(satCard(s),s.b.backup)?
- s.b.changed=false
+ if s.name.is_empty() {return}
+ if s.b.changed {
+  std.sys.Fs.write_atomic(satCard(s),s.b.backup)?
+  s.b.changed=false
+ }
+ if s.b.cartChanged && s.b.cartBackup.len()==524288 {
+  std.sys.Fs.write_atomic(satCartCard(s),s.b.cartBackup)?
+  s.b.cartChanged=false
+ }
 }
 // Another disc of the game, put in while it runs.
 pub fn changeSatDisc(mut s:Saturn,move disc:Disc) {

@@ -4,7 +4,7 @@ namespace orbit
 pub struct Session {
  rate:u64=4194304,period:u64=70224,frames:u64=0,
  history:Timeline<Point> = Timeline<Point>{},
- ultra:Ultra=Ultra{},spJit:SpJit=SpJit{},core:Machine=Machine{mem:[]}, nes:Nes=Nes{}, sega:Sega=Sega{}, mega:Mega=Mega{}, pce:Pce=Pce{}, psx:Psx=Psx{}, snes:Snes=Snes{}, gba:Gba=Gba{}, sat:Saturn=Saturn{}, kind:Core=.Handheld,
+ ultra:Ultra=Ultra{},spJit:SpJit=SpJit{},sh2Jit:Sh2Jit=Sh2Jit{},core:Machine=Machine{mem:[]}, nes:Nes=Nes{}, sega:Sega=Sega{}, mega:Mega=Mega{}, pce:Pce=Pce{}, psx:Psx=Psx{}, snes:Snes=Snes{}, gba:Gba=Gba{}, sat:Saturn=Saturn{}, kind:Core=.Handheld,
  width:i32=160, height:i32=144,
  system:str="Game Boy", fault:bool=false
 }
@@ -483,7 +483,7 @@ priv fn psButtons(b:u64)->u64 {
  v
 }
 // Whether the sticks go to the game as they are instead of to the D-pad.
-pub fn wantsSticks(s:Session,i:u64)->bool {s.kind==.N64 || s.kind==.Psx && s.psx.port.pads[i].analog && !s.psx.port.plain}
+pub fn wantsSticks(s:Session,i:u64)->bool {s.kind==.N64 || (s.kind==.Psx && s.psx.port.pads[i].analog && !s.psx.port.plain) || (s.kind==.Sat && s.sat.b.smpc.analog)}
 priv fn stickPlace(v:u32,back:bool)->u64 {
  let n=if v>=32768 {v.to_i64()-65536} else {v.to_i64()}
  // A resting thumb leaves the stick a little off its middle.
@@ -497,6 +497,17 @@ pub fn setSticks(mut s:Session,i:u64,raw:Vec<u32>) {
   let y=stickPlace(raw[2]>>16,false).to_i64()-128
   let axis=(((x*80/128)&255).to_u64()<<8)|((y*80/128)&255).to_u64()
   if i==0 {s.ultra.stick=axis} else {s.ultra.stick2=axis}
+  return
+ }
+ if s.kind==.Sat {
+  if s.sat.b.smpc.lx.len()<2 {s.sat.b.smpc.lx=[128,128]}
+  if s.sat.b.smpc.ly.len()<2 {s.sat.b.smpc.ly=[128,128]}
+  if s.sat.b.smpc.lt.len()<2 {s.sat.b.smpc.lt=[0,0]}
+  if s.sat.b.smpc.rt.len()<2 {s.sat.b.smpc.rt=[0,0]}
+  s.sat.b.smpc.lx[i]=stickPlace(raw[2]&65535,false)
+  s.sat.b.smpc.ly[i]=stickPlace(raw[2]>>16,true)
+  s.sat.b.smpc.lt[i]=((raw[1]>>16)&255).to_u64()
+  s.sat.b.smpc.rt[i]=(raw[1]>>24).to_u64()
   return
  }
  if s.kind!=.Psx {return}
@@ -530,6 +541,17 @@ pub fn feedSession(mut s:Session) needs {std.sys.Fs} {
 // Like advance, but exact Nintendo 64 graphics may use several processor
 // cores. The result is the same.
 pub fn advanceCrew(mut session:Session,buttons:u64,palette:i32,count:u64) needs {Jit,std.tasks.Tasks} {
+ if session.kind==.Sat {
+  for _ in 0..count {
+   if session.fault {break}
+   rememberFrame(mut session)
+   session.sat.b.smpc.pads[0]=buttons
+   satFrameJit(mut session.sat,mut session.sh2Jit)
+   fitPicture(mut session)
+   session.frames+=1
+  }
+  return
+ }
  if session.kind!=.N64 || !session.ultra.exact {advance(mut session,buttons,palette,count);return}
  for _ in 0..count {
   if session.fault {break}

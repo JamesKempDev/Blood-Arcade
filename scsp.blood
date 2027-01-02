@@ -288,7 +288,9 @@ priv fn effects(mut g:Mega) {
   s.stale=false
   s.last=0
   for i in 0..128 {let p=0x400+i*4;if s.reg[p]!=0 || s.reg[p+1]!=0 || s.reg[p+2]!=0 || s.reg[p+3]!=0 {s.last=i+1}}
+  if s.last==0 {for i in 0..16 {s.efreg[i]=0;s.mixs[i]=0}}
  }
+ if s.last==0 {s.turn=(s.turn+0xffff)&0xffff;g.scsp=move s;return}
  for i in 0..16 {s.efreg[i]=0}
  let ring:u64=0x2000<<((s.reg[0x201].to_u64()>>7)&3)
  let base=(s.reg[0x201]&0x7f).to_u64()<<12
@@ -296,7 +298,8 @@ priv fn effects(mut g:Mega) {
  let yy:i64=0
  let frc:i64=0
  let adr:i64=0
- let mem:i64=0
+ let mem0:i64=0
+ let mem1:i64=0
  let held:i64=0
  for i in 0..s.last {
   let p=0x400+i*4
@@ -306,7 +309,7 @@ priv fn effects(mut g:Mega) {
   let d=s.reg[p+3].to_u64()
   let ira=(b>>6)&63
   // What an earlier step fetched arrives two steps later.
-  if (b&32)!=0 {s.mems[b&31]=mem}
+  if (b&32)!=0 {s.mems[b&31]=mem1}
   let input=if ira<32 {s.mems[ira]} else if ira<48 {s.mixs[ira-32]<<4} else if ira==48 {s.outL<<8} else if ira==49 {s.outR<<8} else {0}
   let old=s.temp[((a>>8)+s.turn)&127]
   let add=if (c&2)!=0 {0} else {let q=if (c&1)!=0 {acc} else {old};if (c&4)!=0 {0-q} else {q}}
@@ -338,9 +341,10 @@ priv fn effects(mut g:Mega) {
     g.ram[q+1]=(w&255).to_u8()
    }
   }
-  mem=held
+  mem1=mem0
+  mem0=held
   if (c&128)!=0 {adr=if how==3 {(out>>12)&0xfff} else {(input>>16)&0xfff}}
-  if (c&0x1000)!=0 {s.efreg[(c>>8)&15]+=out>>8}
+  if (c&0x1000)!=0 {s.efreg[(c>>8)&15]=out>>8}
  }
  s.turn=(s.turn+0xffff)&0xffff
  for i in 0..16 {s.mixs[i]=0}

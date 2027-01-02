@@ -14,6 +14,7 @@ pub extern service Jit {
  fn copy(dst:u64,@ptr src:[u8],n:u64)->u64 = "memcpy"
  fn flush(process:u64,addr:u64,size:u64)->i32 = "FlushInstructionCache"
  @indirect fn runCpu(f:u64,@ptr mut regs:[u64],@ptr mut fp:[u64],@ptr mut dtag:[u32],@ptr mut data:[u32],@ptr mut itag:[u32],@ptr mut state:[u64],@ptr rtag:[u64],@ptr rbase:[u64],@ptr wtag:[u64],@ptr wbase:[u64])->u64
+ @indirect fn runSh2(f:u64,@ptr mut regs:[u64],@ptr mut state:[u64],@ptr mut high:[u16],@ptr mut low:[u16],@ptr mut cache:[u16])->u64
  @indirect fn call(f:u64,@ptr mut regs:[u64],@ptr mut dmem:[u32],@ptr mut vregs:[i32],@ptr mut state:[i64],@ptr mut acc:[i64])->i64
 }
 

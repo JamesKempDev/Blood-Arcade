@@ -278,6 +278,13 @@ priv fn discPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
    if more.pad!=1 {for i in 0..2 {if !m.psx.port.pads[i].locked {m.psx.port.pads[i].analog=false}}}
    changedSetup(mut a,mut m)
   }
+ } else if rings {
+  let more=padFor(a.pads,a.nes.key)
+  if settingsButton(p,208,"Controller",if more.pad==1 {"3D Pad"} else {"Digital"}) {
+   more.pad=if more.pad==1 {0} else {1}
+   keepPad(mut a.pads,more)
+   changedSetup(mut a,mut m)
+  }
  } else if settingsButton(p,208,"Your controls",if a.swapPads {"Player 2"} else {"Player 1"}) {a.swapPads= !a.swapPads}
  if settingsButton(p,266,"Faster loading",if fast {"On"} else {"Off"}) {
   hurry(mut a,key)
@@ -294,6 +301,15 @@ priv fn discPanel(mut a:App,mut m:Session,p:Pen) needs {Win,std.sys.Fs} {
  if settingsButton(p,440,"Change disc","Choose") {a.swapOpen=true;a.swapPage=0;return}
  if station {
   if btn(p,754,498,292,if a.rumble {"Vibration     On"} else {"Vibration     Off"},false) {a.rumble= !a.rumble}
+ } else if rings {
+  let more=padFor(a.pads,a.nes.key)
+  let cartLabel=if more.fm==0 {if m.sat.b.want1m {"Auto  1M"} else {"Auto  4M"}} else if more.fm==1 {"4 MB RAM"} else if more.fm==2 {"1 MB RAM"} else if more.fm==3 {"Backup RAM"} else {"None"}
+  if settingsButton(p,498,"Cartridge",cartLabel) {
+   more.fm=(more.fm+1)%5
+   keepPad(mut a.pads,more)
+   changedSetup(mut a,mut m)
+   a.status="Restart the game if it checks the cartridge at boot"
+  }
  } else {
  let tone:u32=if fast {0xffac78} else {0xb5b6d0}
  label(d,760,500,15,tone,if fast {"Faster loading is on. If this game"} else {"Quick start skips the opening show."})
