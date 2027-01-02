@@ -60,54 +60,7 @@ priv struct CpuNative {
  executed:u64=0,blocks:u64=0,clears:u64=0,revals:u64=0,evicted:u64=0,slabFull:u64=0,
  lastFrame:u64=0xffffffffffffffff,
  state:Vec<u64> = [],touched:Vec<CpuBlockInfo> = [],zeroLine:Vec<u8> = [],
- lineHash:Vec<u32> = [],exHist:Vec<u64> = [],lastFbOp:u32=0
-}
-priv fn cpuExBump(mut j:CpuNative,b:u64) {
- if j.exHist.len()<20 {j.exHist=Vec.filled<u64>(20,0)}
- j.exHist[b]+=1
-}
-priv fn cpuFbBucket(op:u64,rem:u64)->u64 {
- let k=op>>26
- if k==16 {return 10} // COP0
- if k==47 {return 11} // CACHE
- if k==34 || k==38 || k==26 || k==27 {return 12} // LWL/LWR/LDL/LDR
- if k==42 || k==46 || k==44 || k==45 {return 13} // SWL/SWR/SDL/SDR
- if k==17 {return 14} // COP1_FB
- if k==0 {
-  let f=op&63
-  if f>=28 && f<=31 {return 15} // DMULT/DDIV
-  if f>=12 && f<=15 {return 16} // SYSCALL/BREAK/SYNC
- }
- if k==32 || k==33 || k==35 || k==36 || k==37 || k==39 || k==55 || k==49 || k==53 {return 2} // DCACHE_LD
- if k==40 || k==41 || k==43 || k==63 || k==57 || k==61 {return 3} // DCACHE_ST
- if cpuIsBranch(op) {return 17} // BRANCH_FB
- if rem<96 && cpuOpOk(op) {return 4} // BUDGET
- 18
-}
-priv fn cpuExName(b:u64)->str {
- match b {
-  0=>"DONE",1=>"IMISS",2=>"DCACHE_LD",3=>"DCACHE_ST",4=>"BUDGET",
-  5=>"KSEG1_PC",6=>"DELAY_IN",7=>"WAIT_IN",8=>"SHORT_IN",9=>"MODE_IN",
-  10=>"COP0",11=>"CACHE",12=>"LWL/R",13=>"SWL/R",14=>"COP1",
-  15=>"DMULT/DIV",16=>"SYSCALL",17=>"BRANCH",_=>"OTHER"
- }
-}
-pub fn cpuExitSummary(j:CpuNative)->str {
- if j.exHist.len()<20 {return "none"}
- let out=""
- let used=Vec.filled<bool>(20,false)
- for rank in 0..5 {
-  let best:u64=0
-  let bestC:u64=0
-  for i in 1..20 {
-   if !used[i] && j.exHist[i]>bestC {bestC=j.exHist[i];best=i}
-  }
-  if bestC==0 {break}
-  used[best]=true
-  if rank>0 {out.push(", ")}
-  out.push("${cpuExName(best)}=${bestC}")
- }
- if out.is_empty() {"none"} else {"done=${j.exHist[0]} | ${out}"}
+ lineHash:Vec<u32> = []
 }
 
 priv fn cpuDrop(mut j:CpuNative) needs {Jit} {
@@ -2186,20 +2139,18 @@ priv fn cpuCompileBlock(mut j:CpuNative,s:Ultra,c:UFetch,startPc:u64,startP:u64,
 }
 
 // --- Slice execution driver ---
-// Runs KSEG0 and TLB-mapped cached KUSEG code natively until the slice completes.
-// Handles I-cache misses directly via uFillCode without leaving cpuRunJit; hands
-// D-cache misses and rare ops to uRun's register-cached loop without FFI ping-pong.
+// Runs KSEG0 and TLB-mapped cached KUSEG code natively until the slice completes,
+// hits a cache/TLB miss / MMIO / rare op, or runs out of budget for the next block.
 // Returns true if the whole slice finished (so uRun can be skipped completely).
 @overflow(wrap)
 priv fn cpuRunJit(mut s:Ultra,mut c:UFetch,mut j:CpuNative,steps:u64)->bool needs {Jit} {
- if !j.enabled || !c.timed || s.r.len()<32 || s.fp.len()<32 || s.r[0]!=0 {return false}
- if s.delay || (s.pc&3)!=0 || s.next!=s.pc+4 {cpuExBump(mut j,6);return false}
- if c.k+16>steps {cpuExBump(mut j,8);return false}
- if c.wait==s.pc && s.next==s.pc+4 {cpuExBump(mut j,7);return false}
+ if !j.enabled || !c.timed || s.delay || c.k+16>steps || s.r.len()<32 || s.fp.len()<32 || s.r[0]!=0 {return false}
+ if c.wait==s.pc && s.next==s.pc+4 {return false}
+ if (s.pc&3)!=0 || s.next!=s.pc+4 {return false}
  uKeep(s,mut c)
- if (c.mode&62)!=0 {cpuExBump(mut j,9);return false}
+ if (c.mode&62)!=0 {return false}
  let firstTo=uReach(s,mut c,s.pc,false)
- if firstTo<U_HOT || (firstTo&0xffffffff)>=8388608 {cpuExBump(mut j,5);return false}
+ if firstTo<U_HOT || (firstTo&0xffffffff)>=8388608 {return false}
  if !cpuEnsure(mut j) {return false}
  cpuSyncCode(mut j,s,mut c)
 
@@ -2214,69 +2165,19 @@ priv fn cpuRunJit(mut s:Ultra,mut c:UFetch,mut j:CpuNative,steps:u64)->bool need
  st[CS_EXEC/8]=0;st[CS_WAIT_SET/8]=0
 
  let entry=j.dispAddr
- let lastReason:u64=CPU_DONE
  while st[CS_K/8]<steps {
   st[CS_ENTRY/8]=entry
   st[CS_REASON/8]=CPU_FALLBACK
   let reason=Jit.runCpu(j.trampAddr,mut s.r,mut s.fp,mut c.dtag,mut c.data,mut c.itag,mut st,c.readTag,c.readBase,c.writeTag,c.writeBase)
-  lastReason=reason
   if reason==CPU_UNCOMPILED {
    let pc=st[CS_PC/8]
    let to=uReach(s,mut c,pc,false)
-   if to<U_HOT || (to&0xffffffff)>=8388608 {lastReason=99;break}
+   if to<U_HOT || (to&0xffffffff)>=8388608 {break}
    entry=cpuCompileBlock(mut j,s,c,pc,to&0x7ffffc,flags)
-   if entry==0 {lastReason=CPU_FALLBACK;break}
+   if entry==0 {break}
    continue
   }
-  if reason==CPU_IMISS && st[CS_DELAY/8]==0 && st[CS_K/8]+96<steps {
-   // Fast direct I-cache line refill without uCachedStep!
-   let pc=st[CS_PC/8]
-   let to=uReach(s,mut c,pc,false)
-   if to>=U_HOT && (to&0xffffffff)<8388608 {
-    cpuExBump(mut j,1)
-    c.k=st[CS_K/8]+1
-    c.overlap=st[CS_OVERLAP/8]
-    uFillCode(mut s,mut c,(pc>>5)&511,to&0xffffffff)
-    if c.k<steps {
-     st[CS_K/8]=c.k-1
-     st[CS_OVERLAP/8]=0
-     st[CS_QQ/8]=if c.queue>c.quiet {c.queue} else {c.quiet}
-     if st[CS_K/8]+16<steps {entry=j.dispAddr;continue}
-     break
-    }
-    // Refill crossed steps: uRun still executes this 1 instruction before ending the slice.
-    s.pc=pc;s.next=st[CS_NEXT/8];s.delay=false
-    s.hi=st[CS_HI/8];s.lo=st[CS_LO/8];s.fcr=st[CS_FCR/8]
-    s.branch=st[CS_BRANCH/8];s.opcode=st[CS_OPCODE/8];s.latch=st[CS_LATCH/8]
-    c.held=st[CS_HELD/8];c.overlap=0
-    s.ahead=(c.k-1)/2
-    uCachedStep(mut s,mut c)
-    s.ahead=0
-    uKeep(s,mut c)
-    st[CS_PC/8]=s.pc;st[CS_NEXT/8]=s.next;st[CS_DELAY/8]=if s.delay {1} else {0}
-    st[CS_HI/8]=s.hi;st[CS_LO/8]=s.lo;st[CS_FCR/8]=s.fcr
-    st[CS_BRANCH/8]=s.branch;st[CS_OPCODE/8]=s.opcode;st[CS_LATCH/8]=s.latch
-    st[CS_K/8]=c.k;st[CS_HELD/8]=c.held;st[CS_OVERLAP/8]=c.overlap
-    lastReason=CPU_DONE
-    break
-   }
-  }
   break
- }
-
- if st[CS_K/8]>=steps || lastReason==CPU_DONE {
-  cpuExBump(mut j,0)
- } else if lastReason==CPU_IMISS {
-  cpuExBump(mut j,1)
- } else if lastReason==99 {
-  cpuExBump(mut j,5)
- } else {
-  let pc=st[CS_PC/8]
-  let op=c.code[(pc>>2)&4095].to_u64()
-  let rem=if steps>st[CS_K/8] {steps-st[CS_K/8]} else {0}
-  let bk=cpuFbBucket(op,rem)
-  cpuExBump(mut j,bk)
-  if bk==18 {j.lastFbOp=op.to_u32()}
  }
 
  j.executed+=st[CS_EXEC/8]

@@ -260,19 +260,17 @@ void main() {
   int64_t dx=((int64_t(from)<<16)-(xh+wide(14u)*int64_t(dy)))>>8;
   int64_t dl=int64_t(dy),nl=int64_t(n);
   int deep=0;
-  if (is(0)||is(1)) {
-   if (is(2)) deep=int(J[st+25u]);
-   else {
-    int64_t zr=wide(51u);
-    int64_t zz=wide(50u)+wide(52u)*dl+((zr*dx)>>8)+nl*zr;
-    if (count<8) zz+=((zr*int64_t(offX))>>3)+((wide(53u)*int64_t(offY))>>2);
-    zz=zz>>13;
-    deep=zz<0l?0:zz>262143l?262143:int(zz);
-   }
-   deep=clamp(deep,0,262143);
+  if (is(2)) deep=int(J[st+25u]);
+  else {
+   int64_t zr=wide(51u);
+   int64_t zz=wide(50u)+wide(52u)*dl+((zr*dx)>>8)+nl*zr;
+   if (count<8) zz+=((zr*int64_t(offX))>>3)+((wide(53u)*int64_t(offY))>>2);
+   zz=zz>>13;
+   deep=zz<0l?0:zz>262143l?262143:int(zz);
   }
+  deep=clamp(deep,0,262143);
   uint mode=modes&3u;
-  int dz=is(0)?word(57u):0;
+  int dz=word(57u);
   int steep=15,slope=int(J[at+56u]&15u);
   bool nearer=true,farther=true,front=true,parted=false;
   if (is(0)) {
@@ -302,11 +300,8 @@ void main() {
    src[20]=ivec4(int(dice>>40)&255);
   }
   src[3]=apart(J[st+6u]);src[5]=apart(J[st+7u]);src[6]=ivec4(256);
-  src[11]=ivec4(src[3].a);src[13]=ivec4(src[5].a);
-  if ((used&0xf8000u)!=0u) {
-   src[15]=ivec4(int(J[st+8u]));src[16]=ivec4(int(J[st+9u]));src[17]=ivec4(int(J[st+10u]));
-   src[18]=apart(J[st+11u]);src[19]=apart(J[st+12u]);
-  }
+  src[11]=ivec4(src[3].a);src[13]=ivec4(src[5].a);src[15]=ivec4(int(J[st+8u]));
+  src[16]=ivec4(int(J[st+9u]));src[17]=ivec4(int(J[st+10u]));src[18]=apart(J[st+11u]);src[19]=apart(J[st+12u]);
   bool second=textured&&is(22)&&(lod||J[st+40u+6u*uint((id+1)&7)]!=0u);
   if (textured) {
    int k=n;
@@ -399,8 +394,8 @@ void main() {
   bool over=((cover+kept)&8)!=0;
   if (is(0)&&mode<2u&&over&&!front) continue;
   uint sel=J[st+2u];
+  ivec4 fog=apart(J[st+4u]),blend=apart(J[st+5u]);
   if (is(11)) {
-   ivec4 fog=apart(J[st+4u]),blend=apart(J[st+5u]);
    uint p1=sel&3u,a1=sel>>2&3u,m1=sel>>4&3u,b1=sel>>6&3u;
    ivec3 p=p1==1u?under:p1==2u?blend.rgb:p1==3u?fog.rgb:color.rgb;
    ivec3 q=m1==1u?under:m1==2u?blend.rgb:m1==3u?fog.rgb:color.rgb;
@@ -411,10 +406,9 @@ void main() {
   }
   uint p2=sel>>8&3u,a2=sel>>10&3u,m2=sel>>12&3u,b2=sel>>14&3u;
   bool mixes=is(4)||(!over||parted)&&is(3)&&farther;
-  ivec3 p=p2==1u?under:p2==2u?apart(J[st+5u]).rgb:p2==3u?apart(J[st+4u]).rgb:color.rgb;
+  ivec3 p=p2==1u?under:p2==2u?blend.rgb:p2==3u?fog.rgb:color.rgb;
   ivec3 final=p;
   if (mixes||is(6)&&!over) {
-   ivec4 fog=apart(J[st+4u]),blend=apart(J[st+5u]);
    ivec3 q=m2==1u?under:m2==2u?blend.rgb:m2==3u?fog.rgb:color.rgb;
    if (is(6)&&!over) final=q;
    else if (!(b2==0u&&a2==0u&&alpha==255)) {
