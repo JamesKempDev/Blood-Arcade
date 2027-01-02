@@ -1,7 +1,7 @@
 namespace orbit
 
 // What the graphics card is told to do for Nintendo 64 pictures with a higher
-// resolution. This is the only part of Blood Arcade that is not Blood: a card
+// resolution. Like satshader.blood this uses GLSL because a card
 // only takes programs in its own language (GLSL, compute programs of OpenGL
 // 4.3 with whole numbers of 64 bits). The sums are those of xDraw in
 // ultraexact.blood, vExact in ultrascreen.blood and largeLines in

@@ -6,11 +6,15 @@ namespace orbit
 @derive(std.Json)
 pub struct Saturn {
  master:Sh2=Sh2{}, slave:Sh2=Sh2{}, b:Board=Board{}, fixed:SatParts=SatParts{},
- now:u64=0, started:u64=0, line:u64=0, name:str="", mark:str="", cardAt:str="", own:bool=true
+ now:u64=0, started:u64=0, line:u64=0, frame:u64=0, pace:u64=4, fine:u64=1,
+ name:str="", mark:str="", cardAt:str="", own:bool=true
 }
 // Left out of snapshots.
 @derive(std.Json)
-pub struct SatParts {rom:Vec<u8> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = [], art:Vec<u8> = []}
+pub struct SatParts {
+ rom:Vec<u8> = [], pixels:Vec<u32> = [], pcm:Vec<i16> = [], art:Vec<u8> = [],
+ hdDraw:Vec<u16> = [], hdShow:Vec<u16> = [], hdScale:u64=1, hdLines:Vec<SatHdLine> = []
+}
 // Everything both processors share.
 @derive(std.Json)
 pub struct Board {

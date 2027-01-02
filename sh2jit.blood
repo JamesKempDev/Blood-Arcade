@@ -38,7 +38,14 @@ priv const SJ_CACHEMASK:u64=152
 priv const SJ_UNCACHED_RD:u64=160
 priv const SJ_LEN:u64=21
 
+// Host-only counters. Keep the last complete sample available for F12.
+@derive(Copy)
+pub struct SatTiming {
+ frames:u64=0,total:u64=0,one:u64=0,two:u64=0,backs:u64=0,late:u64=0
+}
 pub struct Sh2Jit {
+ pending:bool=false,source:Vdp1=Vdp1{},gpu:SatCard=SatCard{},gpuLists:u64=0,cpuLists:u64=0,gpuUs:u64=0,
+ sample:SatTiming=SatTiming{},recent:SatTiming=SatTiming{},frequency:u64=0,
  enabled:bool=true,slab:u64=0,disp:u64=0,used:u64=0,
  trampAddr:u64=0,exitAddr:u64=0,dispAddr:u64=0,
  readSlow:Vec<u64> = [],writeSlow:Vec<u64> = [],
@@ -1387,10 +1394,32 @@ pub fn runSatSh2Jit(mut c:Sh2,mut b:Board,rom:Vec<u8>,goal:u64,mut j:Sh2Jit) nee
  }
 }
 
-// Run one Saturn frame with the native x64 SH-2 JIT.
-pub fn satFrameJit(mut s:Saturn,mut j:Sh2Jit) needs {Jit} {
+priv fn satBoostSh2(mut c:Sh2,extra:u64) {
+ if extra==0 || c.held || c.asleep || c.ticks<=extra || c.freeAt<extra || c.guardAt<extra {return}
+ c.ticks-=extra
+ c.freeAt-=extra
+ c.guardAt-=extra
+ if c.ready>extra {c.ready-=extra} else {c.ready=0}
+ if c.due!=NEVER {c.due=if c.due>extra {c.due-extra} else {0}}
+}
+
+// Run one Saturn frame with the native x64 SH-2 JIT, optional SH-2 clock boost,
+// and optional 2x-4x HD VDP1 + multicore VDP2 rendering.
+pub fn satFrameJit(mut s:Saturn,mut j:Sh2Jit) needs {Jit,std.tasks.Tasks} {
  s.fixed.pcm.clear()
  if satBusy(mut s) {return}
+ if j.frequency==0 {
+  let hz=[0u64]
+  let _=Jit.frequency(mut hz)
+  j.frequency=hz[0]
+ }
+ let began=jitStamp()
+ let before=j.fallbacks
+ s.frame+=1
+ let scale:u64=if s.fine>1 && s.fine<=4 {s.fine} else {1}
+ s.b.v1.hdOnly=scale>1 && (s.b.v1.reg[0]&2)==0
+ satHdEnsure(mut s.fixed,scale)
+ s.fixed.hdLines.clear()
  s.b.scu.dmas=0
  let lines=satLines(s.b)
  for _ in 0..lines {
@@ -1407,6 +1436,7 @@ pub fn satFrameJit(mut s:Saturn,mut j:Sh2Jit) needs {Jit} {
    satSignal(mut s.b,1)
    s.b.slaveAsk&=2
    s.b.now=start
+   if scale>1 {vdp1DarkHd(s.b.v1,mut s.fixed.hdShow,scale)}
    vdp1Dark(mut s.b.v1)
   }
   if s.line==tall {
@@ -1414,12 +1444,21 @@ pub fn satFrameJit(mut s:Saturn,mut j:Sh2Jit) needs {Jit} {
    satSignal(mut s.b,0)
    askSlave(mut s,1)
   }
-  satRunJit(mut s,start+length*3/4,mut j)
+  satRunJit(mut s,start+length*3/4,mut j,scale)
   if s.line==0 {
    s.b.now=s.now
-   if vdp1Swap(mut s.b.v1) {vdp1Start(mut s.b)}
+   let didSwap=(s.b.v1.reg[1]&3)<2 || s.b.v1.turn
+   waitSatList(mut s,scale,mut j)
+   if scale>1 {vdp1SwapHd(s.b.v1,mut s.fixed.hdDraw,mut s.fixed.hdShow,scale,didSwap)}
+   if vdp1Swap(mut s.b.v1) {
+    vdp1Start(mut s.b)
+    if scale>1 && s.b.v1.hdDirty {s.b.v1.hdDirty=false;let stamp=jitStamp();drawSatList(s.b.v1,mut s.fixed.hdDraw,scale,mut j);j.sample.one+=jitStamp()-stamp}
+   }
   }
-  if s.line<tall {drawSat(mut s.b,mut s.fixed.pixels,s.line,tall)}
+  if s.line<tall {
+   if scale>1 {captureSatHdLine(mut s.b,mut s.fixed.hdLines,s.line,tall)}
+   else {drawSat(mut s.b,mut s.fixed.pixels,s.line,tall)}
+  }
   s.b.v2.hblank=true
   s.b.now=s.now
   satSignal(mut s.b,2)
@@ -1431,7 +1470,7 @@ pub fn satFrameJit(mut s:Saturn,mut j:Sh2Jit) needs {Jit} {
    satDue(mut s.b,s.b.scu.timer1)
   }
   s.b.scu.count+=1
-  satRunJit(mut s,start+length,mut j)
+  satRunJit(mut s,start+length,mut j,scale)
   s.b.slaveAsk&=1
   satTune(mut s.b,mut s.fixed.pcm,length)
   s.started=start+length
@@ -1439,15 +1478,35 @@ pub fn satFrameJit(mut s:Saturn,mut j:Sh2Jit) needs {Jit} {
   if s.line>=lines {s.line=0}
   if s.line==tall {break}
  }
+ if scale>1 && !s.fixed.hdLines.is_empty() {
+  let stamp=jitStamp()
+  flushSatHd(s.b,s.fixed.hdShow,s.fixed.hdLines,scale,mut s.fixed.pixels)
+  j.sample.two+=jitStamp()-stamp
+  s.fixed.hdLines.clear()
+ }
+ waitSatList(mut s,scale,mut j)
+ let elapsed=jitStamp()-began
+ j.sample.total+=elapsed
+ j.sample.frames+=1
+ j.sample.backs+=j.fallbacks-before
+ if elapsed*(if s.b.european {50} else {60})>j.frequency {j.sample.late+=1}
+ if j.sample.frames==60 {j.recent=std.mem.replace(mut j.sample,SatTiming{})}
 }
-priv fn satRunJit(mut s:Saturn,goal:u64,mut j:Sh2Jit) needs {Jit} {
+priv fn satRunJit(mut s:Saturn,goal:u64,mut j:Sh2Jit,scale:u64) needs {Jit,std.tasks.Tasks} {
+ let boost:u64=if s.frame>=120 && s.pace>4 {s.pace} else {4}
  while s.now<goal {
   let to=s.now+128
   if to>goal {to=goal}
   if s.b.due<to {to=if s.b.due>s.now {s.b.due} else {s.now+1}}
+  if boost>4 {
+   let extra=(to-s.now)*(boost-4)/4
+   satBoostSh2(mut s.master,extra)
+   if !s.slave.held {satBoostSh2(mut s.slave,extra)}
+  }
   satAsk(mut s.b,mut s.master)
   runSatSh2Jit(mut s.master,mut s.b,s.fixed.rom,to,mut j)
   if s.slave.held {s.slave.ticks=to} else {runSatSh2Jit(mut s.slave,mut s.b,s.fixed.rom,to,mut j)}
+  if scale>1 && s.b.v1.hdDirty {s.b.v1.hdDirty=false;let stamp=jitStamp();drawSatList(s.b.v1,mut s.fixed.hdDraw,scale,mut j);j.sample.one+=jitStamp()-stamp}
   if s.b.brain.run {
    let steps=(to-s.now)/2
    s.b.now=to

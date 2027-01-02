@@ -98,8 +98,15 @@ pub fn changeSatDisc(mut s:Saturn,move disc:Disc) {
 }
 pub fn satSize(s:Saturn)->Viewport {
  if satStarting(s) {return Viewport{x:0,y:0,w:320,h:224}}
- let w=satWide(s.b.v2)
+ let baseW=satWide(s.b.v2)
  let n=s.fixed.pixels.len()
- if n==0 || n%w!=0 {return Viewport{x:0,y:0,w:320,h:224}}
- Viewport{x:0,y:0,w:w.to_i32(),h:(n/w).to_i32()}
+ if n==0 {return Viewport{x:0,y:0,w:320,h:224}}
+ for sc in [4u64,3,2,1] {
+  let w=baseW*sc
+  if n%w==0 {
+   let h=n/w
+   if h>=200*sc && h<=512*sc {return Viewport{x:0,y:0,w:w.to_i32(),h:h.to_i32()}}
+  }
+ }
+ Viewport{x:0,y:0,w:320,h:224}
 }

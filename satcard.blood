@@ -1,0 +1,165 @@
+namespace orbit
+
+// The GL context owns the objects. Only small handles follow the live player.
+// No GPU resource is needed to restore a saved picture or run the interpreter.
+pub struct SatCard {
+ tried:bool=false,ready:bool=false,calls:Vec<u64> = [],programs:Vec<u32> = [],
+ buffers:Vec<u32> = [],query:u32=0,note:str=""
+}
+priv fn openSatCard(mut g:Glass) needs {Gl,Paint,PaintText} {
+ if !g.ready || g.satCard.tried {return}
+ g.satCard.tried=true
+ let p=paintApi()
+ for f in p.calls {if f<8 || f==0xffffffffffffffff {g.satCard.note="OpenGL 4.3 unavailable";return}}
+ let _=Gl.error()
+ for stage in [SAT_CLEAR,SAT_RASTER,SAT_RESOLVE] {
+  let id=paintProgram(mut p,"$SAT_HEADER$stage")
+  if id==0 {g.satCard.note=p.trouble.clone();return}
+  p.programs.push(id)
+ }
+ let names=Vec.filled<u32>(7,0)
+ Paint.names(p.calls[10],7,mut names)
+ let timer=[0u32];Paint.names(p.calls[19],1,mut timer)
+ // Commands, VDP1 RAM, heads, blend arena, packed frame and opaque winners.
+ let sizes:Vec<u64> = [2097152,524288,8388616,100663296,4194304,8388608,4194312]
+ for i in 0..7 {
+  Paint.bind(p.calls[12],STORE,names[i])
+  Paint.room(p.calls[14],STORE,sizes[i].to_i64(),0,if i==6 {0x88e1} else {0x88ea})
+ }
+ Paint.bind(p.calls[12],STORE,0)
+ if Gl.error()!=0 {Paint.erase(p.calls[11],7,names);g.satCard.note="GPU buffer allocation failed";return}
+ g.satCard=SatCard{ready:true,tried:true,calls:p.calls,programs:p.programs,buffers:names,query:timer[0]}
+}
+priv fn chooseSatCard(mut g:Glass,mut j:Sh2Jit,on:bool) needs {Gl,Paint,PaintText} {
+ if !on {j.gpu=SatCard{};return}
+ if j.gpu.tried || !g.ready {return}
+ openSatCard(mut g)
+ j.gpu=g.satCard.clone()
+}
+
+// One workgroup per interpolated line. Store the line number and the decoded
+// command index together. VRAM stays in native packed 16-bit format.
+priv fn satPacket(v:Vdp1,scale:u64)->Vec<u32> {
+ let sc=scale.to_i64()
+ let ctx=HdCtx{right:v.right*sc+sc-1,below:v.below*sc+sc-1,
+  ux:v.ux*sc,uy:v.uy*sc,ur:v.ur*sc+sc-1,ub:v.ub*sc+sc-1,ox:v.ox,oy:v.oy,scale:sc}
+ let data:Vec<u32> = [0,scale.to_u32(),if v.smoothMesh {1} else {0},0]
+ let runs=Vec.new<u32>()
+ let at:u64=0;let back:u64=0xffffffff
+ for _ in 0..8193 {
+  let i=(at>>1)&0x3fff0
+  let ctrl=v.ram[i].to_u64()
+  if (ctrl&0x8000)!=0 {break}
+  if (ctrl&0x4000)==0 {
+   if shapeHd(v,mut ctx,i,ctrl,false) is .Some(shape) {
+    let q=shape.q;let p=shape.p
+    let kind=ctrl&15
+    let n:i64=0
+    if kind<5 {
+     for d in [far1(q.x0,q.x3),far1(q.y0,q.y3),far1(q.x1,q.x2),far1(q.y1,q.y2)] {if d>n {n=d}}
+    } else if kind!=6 {n=3}
+    if n<=16384 {
+     if runs.len()+n.to_u64()+1>131071 {return []}
+     let id=((data.len()-4)/24).to_u32()
+     for k in 0..n.to_u64()+1 {runs.push(id|(k.to_u32()<<16))}
+     for x in [q.x0,q.y0,q.x1,q.y1,q.x2,q.y2,q.x3,q.y3,ctx.right,ctx.below,ctx.ux,ctx.uy,ctx.ur,ctx.ub] {
+      if x<0-500000 || x>500000 {return []}
+      data.push(x.to_u32())
+     }
+     for x in [ctrl,p.mode,p.color,p.src,p.wide,shape.tall,n.to_u64(),v.ram[i+14].to_u64()*4,0,0] {data.push(x.to_u32())}
+    }
+   }
+  }
+  let link=v.ram[i+1].to_u64()*8
+  let how=(ctrl>>12)&3
+  if how==0 {at+=32}
+  else if how==1 {at=link}
+  else if how==2 {if back==0xffffffff {back=at+32};at=link}
+  else if back!=0xffffffff {at=back;back=0xffffffff}
+  else {at+=32}
+  at&=0x7ffe0
+ }
+ if runs.is_empty() {return []}
+ data[0]=data.len().to_u32();data[3]=runs.len().to_u32()
+ for r in runs {data.push(r)}
+ data
+}
+
+priv fn satDispatch(v:Vdp1,mut draw:Vec<u16>,scale:u64,mut j:Sh2Jit)->bool needs {Jit} {
+ if !j.gpu.ready || (v.reg[0]&3)!=0 || (v.reg[1]&8)!=0 || scale<2 || scale>4 || draw.len()!=131072*scale*scale || v.ram.len()!=262144 {return false}
+ let data=satPacket(v,scale)
+ if data.is_empty() {return false}
+ let f=j.gpu.calls
+ let ids=j.gpu.buffers
+ let _=Jit.errorGl()
+ for i in 0..6 {Jit.baseGl(f[13],STORE,i.to_u32(),ids[i])}
+ Jit.bindGl(f[12],STORE,ids[0]);Jit.send32(f[23],STORE,0,(4*data.len()).to_i64(),data)
+ Jit.bindGl(f[12],STORE,ids[1]);Jit.send16(f[23],STORE,0,524288,v.ram)
+ let bytes=(2*draw.len()).to_i64()
+ Jit.bindGl(f[12],STORE,ids[4]);Jit.send16(f[23],STORE,0,bytes,draw)
+ let count=draw.len().to_u32()/128
+ Jit.bindGl(f[20],0x88bf,j.gpu.query)
+ Jit.useGl(f[9],j.gpu.programs[0]);Jit.dispatchGl(f[17],count,1,1)
+ Jit.useGl(f[18],0x2000)
+ Jit.useGl(f[9],j.gpu.programs[1]);Jit.dispatchGl(f[17],256,(data[3]+255)/256,1)
+ Jit.useGl(f[18],0x2000)
+ Jit.useGl(f[9],j.gpu.programs[2]);Jit.dispatchGl(f[17],count,1,1)
+ Jit.useGl(f[18],0x2200)
+ Jit.useGl(f[21],0x88bf)
+ Jit.useGl(f[9],0)
+ // Queue the readback while the SH-2s are running. Only the staging
+ // buffer is consumed by the host, so the GPU can keep its working set local.
+ Jit.bindGl(f[12],0x8f37,ids[6])
+ Jit.bindGl(f[12],0x8f36,ids[4])
+ Jit.copyGl(f[16],0x8f36,0x8f37,0,8,bytes)
+ Jit.bindGl(f[12],0x8f36,ids[2])
+ Jit.copyGl(f[16],0x8f36,0x8f37,0,0,8)
+ Jit.flushGl()
+ if Jit.errorGl()!=0 {j.gpu.ready=false;j.gpu.note="GL submission failed";return false}
+ true
+}
+
+priv fn satReadGpu(mut draw:Vec<u16>,mut j:Sh2Jit)->bool needs {Jit} {
+ let f=j.gpu.calls
+ let ids=j.gpu.buffers
+ let bytes=(2*draw.len()).to_i64()
+ let status=[0u32,1u32]
+ Jit.bindGl(f[12],STORE,ids[6]);Jit.get32(f[15],STORE,0,8,mut status)
+ if Jit.errorGl()!=0 {j.gpu.ready=false;j.gpu.note="GL dispatch failed";return false}
+ if status[1]!=0 {j.gpu.note="Fragment limit ${status[1]}";return false}
+ let elapsed=[0u32]
+ Jit.resultGl(f[22],j.gpu.query,0x8866,mut elapsed)
+ if Jit.errorGl()!=0 {j.gpu.ready=false;j.gpu.note="GL timer failed";return false}
+ j.gpuUs=elapsed[0].to_u64()/1000
+ Jit.get16(f[15],STORE,8,bytes,mut draw)
+ if Jit.errorGl()!=0 {j.gpu.ready=false;j.gpu.note="GL readback failed";return false}
+ j.gpu.note=""
+ true
+}
+priv fn drawSatList(v:Vdp1,mut draw:Vec<u16>,scale:u64,mut j:Sh2Jit) needs {Jit,std.tasks.Tasks} {
+ if j.pending {finishSatList(mut draw,scale,mut j)}
+ if satDispatch(v,mut draw,scale,mut j) {
+  // CPU fallback must see the VRAM and clipping state at submission.
+  j.source=Vdp1{ram:v.ram.clone(),reg:v.reg.clone(),right:v.right,below:v.below,
+   ux:v.ux,uy:v.uy,ur:v.ur,ub:v.ub,ox:v.ox,oy:v.oy,cmds:v.cmds,smoothMesh:v.smoothMesh}
+  j.pending=true
+  return
+ }
+ j.cpuLists+=1
+ vdp1ListHd(v,mut draw,scale)
+}
+
+// The SH-2s and VDP2 use the other framebuffer. Wait before reusing the
+// target, swapping, or returning a frame to the player (including saves).
+priv fn finishSatList(mut draw:Vec<u16>,scale:u64,mut j:Sh2Jit) needs {Jit,std.tasks.Tasks} {
+ j.pending=false
+ if satReadGpu(mut draw,mut j) {j.gpuLists+=1}
+ else {j.cpuLists+=1;vdp1ListHd(j.source,mut draw,scale)}
+ j.source=Vdp1{}
+}
+priv fn waitSatList(mut s:Saturn,scale:u64,mut j:Sh2Jit) needs {Jit,std.tasks.Tasks} {
+ if !j.pending {return}
+ let stamp=jitStamp()
+ finishSatList(mut s.fixed.hdDraw,scale,mut j)
+ j.sample.one+=jitStamp()-stamp
+}

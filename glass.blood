@@ -55,7 +55,7 @@ priv extern service Gl {
 priv struct Glass {
  window:u64=0,dc:u64=0,context:u64=0,ready:bool=false,failed:bool=false,shown:bool=false,card:str="",
  area:Viewport=Viewport{x:0,y:0,w:0,h:0},names:Vec<u32> = [],largest:i32=0,
- sharp:Sharp=Sharp{},tilt:Tilt=Tilt{},painter:Painter=Painter{},sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
+ sharp:Sharp=Sharp{},tilt:Tilt=Tilt{},painter:Painter=Painter{},satCard:SatCard=SatCard{},sizes:Vec<i32> = [],pattern:str="",note:str="",noteW:i32=0,noteH:i32=0
 }
 const TEX:u32=0xde1
 // Programs that only imitate a card are slower than the old way.

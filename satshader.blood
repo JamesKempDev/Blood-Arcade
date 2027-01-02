@@ -1,0 +1,202 @@
+namespace orbit
+
+// GPU equivalent of streakHd / strokeHd. Group order is unspecified, so
+// keep an order key on each contribution and resolve after the storage barrier.
+priv const SAT_HEADER:str="#version 430
+layout(local_size_x=64) in;
+layout(std430,binding=0) readonly buffer Packet { uint job[]; };
+layout(std430,binding=1) readonly buffer Memory { uint ram[]; };
+layout(std430,binding=2) buffer Index { uint nextFree, failed, head[]; };
+layout(std430,binding=3) buffer Fragments { uint node[]; };
+layout(std430,binding=4) buffer Frame { uint pixels[]; };
+layout(std430,binding=5) buffer Winners { uint opaque[]; };
+"
+priv const SAT_CLEAR:str="
+void main(){
+ uint i=gl_GlobalInvocationID.x*2u;
+ if(i==0u){nextFree=1u;failed=0u;}
+ head[i]=0u;head[i+1u]=0u;
+ opaque[i]=0u;opaque[i+1u]=0u;
+}
+"
+
+priv const SAT_RASTER:str="
+shared uint firstEnd,secondEnd,base;
+uint word(uint i){return (ram[(i&262143u)>>1]>>((i&1u)*16u))&65535u;}
+ivec3 shade(uint a){
+ uint c=word(a);
+ return ivec3(uvec3(c,c>>5,c>>10)&31u)*65536+32768;
+}
+int rounding(int a,int k){return (a+sign(a)*(k/2))/max(1,k);}
+uint texel(uint src,uint u,uint mode,uint col){
+ uint kind=(mode>>3)&7u;
+ uint val;
+ if(kind<2u)val=(word(src+(u>>2))>>((3u-(u&3u))*4u))&15u;
+ else if(kind<5u)val=(word(src+(u>>1))>>((1u-(u&1u))*8u))&255u;
+ else val=word(src+u);
+ if((mode&128u)==0u && val==(kind<2u?15u:kind<5u?255u:32767u))return 196608u;
+ if(val==0u && (mode&64u)==0u)return 65536u;
+ if(kind==1u)return word(col*4u+val);
+ uint mask=kind==0u?15u:kind==2u?63u:kind==3u?127u:kind==4u?255u:65535u;
+ return (col&~mask)|(val&mask);
+}
+void dotAt(ivec2 pt,uint off,uint order,uint color,uint mode,ivec3 s,uint cmd){
+ int scale=int(job[1]);
+ if(any(lessThan(pt,ivec2(0)))||pt.y>=256*scale||pt.x>int(job[cmd+8u])||pt.y>int(job[cmd+9u]))return;
+ if((mode&1024u)!=0u){
+  bool inside=pt.x>=int(job[cmd+10u])&&pt.y>=int(job[cmd+11u])&&pt.x<=int(job[cmd+12u])&&pt.y<=int(job[cmd+13u]);
+  if(inside==((mode&512u)!=0u))return;
+ }
+ bool mesh=(mode&256u)!=0u,rgb=(color&32768u)!=0u;
+ bool drop=(((pt.x/scale)^(pt.y/scale))&1)!=0;
+ uint op=mode&3u;
+ if(mesh&&job[2]==0u&&drop)return;
+ if((mode&32768u)!=0u)op=4u;
+ else{
+  if(mesh&&job[2]!=0u&&!rgb&&drop)return;
+  if((mode&4u)!=0u&&rgb){
+   uvec3 v=uvec3(clamp(ivec3(uvec3(color,color>>5,color>>10)&31u)+(s>>16)-16,0,31));
+   color=32768u|v.x|(v.y<<5)|(v.z<<10);
+  }
+  if(mesh&&job[2]!=0u&&rgb&&op==0u)op=3u;
+  if(op==2u){if(rgb)color=32768u|((color&31710u)>>1);op=0u;}
+  if(op==3u&&!rgb)op=0u;
+ }
+ int stride=512*scale;
+ uint pos=uint(pt.y*stride+(pt.x%stride));
+ // For non-wrapping strokes each destination is touched at most once.
+ // Pack the line ordinal and pixel together for a single atomic winner.
+ if(base==0u){atomicMax(opaque[pos],(((order>>15)+1u)<<16)|color);return;}
+ uint ptr=3u*(base+off);
+ node[ptr]=atomicExchange(head[pos],ptr);
+ node[ptr+1u]=order;
+ node[ptr+2u]=color|(op<<16);
+}
+uint sampleAt(uint j,uint w,uint len,bool hss){
+ uint u=(j*w)/len;
+ return hss?u&~1u:u;
+}
+void main(){
+ uint id=gl_WorkGroupID.x+256u*gl_WorkGroupID.y;
+ if(id>=job[3])return;
+ uint desc=job[job[0]+id],cmd=4u+(desc&65535u)*24u;
+ int i=int(desc>>16),n=int(job[cmd+20u]);
+ uint ctrl=job[cmd+14u],mode=job[cmd+15u],color=job[cmd+16u];
+ uint kind=ctrl&15u,table=job[cmd+21u];
+ bool tex=kind<4u;
+ ivec2 a,b;
+ ivec3 sa=ivec3(0),sb=ivec3(0);
+ if(kind<5u){
+  a=ivec2(job[cmd],job[cmd+1u]);b=ivec2(job[cmd+2u],job[cmd+3u]);
+  ivec2 l=(ivec2(job[cmd+6u],job[cmd+7u])-a)*i;
+  ivec2 r=(ivec2(job[cmd+4u],job[cmd+5u])-b)*i;
+  a+=ivec2(rounding(l.x,n),rounding(l.y,n));
+  b+=ivec2(rounding(r.x,n),rounding(r.y,n));
+  if((mode&4u)!=0u){
+   sa=shade(table);sb=shade(table+1u);
+   sa+=((shade(table+3u)-sa)/max(1,n))*i;
+   sb+=((shade(table+2u)-sb)/max(1,n))*i;
+  }
+ }else{
+  uint x=uint(i),y=(x+1u)&3u;
+  a=ivec2(job[cmd+2u*x],job[cmd+2u*x+1u]);b=ivec2(job[cmd+2u*y],job[cmd+2u*y+1u]);
+  if((mode&4u)!=0u){sa=shade(table+x);sb=shade(table+y);}
+ }
+ if(any(lessThan(max(a,b),ivec2(0)))||any(greaterThan(min(a,b),ivec2(job[cmd+8u],job[cmd+9u]))))return;
+ ivec2 delta=abs(b-a),dir=sign(b-a);
+ int major=max(delta.x,delta.y),minor=min(delta.x,delta.y);
+ if(major>16384)return;
+ if(major==16384){atomicOr(failed,4u);return;}
+ bool steep=delta.y>delta.x,thick=kind<5u&&minor>0;
+ uint len=uint(major+1),need=thick?len*2u:len;
+ uint lane=gl_LocalInvocationID.x;
+ if(lane==0u){
+  firstEnd=secondEnd=len;
+  bool direct=id<65535u && delta.x+1<512*int(job[1]) && (mode&32769u)==0u
+     && ((mode&2u)!=0u||(mode&256u)==0u||job[2]==0u);
+  base=direct?0u:atomicAdd(nextFree,need);
+  if(base+need>8388608u)atomicOr(failed,1u);
+ }
+ barrier();
+ if(base+need>8388608u)return;
+ uint width=job[cmd+18u],height=job[cmd+19u],src=job[cmd+17u];
+ bool hss=(mode&4096u)!=0u&&len<width*job[1],flip=(ctrl&16u)!=0u;
+ if(tex){
+  uint row=uint(i)*height/uint(n+1);
+  if((ctrl&32u)!=0u)row=height-1u-row;
+  uint fmt=(mode>>3)&7u;
+  src+=row*width/(fmt<2u?4u:fmt<5u?2u:1u);
+  if((mode&128u)==0u){
+   for(uint j=lane;j<len;j+=64u){
+    uint u=sampleAt(j,width,len,hss);
+    if(j>0u&&u==sampleAt(j-1u,width,len,hss))continue;
+    if(texel(src,flip?width-1u-u:u,mode,color)==196608u){
+     uint prior=atomicMin(firstEnd,j);
+     atomicMin(secondEnd,max(prior,j));
+    }
+   }
+  }
+ }
+ barrier();
+ ivec3 ds=(sb-sa)/max(1,major);
+ for(uint j=lane;j<secondEnd;j+=64u){
+  uint c=color;
+  if(tex){
+   uint u=sampleAt(j,width,len,hss);
+   c=texel(src,flip?width-1u-u:u,mode,color);
+   if(c>=65536u)continue;
+  }
+  int k=int(j);
+  int d=k*minor+max(0,(major-1)/2);
+  int m=d/max(1,major);
+  ivec2 pt=a+dir*(steep?ivec2(m,k):ivec2(k,m));
+  ivec3 s=sa+ds*k;
+  uint key=(id<<15)|(j<<1);
+  dotAt(pt,j,key,c,mode,s,cmd);
+  if(thick && d+minor>=(m+1)*major){
+   pt+=dir.x==dir.y?ivec2(dir.x,0):ivec2(0,dir.y);
+   dotAt(pt,j+len,key+1u,c,mode,s,cmd);
+  }
+ }
+}
+"
+
+// Discard all fragments below the last opaque write. Rebuild only the
+// remaining blend chain in ascending command, stroke and pixel order.
+priv const SAT_RESOLVE:str="
+uint solve(uint i,uint col){
+ uint win=opaque[i],floorKey=(win>>16)<<15;
+ if(win!=0u)col=win&65535u;
+ if(head[i]==0u)return col;
+ uint top=0u;
+ for(uint p=head[i];p!=0u;p=node[p]){
+  if(node[p+1u]>=floorKey&&(node[p+2u]>>16)==0u&&(top==0u||node[p+1u]>node[top+1u]))top=p;
+ }
+ if(top!=0u)col=node[top+2u];
+ uint list=0u,count=0u;
+ for(uint p=head[i];p!=0u;){
+  uint next=node[p],key=node[p+1u];
+  if(key>=floorKey&&(top==0u||key>node[top+1u])){
+   if(++count>128u){atomicOr(failed,2u);return 0u;}
+   uint prev=0u,q=list;
+   while(q!=0u&&node[q+1u]<key){prev=q;q=node[q];}
+   node[p]=q;
+   if(prev==0u)list=p;else node[prev]=p;
+  }
+  p=next;
+ }
+ for(uint p=list;p!=0u;p=node[p]){
+  uint data=node[p+2u],op=data>>16,c=data&65535u;
+  if(op==4u)col|=32768u;
+  else if(op==1u){if((col&32768u)!=0u)col=32768u|((col&31710u)>>1);}
+  else col=(col&32768u)!=0u?32768u|(((c&31710u)+(col&31710u))>>1):c;
+ }
+ return col;
+}
+void main(){
+ uint i=gl_GlobalInvocationID.x,c=pixels[i];
+ uint lo=solve(2u*i,c&65535u);
+ uint hi=solve(2u*i+1u,c>>16);
+ pixels[i]=lo|(hi<<16);
+}
+"

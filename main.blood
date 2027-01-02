@@ -744,9 +744,15 @@ priv fn graphicsPanel(mut a:App,m:Session,p:Pen) needs {Win} {
  if super {if settingsButton(p,324,"Sharper floors",if a.cardName.is_empty() {"Needs card"} else if a.floors {"On"} else {"Off"}) {a.floors= !a.floors}}
  if m.kind==.Sat {
   let more=padFor(a.pads,a.nes.key)
+  let extra=extraFor(a.extras,a.nes.key)
+  let large=extra.fine>1
   if settingsButton(p,324,"Mesh blend",if more.tap==1 {"Smooth"} else {"Hardware"}) {
    more.tap=if more.tap==1 {0} else {1}
    keepPad(mut a.pads,more);a.setupChanged=true
+  }
+  if settingsButton(p,382,"Resolution",if large {"${extra.fine}x"} else {"Original"}) {
+   extra.fine=if large {if extra.fine==4 {0} else {extra.fine+1}} else {2}
+   keepExtra(mut a.extras,extra);a.setupChanged=true
   }
  }
  if m.kind==.N64 {
@@ -768,7 +774,7 @@ priv fn graphicsPanel(mut a:App,m:Session,p:Pen) needs {Win} {
    keepExtra(mut a.extras,extra);a.setupChanged=true
   }
  }
- let low:i32=if station || m.kind==.N64 {60} else {0}
+ let low:i32=if station || m.kind==.N64 || m.kind==.Sat {60} else {0}
  if mono {
   let colors=shades(a.pal)
   for j in 0..4 {box(d,756+j.to_i32()*74,332,66,29,8,colors[j])}
@@ -776,7 +782,7 @@ priv fn graphicsPanel(mut a:App,m:Session,p:Pen) needs {Win} {
   label(d,760,337,15,0xb5b6d0,"LCD softens contrast and saturation.")
  }
  label(d,760,384+low,16,0x86e9d1,if a.padded {"Pause, then hold X for the original."} else {"Hold C to see the original."})
- if !station && m.kind!=.N64 {
+ if !station && m.kind!=.N64 && m.kind!=.Sat {
   label(d,760,413,15,0xb5b6d0,"The grid appears at 3x scale or larger.")
   label(d,760,438,15,0xb5b6d0,"F2 opens display and speed settings.")
  }
@@ -785,7 +791,10 @@ priv fn graphicsPanel(mut a:App,m:Session,p:Pen) needs {Win} {
   a.fx.ghost=0
   if tv {a.fx.tube=0}
   if m.kind==.N64 {let extra=extraFor(a.extras,a.nes.key);extra.fine=0;extra.fastGpu=false;keepExtra(mut a.extras,extra);a.setupChanged=true}
-  if m.kind==.Sat {let more=padFor(a.pads,a.nes.key);more.tap=0;keepPad(mut a.pads,more);a.setupChanged=true}
+  if m.kind==.Sat {
+   let more=padFor(a.pads,a.nes.key);more.tap=0;keepPad(mut a.pads,more)
+   let extra=extraFor(a.extras,a.nes.key);extra.fine=0;keepExtra(mut a.extras,extra);a.setupChanged=true
+  }
   if station {a.sharp=4;a.steady=true}
   if super {a.floors=true}
   if mono {a.pal=0} else if !tv {a.fx.correction=0}
@@ -851,6 +860,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  if !args.is_empty() && args[0]=="--window64" {window64(args)?;return}
  if !args.is_empty() && args[0]=="--bench64" {bench64(args)?;return}
  if !args.is_empty() && args[0]=="--accuracy64" {accuracy64(args)?;return}
+ if !args.is_empty() && args[0]=="--sat-card-check" {satCardCheck()?;return}
  if !args.is_empty() && args[0]=="--card-check" {cardCheck()?;return}
  if !args.is_empty() && args[0]=="--native-check" {nativeCheck(args)?;return}
  cleanOldUpgrade(exePath)
@@ -894,7 +904,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
  let wc:Vec<u64> = [80+(32<<32),procedure,0,instance,0,Win.cursor(0,32512),0,0,namePtr,0]
  if procedure==0 || Win.register(wc)==0 {return}
  if buffer[0]!=66 {return}
- let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.13  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
+ let h=Win.window(16,c"BloodArcadePlayer",c"Blood Arcade 0.21.14  |  Game Library",0x12cf0000,44,18,1296,839,0,0,instance,0)
  if h==0 {return}
  let rect=Vec.filled<i32>(4,0)
  Win.client(h,mut rect)
@@ -1064,7 +1074,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
   if !a.paused || library {a.menu=Menu{}}
   a.steer=a.paused && a.padded && focus && !library && !modal && !large
   if a.steer {
-   menuKind(mut a.menu,if a.graphics {if machine.system=="PlayStation" || machine.kind==.N64 {10} else if machine.system=="Super Nintendo" || machine.kind==.Sat {12} else if television(machine) {3} else {1}} else if a.setup {if machine.kind==.N64 {13} else if machine.system=="NES" {5} else if discSystem(machine.system) {if a.swapOpen {8} else if machine.system=="PlayStation" {11} else {7}} else if machine.system=="PC Engine" {5} else if machine.system!="Neo Geo" && machine.system!="Game Boy Advance" && machine.system!="Game Gear" && machine.system!="Super Nintendo" {9} else {6}} else if a.settings {2} else if television(machine) {4} else {0})
+   menuKind(mut a.menu,if a.graphics {if machine.system=="PlayStation" || machine.kind==.N64 || machine.kind==.Sat {10} else if machine.system=="Super Nintendo" {12} else if television(machine) {3} else {1}} else if a.setup {if machine.kind==.N64 {13} else if machine.system=="NES" {5} else if discSystem(machine.system) {if a.swapOpen {8} else if machine.system=="PlayStation" {11} else {7}} else if machine.system=="PC Engine" {5} else if machine.system!="Neo Geo" && machine.system!="Game Boy Advance" && machine.system!="Game Gear" && machine.system!="Super Nintendo" {9} else {6}} else if a.settings {2} else if television(machine) {4} else {0})
    let items=menuItems(a.menu.kind)
    a.menu.at=menuMove(items,a.menu.at,edge)
    let r=items[a.menu.at]
@@ -1262,6 +1272,7 @@ priv fn run() needs {Win,Gl,Card,Paint,PaintText,std.sys.Clock,Wave,Net,Jit,std.
      chooseUltra(mut machine.ultra,padFor(a.pads,a.nes.key),extraFor(a.extras,a.nes.key))
      choosePainter(mut glass,mut machine.ultra,a.card)
     }
+    if machine.kind==.Sat {chooseSatCard(mut glass,mut machine.sh2Jit,a.card && machine.sat.fine>1)}
     player(mut a,mut machine,p,key,hands,edge,buttons2,mut glass)
     if priorHealth!=health(a.lab.monitor.data,machine) {refresh=true}
     if a.active<0 {a.lab=Lab{}}

@@ -6,6 +6,20 @@ namespace orbit
 // All unsupported instructions (remaining vector math, COP0 ports, BREAK) exit cleanly
 // with exact (pc, next, used, count) for spGo / spStep to handle.
 pub extern service Jit {
+ // Saturn dispatch runs synchronously on the player thread with the current GL context.
+ @indirect fn useGl(f:u64,id:u32)
+ @indirect fn bindGl(f:u64,target:u32,id:u32)
+ @indirect fn baseGl(f:u64,target:u32,slot:u32,id:u32)
+ @indirect fn send16(f:u64,target:u32,offset:i64,size:i64,@ptr data:[u16])
+ @indirect fn send32(f:u64,target:u32,offset:i64,size:i64,@ptr data:[u32])
+ @indirect fn get16(f:u64,target:u32,offset:i64,size:i64,@ptr mut data:[u16])
+ @indirect fn get32(f:u64,target:u32,offset:i64,size:i64,@ptr mut data:[u32])
+ @indirect fn dispatchGl(f:u64,x:u32,y:u32,z:u32)
+ fn flushGl() = "glFlush"
+ @indirect fn copyGl(f:u64,src:u32,dst:u32,from:i64,to:i64,bytes:i64)
+ @indirect fn resultGl(f:u64,n:u32,what:u32,@ptr mut out:[u32])
+ fn errorGl()->u32 = "glGetError"
+ fn frequency(@ptr mut ticks:[u64])->i32 = "QueryPerformanceFrequency"
  fn stamp(@ptr mut ticks:[u64])->i32 = "QueryPerformanceCounter"
  fn feature(n:u32)->i32 = "IsProcessorFeaturePresent"
  fn alloc(addr:u64,size:u64,kind:u32,prot:u32)->u64 = "VirtualAlloc"

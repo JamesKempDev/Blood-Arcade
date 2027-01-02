@@ -60,16 +60,19 @@ priv fn paintProgram(mut p:Painter,text:str)->u32 needs {Paint,PaintText} {
  if ok[0]==0 {p.trouble="link";return 0}
  made
 }
+priv fn paintApi()->Painter needs {Gl} {
+ Painter{tried:true,calls:[Gl.find(c"glCreateShader"),Gl.find(c"glShaderSource"),Gl.find(c"glCompileShader"),Gl.find(c"glGetShaderiv"),Gl.find(c"glGetShaderInfoLog"),
+  Gl.find(c"glCreateProgram"),Gl.find(c"glAttachShader"),Gl.find(c"glLinkProgram"),Gl.find(c"glGetProgramiv"),Gl.find(c"glUseProgram"),
+  Gl.find(c"glGenBuffers"),Gl.find(c"glDeleteBuffers"),Gl.find(c"glBindBuffer"),Gl.find(c"glBindBufferBase"),Gl.find(c"glBufferData"),
+  Gl.find(c"glGetBufferSubData"),Gl.find(c"glCopyBufferSubData"),Gl.find(c"glDispatchCompute"),Gl.find(c"glMemoryBarrier"),
+  Gl.find(c"glGenQueries"),Gl.find(c"glBeginQuery"),Gl.find(c"glEndQuery"),Gl.find(c"glGetQueryObjectuiv"),Gl.find(c"glBufferSubData")]}
+}
 // Whether the card can do it. Only the first call takes time.
 priv fn openPainter(mut g:Glass)->bool needs {Gl,Paint,PaintText} {
  if g.painter.tried {return g.painter.able}
  g.painter.tried=true
  if !g.ready {return false}
- let p=Painter{tried:true,calls:[Gl.find(c"glCreateShader"),Gl.find(c"glShaderSource"),Gl.find(c"glCompileShader"),Gl.find(c"glGetShaderiv"),Gl.find(c"glGetShaderInfoLog"),
-  Gl.find(c"glCreateProgram"),Gl.find(c"glAttachShader"),Gl.find(c"glLinkProgram"),Gl.find(c"glGetProgramiv"),Gl.find(c"glUseProgram"),
-  Gl.find(c"glGenBuffers"),Gl.find(c"glDeleteBuffers"),Gl.find(c"glBindBuffer"),Gl.find(c"glBindBufferBase"),Gl.find(c"glBufferData"),
-  Gl.find(c"glGetBufferSubData"),Gl.find(c"glCopyBufferSubData"),Gl.find(c"glDispatchCompute"),Gl.find(c"glMemoryBarrier"),
-  Gl.find(c"glGenQueries"),Gl.find(c"glBeginQuery"),Gl.find(c"glEndQuery"),Gl.find(c"glGetQueryObjectuiv"),Gl.find(c"glBufferSubData")]}
+ let p=paintApi()
  let all=true
  for f in p.calls {if f<8 || f==0xffffffffffffffff {all=false}}
  let _=Gl.error()
