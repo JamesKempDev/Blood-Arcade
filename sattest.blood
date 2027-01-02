@@ -598,7 +598,7 @@ test "Saturn Phase 2: VDP1 RGB/HSS/erase/mesh, VDP2 3-layer EXCCEN, SCSP EFREG/M
  assert g.scsp.efreg[0]==0-4096
 }
 test "Saturn SH-2 x64 JIT matches interpreter bit-for-bit on ops, Dusk Rings, and self-modifying code" {
- provide {std.Unsafe} { provide {std.sys.MemFs,Jit} {
+ provide {std.Unsafe} { provide {std.sys.MemFs,Jit,std.tasks.PoolTasks} {
   let jit=Sh2Jit{}
   // 1. Exact register, flag, memory and tick parity across ALU, shifts, mul, mem, and branches.
   let sa=saturnBench()
@@ -700,6 +700,54 @@ test "Saturn SH-2 x64 JIT matches interpreter bit-for-bit on ops, Dusk Rings, an
   assert satRead(mut p2a.b,0x201000,2)==satRead(mut p2b.b,0x201000,2) && satRead(mut p2a.b,0x6009000,2)==satRead(mut p2b.b,0x6009000,2)
   // Only SLEEP (1 fallback) should fall back — zero fallbacks on Work RAM-L, uncached H, cache-RAM, ROT*, NEGC, CMP/STR, DIV1, STC!
   assert jit.fallbacks==fbBefore+1
+  // 5. Saturn 2x HD VDP1 + RBG0 upscaling and 200% SH-2 clock boost.
+  b.sat.fine=2
+  b.sat.frame=125
+  b.sat.pace=8
+  let opsBefore=jit.executed
+  for _ in 0..4 {satFrameJit(mut b.sat,mut jit)}
+  assert b.sat.fixed.pixels.len()==640*448 && satSize(b.sat).w==640 && satSize(b.sat).h==448
+  assert jit.executed>opsBefore+200000
+  let nonBlack:u64=0
+  for px in b.sat.fixed.pixels {if (px&0xffffff)!=0 {nonBlack+=1}}
+  assert nonBlack>10000
+  // 6. Parallel 4x VDP1 strip rasterizer with >= 16 commands (exercises 6-worker par_map path).
+  let vhd=Vdp1{}
+  startVdp1(mut vhd)
+  vhd.right=351;vhd.below=255;vhd.cmds=32
+  for c in 0..20 {
+   let at=c*16
+   vhd.ram[at]=4 // non-textured polygon
+   vhd.ram[at+2]=0x00c0 // mode
+   vhd.ram[at+3]=0x801f // red
+   vhd.ram[at+6]=(c*10).to_u16();vhd.ram[at+7]=(c*8).to_u16()
+   vhd.ram[at+8]=(c*10+40).to_u16();vhd.ram[at+9]=(c*8).to_u16()
+   vhd.ram[at+10]=(c*10+40).to_u16();vhd.ram[at+11]=(c*8+30).to_u16()
+   vhd.ram[at+12]=(c*10).to_u16();vhd.ram[at+13]=(c*8+30).to_u16()
+  }
+  vhd.ram[20*16]=0x8000 // end
+  let hdBuf=Vec.filled<u16>(512*4*256*4,0)
+  vdp1ListHd(vhd,mut hdBuf,4)
+  assert hdBuf[4*2048+4]==0x801f
+  // 7. satSize detects 4x resumed framebuffer (1408x1024) even before hdScale is initialized.
+  let rs=Saturn{}
+  rs.b.v2.reg=Vec.filled<u16>(256,0);rs.b.v2.reg[0]=1
+  rs.fixed.pixels=Vec.filled<u32>(1408*1024,0)
+  let rsz=satSize(rs)
+  assert rsz.w==1408 && rsz.h==1024
+  // 8. Save and recall a 4x HD Saturn resume state, then run satFrameJit at 4x + 200%.
+  b.sat.name="hd4xtest"
+  b.sat.fine=4
+  satFrameJit(mut b.sat,mut jit)
+  assert b.sat.fixed.pixels.len()==1280*896
+  saveSat(mut b.sat,"resume")?
+  let b2=quickRings()
+  b2.sat.name="hd4xtest"
+  assert recallSat(mut b2.sat,"resume")
+  b2.sat.fine=4;b2.sat.pace=8;b2.sat.frame=125
+  assert satSize(b2.sat).w==1280 && satSize(b2.sat).h==896
+  satFrameJit(mut b2.sat,mut jit)
+  assert b2.sat.fixed.pixels.len()==1280*896
   sh2JitDrop(mut jit)
  } }
 }

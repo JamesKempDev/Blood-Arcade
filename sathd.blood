@@ -1,0 +1,979 @@
+namespace orbit
+
+// High-resolution (2x / 3x / 4x) Saturn renderer: renders VDP1 3D quads,
+// distorted sprites, Gouraud polygons and lines in parallel across worker
+// strips at scale x resolution, evaluates VDP2 RBG0/RBG1 3D rotating planes
+// at sub-pixel resolution with zero per-pixel divisions, and composites all
+// VDP2 layers in parallel across worker threads with zero VRAM cloning.
+// Original 1x vdp1.blood / vdp2.blood remain untouched for exact 1x mode.
+
+@derive(std.Json)
+pub struct SatHdLine {
+ line:u64=0, row:u64=0, wide:u64=320,
+ px0:i64=0, py0:i64=0, pk0:i64=0, px1:i64=0, py1:i64=0, pk1:i64=0,
+ dpx0:i64=0, dpy0:i64=0, dpk0:i64=0, dpx1:i64=0, dpy1:i64=0, dpk1:i64=0,
+ reg:Vec<u16> = []
+}
+
+// Ensures hdDraw and hdShow match the requested scale (1 = free HD buffers).
+pub fn satHdEnsure(mut p:SatParts,scale:u64) {
+ let want=if scale>1 && scale<=4 {scale} else {1}
+ if want==1 {
+  if p.hdScale!=1 || !p.hdDraw.is_empty() {
+   p.hdScale=1;p.hdDraw.clear();p.hdShow.clear();p.hdLines.clear()
+  }
+  return
+ }
+ let need=512*want*256*want
+ if p.hdScale!=want || p.hdDraw.len()!=need || p.hdShow.len()!=need {
+  p.hdScale=want
+  p.hdDraw=Vec.filled<u16>(need,0)
+  p.hdShow=Vec.filled<u16>(need,0)
+ }
+}
+
+// Scaled VDP1 framebuffer erase matching erase1().
+pub fn erase1Hd(mut m:Vec<u16>,r:Vec<u16>,scale:u64) {
+ if scale<=1 || m.is_empty() {return}
+ let rot=(r[0]&3)==3
+ let stride:u64=(if rot {256} else {512})*scale
+ let maxY:u64=(if rot {511} else {255})*scale+(scale-1)
+ let x=((r[4]>>9)&63).to_u64()*8*scale
+ let y=(r[4]&511).to_u64()*scale
+ let right=((r[5]>>9)&127).to_u64()*8*scale
+ let below=(r[5]&511).to_u64()*scale+(scale-1)
+ if right>stride {right=stride}
+ if below>maxY {below=maxY}
+ let c=r[3]
+ while y<=below {
+  let base=y*stride
+  if base+right<=m.len() {
+   for i in x..right {m[base+i]=c}
+  }
+  y+=1
+ }
+}
+
+pub fn vdp1DarkHd(v:Vdp1,mut show:Vec<u16>,scale:u64) {
+ if scale>1 && (v.reg[0]&8)!=0 && (v.reg[1]&3)==3 && v.turn {erase1Hd(mut show,v.reg,scale)}
+}
+
+pub fn vdp1SwapHd(v:Vdp1,mut draw:Vec<u16>,mut show:Vec<u16>,scale:u64,didSwap:bool) {
+ if scale<=1 || draw.is_empty() {return}
+ let mode=v.reg[1]&3
+ if v.wipe==1 {erase1Hd(mut show,v.reg,scale)}
+ if !didSwap {return}
+ if mode<2 {erase1Hd(mut show,v.reg,scale)}
+ let old=std.mem.replace(mut show,[])
+ show=std.mem.replace(mut draw,[])
+ draw=move old
+}
+
+// --- Parallel strip-binned HD VDP1 rasterizer ---
+struct HdCtx {
+ right:i64=0, below:i64=0, ux:i64=0, uy:i64=0, ur:i64=0, ub:i64=0, ox:i64=0, oy:i64=0,
+ scale:i64=2, shift:u64=1, stride:u64=1024, maskX:i64=1023, maskY:i64=511,
+ yMin:i64=0, yMax:i64=511, yOff:i64=0, smoothMesh:bool=false
+}
+
+priv fn meshDrop(x:i64,y:i64,sc:i64,shift:u64)->bool {
+ if shift>0 {(((x>>shift.to_i64())^(y>>shift.to_i64()))&1)!=0}
+ else {(((x/sc)^(y/sc))&1)!=0}
+}
+
+priv fn strokeHd(ctx:HdCtx,mut draw:Vec<u16>,p:Brush,x:i64,y:i64,from:u64,s:Shade3) {
+ if y<ctx.yMin || y>ctx.yMax || x<0 || y<0 || x>ctx.right || y>ctx.below {return}
+ if (p.mode&0x400)!=0 {
+  let inside=x>=ctx.ux && x<=ctx.ur && y>=ctx.uy && y<=ctx.ub
+  if inside==((p.mode&0x200)!=0) {return}
+ }
+ let mesh=(p.mode&0x100)!=0
+ if mesh && !ctx.smoothMesh && meshDrop(x,y,ctx.scale,ctx.shift) {return}
+ let row=y
+ if p.half {
+  let fy=if ctx.shift>0 {y>>ctx.shift.to_i64()} else {y/ctx.scale}
+  if (fy&1)!=p.odd {return}
+  row=y>>1
+ }
+ if p.fine {
+  if mesh && meshDrop(x,y,ctx.scale,ctx.shift) {return}
+  let localRow=row-ctx.yOff
+  if localRow<0 {return}
+  let at=if p.turned {(localRow.to_u64()*(512*ctx.scale).to_u64()+(x&(512*ctx.scale-1)).to_u64())}
+  else {(localRow.to_u64()*(1024*ctx.scale).to_u64()+(x&(1024*ctx.scale-1)).to_u64())}
+  let i=at>>1
+  if i>=draw.len() {return}
+  let old=draw[i].to_u64()
+  let c=if (p.mode&0x8000)!=0 {if (at&1)==0 {(old>>8)|128} else {(old&255)|128}} else {from&255}
+  draw[i]=(if (at&1)==0 {(old&255)|(c<<8)} else {(old&0xff00)|c}).to_u16()
+  return
+ }
+ let localRow=(row&ctx.maskY)-ctx.yOff
+ if localRow<0 {return}
+ let i=localRow.to_u64()*ctx.stride+(x&ctx.maskX).to_u64()
+ if i>=draw.len() {return}
+ if (p.mode&0x8000)!=0 {draw[i]|=0x8000;return}
+ let c=from
+ let isRgb=(c&0x8000)!=0
+ if mesh && ctx.smoothMesh && !isRgb && meshDrop(x,y,ctx.scale,ctx.shift) {return}
+ if p.shade && isRgb {c=0x8000|shaded1(c&31,s.r)|(shaded1((c>>5)&31,s.g)<<5)|(shaded1((c>>10)&31,s.b)<<10)}
+ let how=p.mode&3
+ if mesh && ctx.smoothMesh && isRgb && how==0 {how=3}
+ if how==0 {draw[i]=c.to_u16();return}
+ if how==2 {draw[i]=(if isRgb {0x8000|((c&0x7bde)>>1)} else {c}).to_u16();return}
+ let old=draw[i].to_u64()
+ if how==1 {if (old&0x8000)!=0 {draw[i]=(0x8000|((old&0x7bde)>>1)).to_u16()};return}
+ draw[i]=(if isRgb && (old&0x8000)!=0 {0x8000|(((c&0x7bde)+(old&0x7bde))>>1)} else {c}).to_u16()
+}
+
+priv fn streakHd(v:Vdp1,ctx:HdCtx,mut draw:Vec<u16>,p:Brush,x0:i64,y0:i64,x1:i64,y1:i64,row:u64,flip:bool,a:Shade3,b:Shade3,thick:bool) {
+ if (y0<ctx.yMin && y1<ctx.yMin) || (y0>ctx.yMax && y1>ctx.yMax) {return}
+ if (x0<0 && x1<0) || (y0<0 && y1<0) || (x0>ctx.right && x1>ctx.right) || (y0>ctx.below && y1>ctx.below) {return}
+ let dx=if x1>x0 {x1-x0} else {x0-x1}
+ let dy=if y1>y0 {y1-y0} else {y0-y1}
+ let n=if dx>dy {dx} else {dy}
+ if n>16384 {return}
+ let sx:i64=if x1>=x0 {1} else {0-1}
+ let sy:i64=if y1>=y0 {1} else {0-1}
+ let steep=dy>dx
+ let least=if steep {dx} else {dy}
+ let err=n/2
+ let x=x0
+ let y=y0
+ let step=if p.shade {shadeStep(a,b,n)} else {Shade3{}}
+ let s=a
+ let width=p.wide
+ let count=(n+1).to_u64()
+ let at=p.src+if p.kind<2 {row*width/4} else if p.kind<5 {row*width/2} else {row*width}
+ let ends:u64=0
+ let u:u64=0
+ let part:u64=0
+ let last:u64=0xffffffff
+ let c=p.color
+ let hss=(p.mode&0x1000)!=0 && count<width*ctx.scale.to_u64()
+ for _ in 0..count {
+  if p.tex {
+   let su=if hss {u&(ALL^1)} else {u}
+   if su!=last {
+    c=patternDot(v,p,at,if flip {width-1-su} else {su})
+    if (c&0x20000)!=0 {ends+=1;if ends>=2 {return}}
+    last=su
+   }
+   part+=width
+   while part>=count {part-=count;u+=1}
+   if u>=width {u=width-1}
+  }
+  if c<0x10000 {strokeHd(ctx,mut draw,p,x,y,c,s)}
+  err-=least
+  if err<0 {
+   err+=n
+   if steep {
+    if thick && c<0x10000 {strokeHd(ctx,mut draw,p,if sx==sy {x+sx} else {x},if sx==sy {y} else {y+sy},c,s)}
+    x+=sx
+   } else {
+    if thick && c<0x10000 {strokeHd(ctx,mut draw,p,if sx==sy {x+sx} else {x},if sx==sy {y} else {y+sy},c,s)}
+    y+=sy
+   }
+  }
+  if steep {y+=sy} else {x+=sx}
+  if p.shade {s=Shade3{r:s.r+step.r,g:s.g+step.g,b:s.b+step.b}}
+ }
+}
+
+priv fn bent1Hd(v:Vdp1,ctx:HdCtx,mut draw:Vec<u16>,p:Brush,q:Quad,tall:u64,flipX:bool,flipY:bool) {
+ // Quick vertical strip reject before stepping quad edges!
+ let minY=q.y0
+ if q.y1<minY {minY=q.y1}
+ if q.y2<minY {minY=q.y2}
+ if q.y3<minY {minY=q.y3}
+ let maxY=q.y0
+ if q.y1>maxY {maxY=q.y1}
+ if q.y2>maxY {maxY=q.y2}
+ if q.y3>maxY {maxY=q.y3}
+ if maxY<ctx.yMin || minY>ctx.yMax {return}
+ let n=far1(q.x0,q.x3)
+ let d1=far1(q.y0,q.y3)
+ if d1>n {n=d1}
+ let d2=far1(q.x1,q.x2)
+ if d2>n {n=d2}
+ let d3=far1(q.y1,q.y2)
+ if d3>n {n=d3}
+ if n>16384 {return}
+ let half=n/2
+ let k=if n==0 {1} else {n}
+ let stepL=if p.shade {shadeStep(q.s0,q.s3,n)} else {Shade3{}}
+ let stepR=if p.shade {shadeStep(q.s1,q.s2,n)} else {Shade3{}}
+ for i in 0..n+1 {
+  let y0=q.y0+roundOff((q.y3-q.y0)*i,k,half)
+  let y1=q.y1+roundOff((q.y2-q.y1)*i,k,half)
+  if (y0<ctx.yMin && y1<ctx.yMin) || (y0>ctx.yMax && y1>ctx.yMax) {continue}
+  let x0=q.x0+roundOff((q.x3-q.x0)*i,k,half)
+  let x1=q.x1+roundOff((q.x2-q.x1)*i,k,half)
+  let row=(i.to_u64()*tall)/(n+1).to_u64()
+  if flipY && tall>0 {row=tall-1-row}
+  let a=if p.shade {shadeAt(q.s0,stepL,i)} else {q.s0}
+  let b=if p.shade {shadeAt(q.s1,stepR,i)} else {q.s1}
+  streakHd(v,ctx,mut draw,p,x0,y0,x1,y1,row,flipX,a,b,x0!=x1 && y0!=y1)
+ }
+}
+
+priv fn command1Hd(v:Vdp1,mut ctx:HdCtx,mut draw:Vec<u16>,i:u64,ctrl:u64,interlaced:bool) {
+ let sc=ctx.scale
+ let kind=ctrl&15
+ if kind==9 {ctx.right=(v.ram[i+10]&1023).to_i64()*sc+sc-1;ctx.below=(v.ram[i+11]&511).to_i64()*sc+sc-1;return}
+ if kind==8 || kind==11 {
+  ctx.ux=(v.ram[i+6]&1023).to_i64()*sc;ctx.uy=(v.ram[i+7]&511).to_i64()*sc
+  ctx.ur=(v.ram[i+10]&1023).to_i64()*sc+sc-1;ctx.ub=(v.ram[i+11]&511).to_i64()*sc+sc-1
+  return
+ }
+ if kind==10 {ctx.ox=elevenBits(v.ram[i+6]);ctx.oy=elevenBits(v.ram[i+7]);return}
+ if kind>7 {return}
+ let mode=v.ram[i+2].to_u64()
+ let w5=v.ram[i+5]
+ let p=Brush{mode:mode,color:v.ram[i+3].to_u64(),src:v.ram[i+4].to_u64()*4,wide:((w5>>8)&63).to_u64()*8,tex:kind<4,kind:(mode>>3)&7,shade:(mode&4)!=0,fine:(v.reg[0]&1)!=0,turned:(v.reg[0]&2)!=0,half:interlaced,odd:((v.reg[1]>>2)&1).to_i64()}
+ let tall=(w5&255).to_u64()
+ if p.tex && (p.wide==0 || tall==0) {return}
+ let q=Quad{
+  x0:(whole16(v.ram[i+6])+ctx.ox)*sc, y0:(whole16(v.ram[i+7])+ctx.oy)*sc,
+  x1:(whole16(v.ram[i+8])+ctx.ox)*sc, y1:(whole16(v.ram[i+9])+ctx.oy)*sc,
+  x2:(whole16(v.ram[i+10])+ctx.ox)*sc, y2:(whole16(v.ram[i+11])+ctx.oy)*sc,
+  x3:(whole16(v.ram[i+12])+ctx.ox)*sc, y3:(whole16(v.ram[i+13])+ctx.oy)*sc
+ }
+ if p.shade {
+  let table=v.ram[i+14].to_u64()*4
+  q.s0=shadeOf(v.ram[table&0x3ffff].to_u64())
+  q.s1=shadeOf(v.ram[(table+1)&0x3ffff].to_u64())
+  q.s2=shadeOf(v.ram[(table+2)&0x3ffff].to_u64())
+  q.s3=shadeOf(v.ram[(table+3)&0x3ffff].to_u64())
+ }
+ if kind==0 {
+  let r=q.x0+p.wide.to_i64()*sc-1
+  let d=q.y0+tall.to_i64()*sc-1
+  q.x1=r;q.x2=r;q.x3=q.x0
+  q.y1=q.y0;q.y2=d;q.y3=d
+ } else if kind==1 {
+  let zoom=(ctrl>>8)&15
+  if zoom==0 {
+   let rx=q.x2+sc-1
+   let dy=q.y2+sc-1
+   q.x1=rx;q.x2=rx;q.x3=q.x0
+   q.y1=q.y0;q.y2=dy;q.y3=dy
+  } else {
+   let across=whole16(v.ram[i+8])*sc
+   let down=whole16(v.ram[i+9])*sc
+   let left=q.x0-if (zoom&3)==2 {across/2} else if (zoom&3)==3 {across} else {0}
+   let top=q.y0-if (zoom>>2)==2 {down/2} else if (zoom>>2)==3 {down} else {0}
+   q.x0=left;q.x1=left+across+sc-1;q.x2=left+across+sc-1;q.x3=left
+   q.y0=top;q.y1=top;q.y2=top+down+sc-1;q.y3=top+down+sc-1
+  }
+ }
+ if kind<5 {
+  bent1Hd(v,ctx,mut draw,p,q,if p.tex {tall} else {1},p.tex && (ctrl&16)!=0,p.tex && (ctrl&32)!=0)
+ } else if kind==6 {
+  streakHd(v,ctx,mut draw,p,q.x0,q.y0,q.x1,q.y1,0,false,q.s0,q.s1,false)
+ } else {
+  streakHd(v,ctx,mut draw,p,q.x0,q.y0,q.x1,q.y1,0,false,q.s0,q.s1,false)
+  streakHd(v,ctx,mut draw,p,q.x1,q.y1,q.x2,q.y2,0,false,q.s1,q.s2,false)
+  streakHd(v,ctx,mut draw,p,q.x2,q.y2,q.x3,q.y3,0,false,q.s2,q.s3,false)
+  streakHd(v,ctx,mut draw,p,q.x3,q.y3,q.x0,q.y0,0,false,q.s3,q.s0,false)
+ }
+}
+
+priv fn vdp1BandHd(v:Vdp1,move baseSlice:Vec<u16>,scale:u64,y0:u64,y1:u64)->Vec<u16> {
+ let sc=scale.to_i64()
+ let shift:u64=if scale==2 {1} else if scale==4 {2} else {0}
+ let stride=512*scale
+ let strip=baseSlice
+ let ctx=HdCtx{
+  right:v.right*sc+sc-1, below:v.below*sc+sc-1,
+  ux:v.ux*sc, uy:v.uy*sc, ur:v.ur*sc+sc-1, ub:v.ub*sc+sc-1,
+  ox:v.ox, oy:v.oy, scale:sc, shift:shift,
+  stride:stride, maskX:(stride-1).to_i64(), maskY:(256*scale-1).to_i64(),
+  yMin:y0.to_i64(), yMax:(y1-1).to_i64(), yOff:y0.to_i64(),
+  smoothMesh:v.smoothMesh
+ }
+ let at:u64=0
+ let back:u64=0xffffffff
+ let interlaced=(v.reg[1]&8)!=0
+ let limit:u64=0
+ for _ in 0..16384 {
+  let i=(at>>1)&0x3fff0
+  let ctrl=v.ram[i].to_u64()
+  if (ctrl&0x8000)!=0 {break}
+  if (ctrl&0x4000)==0 {command1Hd(v,mut ctx,mut strip,i,ctrl,interlaced)}
+  let link=v.ram[i+1].to_u64()*8
+  let how=(ctrl>>12)&3
+  if how==0 {at+=32}
+  else if how==1 {at=link}
+  else if how==2 {if back==0xffffffff {back=at+32};at=link}
+  else if back!=0xffffffff {at=back;back=0xffffffff}
+  else {at+=32}
+  at&=0x7ffe0
+  limit+=1
+  if limit>8192 {break}
+ }
+ strip
+}
+
+pub fn vdp1ListHd(v:Vdp1,mut draw:Vec<u16>,scale:u64) needs {std.tasks.Tasks} {
+ if scale<=1 || draw.is_empty() {return}
+ let totalRows=256*scale
+ let stride=512*scale
+ let crew=std.tasks.Tasks.width()
+ let workers:u64=if v.cmds>=16 && crew>1 && (v.reg[1]&8)==0 && (v.reg[0]&1)==0 {if crew>6 {6} else {crew}} else {1}
+ if workers==1 {
+  let sc=scale.to_i64()
+  let shift:u64=if scale==2 {1} else if scale==4 {2} else {0}
+  let ctx=HdCtx{
+   right:v.right*sc+sc-1, below:v.below*sc+sc-1,
+   ux:v.ux*sc, uy:v.uy*sc, ur:v.ur*sc+sc-1, ub:v.ub*sc+sc-1,
+   ox:v.ox, oy:v.oy, scale:sc, shift:shift,
+   stride:stride, maskX:(stride-1).to_i64(), maskY:(totalRows-1).to_i64(),
+   yMin:0, yMax:(totalRows-1).to_i64(), yOff:0,
+   smoothMesh:v.smoothMesh
+  }
+  let at:u64=0
+  let back:u64=0xffffffff
+  let interlaced=(v.reg[1]&8)!=0
+  let limit:u64=0
+  for _ in 0..16384 {
+   let i=(at>>1)&0x3fff0
+   let ctrl=v.ram[i].to_u64()
+   if (ctrl&0x8000)!=0 {break}
+   if (ctrl&0x4000)==0 {command1Hd(v,mut ctx,mut draw,i,ctrl,interlaced)}
+   let link=v.ram[i+1].to_u64()*8
+   let how=(ctrl>>12)&3
+   if how==0 {at+=32}
+   else if how==1 {at=link}
+   else if how==2 {if back==0xffffffff {back=at+32};at=link}
+   else if back!=0xffffffff {at=back;back=0xffffffff}
+   else {at+=32}
+   at&=0x7ffe0
+   limit+=1
+   if limit>8192 {break}
+  }
+  return
+ }
+ let step=(totalRows+workers-1)/workers
+ let lots=Vec.new<u64>()
+ for k in 0..workers {if k*step<totalRows {lots.push(k)}}
+ let strips=std.tasks.par_map(lots,{k =>
+  let y0=k*step
+  let y1=if y0+step<totalRows {y0+step} else {totalRows}
+  vdp1BandHd(v,move draw.slice(y0*stride,y1*stride),scale,y0,y1)
+ })
+ for k in 0..strips.len() {
+  let y0=k*step
+  let off=y0*stride
+  let s=strips[k]
+  for i in 0..s.len() {draw[off+i]=s[i]}
+ }
+}
+
+// --- HD VDP2 scanline capture & zero-division, zero-VRAM-clone multicore compositing ---
+pub fn captureSatHdLine(mut b:Board,mut lines:Vec<SatHdLine>,line:u64,tall:u64) {
+ let wide=satWide(b.v2)
+ let weave=woven(b.v2)
+ let row=if weave {line*2+if b.v2.odd {1} else {0}} else {line}
+ turnStep(mut b.v2,line)
+ let at0=turnAt(b.v2,0)
+ let at1=turnAt(b.v2,1)
+ let c0=b.v2.reg[0x59].to_u64()
+ let c1=c0>>8
+ let rec=SatHdLine{
+  line:line, row:row, wide:wide,
+  px0:b.v2.px[0], py0:b.v2.py[0], pk0:b.v2.pk[0],
+  px1:b.v2.px[1], py1:b.v2.py[1], pk1:b.v2.pk[1],
+  dpx0:if (c0&1)==0 {part2(vlong(b.v2,at0+6),18)} else {0},
+  dpy0:if (c0&2)==0 {part2(vlong(b.v2,at0+8),18)} else {0},
+  dpk0:if (c0&4)==0 {part2(vlong(b.v2,at0+44),25)} else {0},
+  dpx1:if (c1&1)==0 {part2(vlong(b.v2,at1+6),18)} else {0},
+  dpy1:if (c1&2)==0 {part2(vlong(b.v2,at1+8),18)} else {0},
+  dpk1:if (c1&4)==0 {part2(vlong(b.v2,at1+44),25)} else {0},
+  reg:b.v2.reg.clone()
+ }
+ let _=tall
+ lines.push(move rec)
+}
+
+priv fn makeHdWork(hdWide:u64)->Work2 {
+ Work2{
+  top:Vec.filled<u64>(hdWide,0), next:Vec.filled<u64>(hdWide,0), third:Vec.filled<u64>(hdWide,0),
+  hide:Vec.filled<u8>(hdWide,0), two:Vec.filled<u8>(hdWide,0), calm:Vec.filled<u8>(hdWide,0),
+  shadow:Vec.filled<u8>(hdWide,0), frame:Vec.filled<u8>(hdWide,0), tint:Vec.filled<u16>(hdWide,0),
+  pris:Vec.filled<u64>(8,0), ratios:Vec.filled<u64>(8,0)
+ }
+}
+
+priv fn windowsHd(v:Vdp2,r:Vec<u16>,mut out:Vec<u8>,frame:Vec<u8>,ctl:u64,wide:u64,scale:u64,y:u64)->bool {
+ let on=(ctl&0x2a)
+ if on==0 {return false}
+ let hdWide=wide*scale
+ let both=(ctl&0x80)!=0
+ for i in 0..hdWide {out[i]=if both {1} else {0}}
+ let fine=(r[0]&2)!=0
+ for k in 0..2 {
+  if (ctl&(2<<(k*2)))==0 {continue}
+  let outside=(ctl&(1<<(k*2)))!=0
+  let rr=0x60+k*4
+  let left=(r[rr]&1023).to_u64()
+  let top=(r[rr+1]&511).to_u64()
+  let right=(r[rr+2]&1023).to_u64()
+  let below=(r[rr+3]&511).to_u64()
+  let none=y<top || y>below
+  let t=0x6c+k*2
+  if (r[t]&0x8000)!=0 {
+   let at=((r[t]&7).to_u64()<<16)|(r[t+1]&0xfffe).to_u64()
+   let row=(at+y*2)&0x3ffff
+   left=(v.ram[row]&0x3ff).to_u64()
+   right=(v.ram[row+1]&0x3ff).to_u64()
+   if v.ram[row]>=0xfe00 || v.ram[row+1]>=0xfe00 {none=true}
+  }
+  if !fine {left>>=1;right>>=1}
+  if left>right {none=true}
+  let lHd=left*scale
+  let rHd=right*scale+(scale-1)
+  for i in 0..hdWide {
+   let inside= !none && i>=lHd && i<=rHd
+   let gone=inside!=outside
+   if both {if !gone {out[i]=0}} else if gone {out[i]=1}
+  }
+ }
+ if (ctl&32)!=0 {
+  let outside=(ctl&16)!=0
+  for i in 0..hdWide {
+   let gone=(frame[i]!=0)!=outside
+   if both {if !gone {out[i]=0}} else if gone {out[i]=1}
+  }
+ }
+ true
+}
+
+priv fn turnForReg(v:Vdp2,r:Vec<u16>,px:i64,py:i64,pk:i64,p:u64)->Turn {
+ let at=((((r[0x5e]&7).to_u64()<<16)|(r[0x5f]&0xffbe).to_u64())+p*0x40)&0x3ffff
+ let m0=part2(vlong(v,at+14),19)
+ let m1=part2(vlong(v,at+16),19)
+ let m2=part2(vlong(v,at+18),19)
+ let m3=part2(vlong(v,at+20),19)
+ let m4=part2(vlong(v,at+22),19)
+ let m5=part2(vlong(v,at+24),19)
+ let h0=half14(v.ram[(at+26)&0x3ffff])
+ let h1=half14(v.ram[(at+27)&0x3ffff])
+ let h2=half14(v.ram[(at+28)&0x3ffff])
+ let h3=half14(v.ram[(at+30)&0x3ffff])
+ let h4=half14(v.ram[(at+31)&0x3ffff])
+ let h5=half14(v.ram[(at+32)&0x3ffff])
+ let z=part2(vlong(v,at+4),28)
+ let dx=part2(vlong(v,at+10),18)
+ let dy=part2(vlong(v,at+12),18)
+ let x=px-h0
+ let y=py-h1
+ let zz=z-h2
+ let cx=h0-h3
+ let cy=h1-h4
+ let cz=h2-h5
+ let k=r[0x5a].to_u64()>>(p*8)
+ let kxRaw=vlong(v,at+38)&0xffffff
+ let kyRaw=vlong(v,at+40)&0xffffff
+ Turn{
+  x:times(m0,x)+times(m1,y)+times(m2,zz),y:times(m3,x)+times(m4,y)+times(m5,zz),
+  dx:times(m0,dx)+times(m1,dy),dy:times(m3,dx)+times(m4,dy),
+  px:times(m0,cx)+times(m1,cy)+times(m2,cz)+h3+part2(vlong(v,at+34),29),
+  py:times(m3,cx)+times(m4,cy)+times(m5,cz)+h4+part2(vlong(v,at+36),29),
+  kx:if kxRaw>=0x800000 {kxRaw.to_i64()-0x1000000} else {kxRaw.to_i64()},ky:if kyRaw>=0x800000 {kyRaw.to_i64()-0x1000000} else {kyRaw.to_i64()},
+  k:pk,dk:part2(vlong(v,at+46),25),on:(k&1)!=0,tinted:(k&16)!=0,short:(k&2)!=0,how:(k>>2)&3,
+  table:((r[0x5b].to_u64()>>(p*8))&7)<<16,over:((r[0x1d].to_u64()>>(10+p*4))&3),inColors:(r[7]&0x8000)!=0
+ }
+}
+
+priv fn layerReg(r:Vec<u16>,n:u64,turned:bool,param:u64)->Bg {
+ let g=Bg{id:n}
+ let k=if n==5 {0u64} else {n}
+ if n==0 || n==5 {let c=r[0x14].to_u64();g.big=(c&1)!=0;g.bitmap=(c&2)!=0;g.depth=(c>>4)&7;g.planes=(c>>2)&3}
+ else if n==1 {let c=r[0x14].to_u64()>>8;g.big=(c&1)!=0;g.bitmap=(c&2)!=0;g.depth=(c>>4)&3;g.planes=(c>>2)&3}
+ else if n==2 {let c=r[0x15].to_u64();g.big=(c&1)!=0;g.depth=(c>>1)&1}
+ else if n==3 {let c=r[0x15].to_u64()>>4;g.big=(c&1)!=0;g.depth=(c>>1)&1}
+ else {let c=r[0x15].to_u64()>>8;g.big=(c&1)!=0;g.bitmap=(c&2)!=0;g.depth=(c>>4)&7;g.planes=(c>>2)&1}
+ let name=r[0x18+k].to_u64()
+ g.long=(name&0x8000)==0
+ g.extra=name
+ g.solid=((r[0x10].to_u64()>>(8+k))&1)!=0
+ let shift=k*4
+ g.offset=if turned {(r[0x1f].to_u64()>>(param*4))&7} else {(r[0x1e].to_u64()>>shift)&7}
+ g.bias=(if n==4 {(r[0x73]&7).to_u64()} else {(r[0x72].to_u64()>>shift)&7})<<8
+ if g.bitmap {
+  g.wide=if g.planes>=2 {1024} else {512}
+  g.tall=if (g.planes&1)!=0 {512} else {256}
+  g.base=g.offset*0x10000
+  let p=if n==4 {r[0x17].to_u64()} else if k==1 {r[0x16].to_u64()>>8} else {r[0x16].to_u64()}
+  g.pal=(p&7)<<8
+  g.scc=(p&16)!=0
+  g.spr=(p&32)!=0
+ } else {
+  let size=if turned {(r[0x1d].to_u64()>>(8+param*4))&3} else {(r[0x1d].to_u64()>>(k*2))&3}
+  g.planes=size
+  g.wide=if size==0 {512} else {1024}
+  g.tall=if size==3 {1024} else {512}
+  g.maps=if turned {0x28+param*8} else {0x20+k*2}
+  g.side=if turned {4} else {2}
+ }
+ g.pri=(if n==4 {r[0x7e]&7} else if n==0 || n==5 {r[0x7c]&7} else if n==1 {(r[0x7c]>>8)&7} else if n==2 {r[0x7d]&7} else {(r[0x7d]>>8)&7}).to_u64()
+ g.prim=(r[0x75].to_u64()>>(k*2))&3
+ g.ccm=(r[0x77].to_u64()>>(k*2))&3
+ g.cc=((r[0x76].to_u64()>>k)&1)!=0
+ g.code=(if ((r[0x12].to_u64()>>k)&1)!=0 {r[0x13]>>8} else {r[0x13]&255}).to_u64()
+ g.line=((r[0x74].to_u64()>>k)&1)!=0
+ g.ratio=(if n==4 {r[0x86]&31} else if n==0 || n==5 {r[0x84]&31} else if n==1 {(r[0x84]>>8)&31} else if n==2 {r[0x85]&31} else {(r[0x85]>>8)&31}).to_u64()
+ g
+}
+
+priv fn findCellReg(v:Vdp2,r:Vec<u16>,mut g:Bg,x:i64,y:i64) {
+ let across=g.wide*g.side
+ let down=g.tall*g.side
+ let px=(x&(across-1)).to_u64()
+ let py=(y&(down-1)).to_u64()
+ let w=g.wide.to_u64()
+ let h=g.tall.to_u64()
+ let plane=(py/h)*g.side.to_u64()+px/w
+ let m=r[g.maps+plane/2].to_u64()
+ let map=((if (plane&1)==0 {m} else {m>>8})&63)|(g.offset<<6)
+ if g.planes==1 {map&=ALL^1} else if g.planes==3 {map&=ALL^3}
+ let page:u64=if g.long {if g.big {0x800} else {0x2000}} else if g.big {0x400} else {0x1000}
+ let inX=px%w
+ let inY=py%h
+ let sheet=(inY/512)*(w/512)+inX/512
+ let bits:u64=if g.big {4} else {3}
+ let row:u64=if g.big {32} else {64}
+ let entry=((inY&511)>>bits)*row+((inX&511)>>bits)
+ let at=(map*page+sheet*page+if g.long {entry*2} else {entry})&0x3ffff
+ let a=v.ram[at].to_u64()
+ patternOf(v,mut g,a,if g.long {v.ram[(at+1)&0x3ffff].to_u64()} else {0})
+ if g.big {
+  let cx=((inX>>3)&1)^if g.flipX {1} else {0}
+  let cy=((inY>>3)&1)^if g.flipY {1} else {0}
+  g.at+=(cy*2+cx)*(if g.depth==0 {16} else if g.depth==1 {32} else if g.depth<4 {64} else {128})
+ }
+}
+
+priv fn dot2Reg(v:Vdp2,r:Vec<u16>,mut g:Bg,x:i64,y:i64)->u64 {
+ let at:u64=0
+ let u:u64=0
+ let pal=g.pal
+ let spr=g.spr
+ let scc=g.scc
+ if g.bitmap {
+  u=(x&(g.wide-1)).to_u64()
+  let row=(y&(g.tall-1)).to_u64()*g.wide.to_u64()
+  at=g.base+if g.depth==0 {(row+u)>>2} else if g.depth==1 {(row+u)>>1} else if g.depth<4 {row+u} else {(row+u)*2}
+ } else {
+  let cx=x>>3
+  let cy=y>>3
+  if cx!=g.cellX || cy!=g.cellY {
+   findCellReg(v,r,mut g,x,y)
+   g.cellX=cx
+   g.cellY=cy
+  }
+  u=(x&7).to_u64()
+  if g.flipX {u=7-u}
+  let row=(y&7).to_u64()
+  if g.flipY {row=7-row}
+  let k=row*8+u
+  at=g.at+if g.depth==0 {k>>2} else if g.depth==1 {k>>1} else if g.depth<4 {k} else {k*2}
+  pal=g.cellPal
+  spr=g.cellSpr
+  scc=g.cellScc
+ }
+ let w=v.ram[at&0x3ffff].to_u64()
+ let color:u64=0
+ let low:u64=0
+ if g.depth<3 {
+  let n=if g.depth==0 {(w>>((3-(u&3))*4))&15} else if g.depth==1 {if (u&1)==0 {w>>8} else {w&255}} else {w&0x7ff}
+  if n==0 && !g.solid {return 0}
+  low=n&15
+  color=v.ink[((if g.depth==2 {0} else {pal})+n+g.bias)&2047].to_u64()
+ } else if g.depth==3 {
+  if (w&0x8000)==0 && !g.solid {return 0}
+  color=rgb2(w).to_u64()|0x1000000
+ } else {
+  if (w&0x8000)==0 && !g.solid {return 0}
+  let b=v.ram[(at+1)&0x3ffff].to_u64()
+  color=((b&255)<<16)|(b&0xff00)|(w&255)|0x1000000
+ }
+ let pri=g.pri
+ let special=((g.code>>(low>>1))&1)!=0
+ if g.prim==1 {pri=(pri&6)|if spr {1} else {0}} else if g.prim==2 {pri=(pri&6)|if spr && special {1} else {0}}
+ if pri==0 {return 0}
+ let blend=g.cc && (g.ccm==0 || (g.ccm==1 && scc) || (g.ccm==2 && scc && special) || (g.ccm==3 && (color&0x1000000)!=0))
+ (color&0xffffff)|(if blend {0x1000000} else {0})|(g.ratio<<25)|((if g.id==5 {0} else {g.id})<<30)|(if g.line {0x200000000} else {0})|(pri<<40)
+}
+
+priv fn sprites2Hd(v:Vdp2,r:Vec<u16>,one:Vdp1,hdShow:Vec<u16>,mut w:Work2,wide:u64,scale:u64,line:u64,sy:u64,winRow:u64,px0:i64,py0:i64,pk0:i64) {
+ let hdWide=wide*scale
+ for i in 0..hdWide {w.shadow[i]=0;w.frame[i]=0}
+ let ctl=r[0x70].to_u64()
+ let kind=ctl&15
+ for i in 0..8 {
+  w.pris[i]=(r[0x78+i/2].to_u64()>>((i&1)*8))&7
+  w.ratios[i]=(r[0x80+i/2].to_u64()>>((i&1)*8))&31
+ }
+ let bias=((r[0x73]>>4)&7).to_u64()<<8
+ let limit=(ctl>>8)&7
+ let how=(ctl>>12)&3
+ let blend=(r[0x76]&64)!=0
+ let more=flag((r[0x74]&32)!=0,0x200000000)|(6<<30)
+ let framed=(ctl&16)!=0
+ let mixes=(ctl&32)!=0
+ let fine=(r[0]&2)!=0
+ let bytes=(one.reg[0]&1)!=0
+ let spin=(one.reg[0]&2)!=0
+ let hdRow=((line&255)*scale+sy)
+ let hdStride=512*scale
+ let turn=if spin {turnForReg(v,r,px0,py0,pk0,0)} else {Turn{}}
+ let dots=SP_DOT[kind].to_u64()
+ let shade=dots-1
+ let deep=kind>=2 && kind<8
+ let sc=scale.to_i64()
+ let rowBase=hdRow*hdStride
+ let maskX=512*scale-1
+ let maskBytes=1024*scale-1
+ let tdx=turn.dx/sc
+ let tdy=turn.dy/sc
+ let curTx=turn.x+turn.px
+ let curTy=turn.y+turn.py
+ for i in 0..hdWide {
+  let raw:u64=0
+  if spin {
+   let tx=curTx>>16
+   let ty=curTy>>16
+   if !fine || (i&1)==1 {curTx+=tdx;curTy+=tdy}
+   if tx<0 || ty<0 || tx>=512 || ty>=(if bytes {512} else {256}) {continue}
+   let at=ty.to_u64()*512+tx.to_u64()
+   raw=if bytes {let q=one.show[at>>1].to_u64();if (at&1)==0 {q>>8} else {q&255}} else {one.show[at].to_u64()}
+  } else if bytes {
+   let at=rowBase+((i&maskBytes)>>1)
+   if at<hdShow.len() {let q=hdShow[at].to_u64();raw=if (i&1)==0 {q>>8} else {q&255}}
+  } else {
+   let x=if fine {i>>1} else {i}
+   let at=rowBase+(x&maskX)
+   if at<hdShow.len() {raw=hdShow[at].to_u64()}
+  }
+  if raw==0 {continue}
+  if mixes && (raw&0x8000)!=0 && kind<8 {
+   let p=w.pris[0]
+   if p==0 {continue}
+   let on=blend && (how==3 || (how==0 && p<=limit) || (how==1 && p==limit) || (how==2 && p>=limit))
+   lay(mut w,i,rgb2(raw).to_u64()|flag(on,0x1000000)|(w.ratios[0]<<25)|more|(p<<40))
+   continue
+  }
+  if kind>=8 {raw&=255}
+  let n=raw&dots
+  let p=w.pris[(raw>>SP_PRI[kind].to_u64())&SP_PRIS[kind].to_u64()]
+  let marked=deep && (raw&0x8000)!=0
+  if marked && framed {w.frame[i]=1}
+  if n==shade {w.shadow[i]=p.to_u8()|64;continue}
+  if marked && !framed {
+   if n==0 {if (r[0x71]&0x100)!=0 {w.shadow[i]=p.to_u8()|64};continue}
+   w.shadow[i]=p.to_u8()|128
+  }
+  if n==0 || p==0 {continue}
+  let c=v.ink[(n+bias)&2047].to_u64()
+  let on=blend && ((how==0 && p<=limit) || (how==1 && p==limit) || (how==2 && p>=limit) || (how==3 && (c&0x1000000)!=0))
+  let ratio=w.ratios[(raw>>SP_CC[kind].to_u64())&SP_CCS[kind].to_u64()]
+  lay(mut w,i,(c&0xffffff)|flag(on,0x1000000)|(ratio<<25)|more|(p<<40))
+ }
+ let cut=windowsHd(v,r,mut w.hide,w.frame,(r[0x6a]>>8).to_u64(),wide,scale,winRow)
+ if cut {
+  for i in 0..hdWide {if w.hide[i]!=0 {w.shadow[i]=0;if ((w.top[i]>>30)&7)==6 {w.top[i]=w.next[i];w.next[i]=w.third[i]}}}
+ }
+}
+
+priv fn scroll2Hd(v:Vdp2,r:Vec<u16>,mut w:Work2,n:u64,wide:u64,scale:u64,line:u64,sy:u64) {
+ let g=layerReg(r,n,false,0)
+ if g.pri==0 && g.prim==0 {return}
+ let ctl=if n==0 {r[0x68]&255} else if n==1 {r[0x68]>>8} else if n==2 {r[0x69]&255} else {r[0x69]>>8}
+ let cut=windowsHd(v,r,mut w.hide,w.frame,ctl.to_u64(),wide,scale,line)
+ let y0=line.to_i64()
+ let sx:i64=0
+ let sy0:i64=0
+ let zx:i64=256
+ let zy:i64=256
+ if n<2 {
+  let a=0x38+n*8
+  sx=((r[a]&0x7ff).to_i64()<<8)|(r[a+1]>>8).to_i64()
+  sy0=((r[a+2]&0x7ff).to_i64()<<8)|(r[a+3]>>8).to_i64()
+  zx=((r[a+4]&7).to_i64()<<8)|(r[a+5]>>8).to_i64()
+  zy=((r[a+6]&7).to_i64()<<8)|(r[a+7]>>8).to_i64()
+ } else {
+  let a=0x48+(n-2)*2
+  sx=(r[a]&0x7ff).to_i64()<<8
+  sy0=(r[a+1]&0x7ff).to_i64()<<8
+ }
+ let blocks:i64=1
+ let mosaic=((r[0x11].to_u64()>>n)&1)!=0
+ if mosaic {
+  blocks=((r[0x11]>>8)&15).to_i64()+1
+  let high=((r[0x11]>>12)&15).to_i64()+1
+  y0-=y0%high
+ }
+ let sc=scale.to_i64()
+ let yy=sy0+zy*y0+(zy*sy.to_i64())/sc
+ let columns=false
+ let table:u64=0
+ let skip:u64=1
+ if n<2 {
+  let c=(r[0x4d].to_u64()>>(n*8))&255
+  if (c&14)!=0 {
+   let each=1<<((c>>4)&3)
+   let size=flag((c&2)!=0,2)+flag((c&4)!=0,2)+flag((c&8)!=0,2)
+   let at=((r[0x50+n*2]&7).to_u64()<<16)|(r[0x51+n*2]&0xfffe).to_u64()
+   at+=(line/each)*size
+   if (c&2)!=0 {sx+=((vlong(v,at)>>8)&0x7ffff).to_i64();at+=2}
+   if (c&4)!=0 {yy=sy0+((vlong(v,at)>>8)&0x7ffff).to_i64()+zy*(line%each).to_i64();at+=2}
+   if (c&8)!=0 {zx=((vlong(v,at)>>8)&0x7ff).to_i64()}
+  }
+  columns=(c&1)!=0
+  if columns {
+   table=((r[0x4e]&7).to_u64()<<16)|(r[0x4f]&0xfffe).to_u64()
+   if (r[0x4d]&0x101)==0x101 {skip=2;table+=n*2}
+  }
+ }
+ let y=yy>>8
+ // Fast path for unzoomed 2D scrolling layers (zx == 256): evaluate dot2 ONCE per 1x pixel and fill scale sub-pixels!
+ if zx==256 && blocks==1 {
+  let x=sx
+  for bx in 0..wide {
+   if columns && (bx&7)==0 {y=(yy+((vlong(v,table+(bx>>3)*2*skip)>>8)&0x7ffff).to_i64())>>8}
+   let c=dot2Reg(v,r,mut g,x>>8,y)
+   x+=256
+   if c!=0 {
+    let base=bx*scale
+    if !cut {
+     for s in 0..scale {lay(mut w,base+s,c)}
+    } else {
+     for s in 0..scale {if w.hide[base+s]==0 {lay(mut w,base+s,c)}}
+    }
+   }
+  }
+  return
+ }
+ // Zoomed / mosaic scrolling layer: zero per-pixel divisions using precomputed step!
+ let hdWide=wide*scale
+ let stepX=zx/sc
+ let x=sx
+ let bx:u64=0
+ let sub:u64=0
+ for i in 0..hdWide {
+  if sub==0 && columns && (bx&7)==0 {y=(yy+((vlong(v,table+(bx>>3)*2*skip)>>8)&0x7ffff).to_i64())>>8}
+  if !cut || w.hide[i]==0 {
+   let at=if blocks>1 {sx+zx*(bx.to_i64()-bx.to_i64()%blocks)} else {x}
+   let c=dot2Reg(v,r,mut g,at>>8,y)
+   if c!=0 {lay(mut w,i,c)}
+  }
+  x+=stepX
+  sub+=1
+  if sub==scale {sub=0;bx+=1}
+ }
+}
+
+// Zero-division sub-pixel RBG0/RBG1 evaluation!
+priv fn turnedDotStep(v:Vdp2,r:Vec<u16>,mut g:Bg,t:Turn,tx:i64,ty:i64,tk:i64)->u64 {
+ let kx=t.kx
+ let ky=t.ky
+ let px=t.px
+ if t.on {
+  let n=(tk>>16).to_u64()&0xffff
+  let c:i64=0
+  if t.short {
+   let w=if t.inColors {v.colors[1024+(n&1023)].to_u64()} else {v.ram[(t.table+n)&0x3ffff].to_u64()}
+   if (w&0x8000)!=0 {return LEFT_OUT}
+   c=(if w>=0x4000 {w.to_i64()-0x8000} else {w.to_i64()})<<6
+  } else {
+   let w=if t.inColors {(v.colors[1024+((n*2)&1022)].to_u64()<<16)|v.colors[1025+((n*2)&1022)].to_u64()} else {vlong(v,t.table*2+n*2)}
+   if t.tinted {g.tint=((w>>24)&127)|128}
+   if (w&0x80000000)!=0 {return LEFT_OUT}
+   let m=w&0xffffff
+   c=if m>=0x800000 {m.to_i64()-0x1000000} else {m.to_i64()}
+  }
+  if t.how==0 {kx=c;ky=c} else if t.how==1 {kx=c} else if t.how==2 {ky=c} else {px=c<<8}
+ }
+ let x=(times(kx,tx)+px)>>16
+ let y=(times(ky,ty)+t.py)>>16
+ let across=if g.bitmap {g.wide} else {g.wide*4}
+ let down=if g.bitmap {g.tall} else {g.tall*4}
+ if t.over==3 {across=512;down=512}
+ if t.over>=2 && (x<0 || y<0 || x>=across || y>=down) {return 0}
+ if t.over==1 && !g.bitmap && (x<0 || y<0 || x>=across || y>=down) {
+  let one=g.clone()
+  let e=r[0x5c+if g.maps==0x30 {1} else {0}].to_u64()
+  one.long=false
+  patternOf(v,mut one,e,0)
+  if one.big {one.at+=(((y>>3)&1).to_u64()*2+((x>>3)&1).to_u64())*(if one.depth==0 {16} else if one.depth==1 {32} else {64})}
+  one.cellX=x>>3
+  one.cellY=y>>3
+  return dot2Reg(v,r,mut one,x,y)
+ }
+ dot2Reg(v,r,mut g,x,y)
+}
+
+priv fn turned2Hd(v:Vdp2,r:Vec<u16>,mut w:Work2,n:u64,wide:u64,scale:u64,line:u64,px0:i64,py0:i64,pk0:i64,px1:i64,py1:i64,pk1:i64) {
+ let ga=layerReg(r,n,true,if n==5 {1} else {0})
+ let gb=layerReg(r,n,true,1)
+ if ga.pri==0 && ga.prim==0 {return}
+ let hdWide=wide*scale
+ let mode=if n==5 {1} else {(r[0x58]&3).to_u64()}
+ let useTwo=mode==3 && windowsHd(v,r,mut w.two,w.frame,(r[0x6b]&0x8f).to_u64(),wide,scale,line)
+ let ctl=if n==5 {r[0x68]&255} else {r[0x6a]&255}
+ let cut=windowsHd(v,r,mut w.hide,w.frame,ctl.to_u64(),wide,scale,line)
+ let ta=turnForReg(v,r,px0,py0,pk0,0)
+ let tb=turnForReg(v,r,px1,py1,pk1,1)
+ let fine=(r[0]&2)!=0
+ let sc=scale.to_i64()
+ let ax=ta.x;let ay=ta.y;let ak=ta.k
+ let adx=ta.dx/sc;let ady=ta.dy/sc;let adk=ta.dk/sc
+ let bx=tb.x;let by=tb.y;let bk=tb.k
+ let bdx=tb.dx/sc;let bdy=tb.dy/sc;let bdk=tb.dk/sc
+ for i in 0..hdWide {
+  if !cut || w.hide[i]==0 {
+   let c:u64=0
+   ga.tint=0
+   gb.tint=0
+   if mode==1 || (useTwo && w.two[i]!=0) {c=turnedDotStep(v,r,mut gb,tb,bx,by,bk)} else {
+    c=turnedDotStep(v,r,mut ga,ta,ax,ay,ak)
+    if c==LEFT_OUT && mode==2 {c=turnedDotStep(v,r,mut gb,tb,bx,by,bk)}
+   }
+   if c!=0 && c!=LEFT_OUT {lay(mut w,i,c);if (ga.tint|gb.tint)!=0 {w.tint[i]=(ga.tint|gb.tint).to_u16()}}
+  }
+  if !fine || (i&1)==1 {
+   ax+=adx;ay+=ady;ak+=adk
+   bx+=bdx;by+=bdy;bk+=bdk
+  }
+ }
+}
+
+priv fn finish2Hd(v:Vdp2,r:Vec<u16>,mut w:Work2,mut out:Vec<u32>,outOff:u64,row:u64,wide:u64,scale:u64) {
+ let hdWide=wide*scale
+ let lineAt=((r[0x54]&7).to_u64()<<16)|r[0x55].to_u64()
+ if (r[0x54]&0x8000)!=0 {lineAt+=row}
+ let lineInk=(v.ram[lineAt&0x3ffff]&2047).to_u64()
+ let lineColor=v.ink[lineInk].to_u64()
+ let lineRatio=(r[0x87]&31).to_u64()
+ let ctl=r[0x76].to_u64()
+ let add=(ctl&0x100)!=0
+ let second=(ctl&0x200)!=0
+ let excc=(ctl&0x400)!=0
+ let calm=windowsHd(v,r,mut w.calm,w.frame,(r[0x6b]>>8).to_u64(),wide,scale,row)
+ let r1=off9(r[0x8a]);let g1=off9(r[0x8b]);let b1=off9(r[0x8c])
+ let r2=off9(r[0x8d]);let g2=off9(r[0x8e]);let b2=off9(r[0x8f])
+ for i in 0..hdWide {
+  let a=w.top[i]
+  let owner=(a>>30)&7
+  let c=a&0xffffff
+  if (a&0x1000000)!=0 && !(calm && w.calm[i]!=0) {
+   let under=w.next[i]
+   let ratio=if second {(under>>25)&31} else {(a>>25)&31}
+   let underColor=under&0xffffff
+   if (a&0x200000000)!=0 {
+    let tint=w.tint[i].to_u64()
+    let base=(if tint!=0 && (owner==4 || owner==5) {v.ink[(lineInk&0x780)|(tint&127)].to_u64()} else {lineColor})&0xffffff
+    if excc && (ctl&0x20)!=0 {base=mix2(base,underColor,15,false)}
+    underColor=base
+    if second {ratio=lineRatio}
+   } else if excc && !add && !second && (under&0x1000000)!=0 {
+    underColor=mix2(underColor,w.third[i]&0xffffff,(under>>25)&31,false)
+   }
+   c=mix2(c,underColor,ratio,add)
+  }
+  let dark=w.shadow[i].to_u64()
+  if dark!=0 {
+   let p=a>>40
+   let mine=owner==6
+   if (mine && (dark&128)!=0) || (!mine && p<=(dark&7) && ((r[0x71].to_u64()>>owner)&1)!=0) {c=(c>>1)&0x7f7f7f}
+  }
+  if ((r[0x88].to_u64()>>owner)&1)!=0 {
+   if ((r[0x89].to_u64()>>owner)&1)!=0 {c=nudge(c,r2,g2,b2)} else {c=nudge(c,r1,g1,b1)}
+  }
+  out[outOff+i]=0xff000000|c.to_u32()
+ }
+}
+
+priv fn renderHdBand(v:Vdp2,one:Vdp1,hdShow:Vec<u16>,lines:Vec<SatHdLine>,from:u64,to:u64,wide:u64,scale:u64)->Vec<u32> {
+ let hdWide=wide*scale
+ let rows=(to-from)*scale
+ let out=Vec.filled<u32>(rows*hdWide,0xff000000)
+ let w=makeHdWork(hdWide)
+ let sc=scale.to_i64()
+ for idx in from..to {
+  let rec=lines[idx]
+  let r=rec.reg
+  let outLineBase=(idx-from)*scale
+  if (r[0]&0x8000)==0 {continue}
+  let backAt=((r[0x56]&7).to_u64()<<16)|r[0x57].to_u64()
+  if (r[0x56]&0x8000)!=0 {backAt+=rec.row}
+  let back=rgb2(v.ram[backAt&0x3ffff].to_u64()).to_u64()|(5<<30)|((r[0x87]>>8)&31).to_u64()<<25
+  let on=r[0x10]
+  let dpx0=rec.dpx0/sc;let dpy0=rec.dpy0/sc;let dpk0=rec.dpk0/sc
+  let dpx1=rec.dpx1/sc;let dpy1=rec.dpy1/sc;let dpk1=rec.dpk1/sc
+  let px0=rec.px0;let py0=rec.py0;let pk0=rec.pk0
+  let px1=rec.px1;let py1=rec.py1;let pk1=rec.pk1
+  for sy in 0..scale {
+   for i in 0..hdWide {w.top[i]=back;w.next[i]=back;w.third[i]=back;w.tint[i]=0}
+   sprites2Hd(v,r,one,hdShow,mut w,wide,scale,rec.line,sy,rec.row,px0,py0,pk0)
+   if (on&16)!=0 {turned2Hd(v,r,mut w,4,wide,scale,rec.row,px0,py0,pk0,px1,py1,pk1)}
+   if (on&32)!=0 {turned2Hd(v,r,mut w,5,wide,scale,rec.row,px0,py0,pk0,px1,py1,pk1)} else if (on&1)!=0 {scroll2Hd(v,r,mut w,0,wide,scale,rec.row,sy)}
+   if (on&2)!=0 {scroll2Hd(v,r,mut w,1,wide,scale,rec.row,sy)}
+   if (on&4)!=0 {scroll2Hd(v,r,mut w,2,wide,scale,rec.row,sy)}
+   if (on&8)!=0 {scroll2Hd(v,r,mut w,3,wide,scale,rec.row,sy)}
+   finish2Hd(v,r,mut w,mut out,(outLineBase+sy)*hdWide,rec.row,wide,scale)
+   px0+=dpx0;py0+=dpy0;pk0+=dpk0
+   px1+=dpx1;py1+=dpy1;pk1+=dpk1
+  }
+ }
+ out
+}
+
+// Parallel multicore flush of all captured HD scanlines into s.fixed.pixels.
+pub fn flushSatHd(b:Board,hdShow:Vec<u16>,lines:Vec<SatHdLine>,scale:u64,mut out:Vec<u32>) needs {std.tasks.Tasks} {
+ if lines.is_empty() || scale<=1 {return}
+ let wide=satWide(b.v2)
+ let weave=woven(b.v2)
+ let tall=lines.len()
+ let high=if weave {tall*2} else {tall}
+ for rec in lines {if rec.row+1>high {high=rec.row+1}}
+ let hdWide=wide*scale
+ let hdHigh=high*scale
+ if out.len()!=hdWide*hdHigh {out=Vec.filled<u32>(hdWide*hdHigh,0xff000000)}
+ let crew=std.tasks.Tasks.width()
+ let workers:u64=if tall>=64 && crew>1 {if crew>6 {6} else {crew}} else {1}
+ if workers==1 {
+  let band=renderHdBand(b.v2,b.v1,hdShow,lines,0,tall,wide,scale)
+  for idx in 0..tall {
+   let rec=lines[idx]
+   for sy in 0..scale {
+    let dst=(rec.row*scale+sy)*hdWide
+    let src=(idx*scale+sy)*hdWide
+    if dst+hdWide<=out.len() {for i in 0..hdWide {out[dst+i]=band[src+i]}}
+   }
+  }
+  return
+ }
+ let step=(tall+workers-1)/workers
+ let lots=Vec.new<u64>()
+ for k in 0..workers {if k*step<tall {lots.push(k)}}
+ let bands=std.tasks.par_map(lots,{k =>
+  let st=k*step
+  let en=if st+step<tall {st+step} else {tall}
+  renderHdBand(b.v2,b.v1,hdShow,lines,st,en,wide,scale)
+ })
+ for k in 0..bands.len() {
+  let st=k*step
+  let en=if st+step<tall {st+step} else {tall}
+  for idx in st..en {
+   let rec=lines[idx]
+   for sy in 0..scale {
+    let dst=(rec.row*scale+sy)*hdWide
+    let src=((idx-st)*scale+sy)*hdWide
+    if dst+hdWide<=out.len() {for i in 0..hdWide {out[dst+i]=bands[k][src+i]}}
+   }
+  }
+ }
+}

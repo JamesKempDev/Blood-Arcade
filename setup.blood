@@ -109,9 +109,12 @@ priv fn applySetup(a:App,mut m:Session) {
  }
  if m.kind==.Sat {
   let choice=padFor(a.pads,a.nes.key)
+  let extra=extraFor(a.extras,a.nes.key)
   m.sat.b.smpc.analog=choice.pad==1
   m.sat.b.cart=if choice.fm==0 {if m.sat.b.want1m {1} else {0}} else {choice.fm-1}
   m.sat.b.v1.smoothMesh=choice.tap==1
+  m.sat.fine=if extra.fine>1 {extra.fine} else {1}
+  m.sat.pace=if extra.pace>4 {extra.pace} else {4}
  }
  tune(mut m,Wanted{gun:wantsGun(a.nes,a.wanted),pal:wantsPal(a.nes,a.wanted),home:a.wanted.home,three:if m.system=="Neo Geo" {padFor(a.pads,a.nes.key).pad==1} else {wantsThree(a)},fm:padFor(a.pads,a.nes.key).fm!=2,kind:a.wanted.kind,six:wantsSix(a),tap:padFor(a.pads,a.nes.key).tap!=2})}
 priv fn aiming(a:App,m:Session)->bool {a.active>=0 && !a.paused && !a.rewinding && hasGun(m)}

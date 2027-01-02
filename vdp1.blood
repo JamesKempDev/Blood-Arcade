@@ -7,7 +7,7 @@ pub struct Vdp1 {
  ram:Vec<u16> = [], draw:Vec<u16> = [], show:Vec<u16> = [], reg:Vec<u16> = [], done:u64=NEVER,
  // Clipping and the origin stay from one list to the next.
  right:i64=0, below:i64=0, ux:i64=0, uy:i64=0, ur:i64=0, ub:i64=0, ox:i64=0, oy:i64=0,
- cost:u64=0, now:u64=0, last:u64=0, ended:bool=false, wipe:u64=0, turn:bool=false, cmds:u64=0, smoothMesh:bool=false
+ cost:u64=0, now:u64=0, last:u64=0, ended:bool=false, wipe:u64=0, turn:bool=false, cmds:u64=0, smoothMesh:bool=false, hdDirty:bool=false, hdOnly:bool=false
 }
 pub fn startVdp1(mut v:Vdp1) {
  v=Vdp1{ram:Vec.filled<u16>(262144,0),draw:Vec.filled<u16>(131072,0),show:Vec.filled<u16>(131072,0),reg:Vec.filled<u16>(16,0)}
@@ -229,6 +229,7 @@ priv fn vdp1List(mut v:Vdp1)->u64 {
  v.cost=100
  v.ended=false
  v.cmds=0
+ v.hdDirty=true
  let at:u64=0
  let back:u64=0xffffffff
  let interlaced=(v.reg[1]&8)!=0
@@ -258,7 +259,7 @@ priv fn command1(mut v:Vdp1,i:u64,ctrl:u64,interlaced:bool) {
  if kind==9 {v.right=(v.ram[i+10]&1023).to_i64();v.below=(v.ram[i+11]&511).to_i64();return}
  if kind==8 || kind==11 {v.ux=(v.ram[i+6]&1023).to_i64();v.uy=(v.ram[i+7]&511).to_i64();v.ur=(v.ram[i+10]&1023).to_i64();v.ub=(v.ram[i+11]&511).to_i64();return}
  if kind==10 {v.ox=elevenBits(v.ram[i+6]);v.oy=elevenBits(v.ram[i+7]);return}
- if kind>7 {return}
+ if kind>7 || v.hdOnly {return}
  let mode=v.ram[i+2].to_u64()
  let w5=v.ram[i+5]
  let p=Brush{mode:mode,color:v.ram[i+3].to_u64(),src:v.ram[i+4].to_u64()*4,wide:((w5>>8)&63).to_u64()*8,tex:kind<4,kind:(mode>>3)&7,shade:(mode&4)!=0,fine:(v.reg[0]&1)!=0,turned:(v.reg[0]&2)!=0,half:interlaced,odd:((v.reg[1]>>2)&1).to_i64()}
