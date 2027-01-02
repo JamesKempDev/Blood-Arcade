@@ -72,7 +72,7 @@ pub fn vdp1SwapHd(v:Vdp1,mut draw:Vec<u16>,mut show:Vec<u16>,scale:u64,didSwap:b
 // --- Parallel strip-binned HD VDP1 rasterizer ---
 struct HdCtx {
  right:i64=0, below:i64=0, ux:i64=0, uy:i64=0, ur:i64=0, ub:i64=0, ox:i64=0, oy:i64=0,
- scale:i64=2, shift:u64=1, stride:u64=1024, maskX:i64=1023, maskY:i64=511,
+ scale:i64=2, shift:u64=1, stride:u64=1024, maskX:i64=1023,
  yMin:i64=0, yMax:i64=511, yOff:i64=0, smoothMesh:bool=false
 }
 
@@ -81,7 +81,7 @@ priv fn meshDrop(x:i64,y:i64,sc:i64,shift:u64)->bool {
  else {(((x/sc)^(y/sc))&1)!=0}
 }
 
-priv fn strokeHd(ctx:HdCtx,mut draw:Vec<u16>,p:Brush,x:i64,y:i64,from:u64,s:Shade3) {
+priv fn strokeHd(ctx:HdCtx,mut draw:[u16],p:Brush,x:i64,y:i64,from:u64,s:Shade3) {
  if y<ctx.yMin || y>ctx.yMax || x<0 || y<0 || x>ctx.right || y>ctx.below {return}
  if (p.mode&0x400)!=0 {
   let inside=x>=ctx.ux && x<=ctx.ur && y>=ctx.uy && y<=ctx.ub
@@ -99,8 +99,8 @@ priv fn strokeHd(ctx:HdCtx,mut draw:Vec<u16>,p:Brush,x:i64,y:i64,from:u64,s:Shad
   if mesh && meshDrop(x,y,ctx.scale,ctx.shift) {return}
   let localRow=row-ctx.yOff
   if localRow<0 {return}
-  let at=if p.turned {(localRow.to_u64()*(512*ctx.scale).to_u64()+(x&(512*ctx.scale-1)).to_u64())}
-  else {(localRow.to_u64()*(1024*ctx.scale).to_u64()+(x&(1024*ctx.scale-1)).to_u64())}
+  let at=if p.turned {(localRow.to_u64()*(512*ctx.scale).to_u64()+(if ctx.scale==3 {x%1536} else {x&(512*ctx.scale-1)}).to_u64())}
+  else {(localRow.to_u64()*(1024*ctx.scale).to_u64()+(if ctx.scale==3 {x%3072} else {x&(1024*ctx.scale-1)}).to_u64())}
   let i=at>>1
   if i>=draw.len() {return}
   let old=draw[i].to_u64()
@@ -108,9 +108,9 @@ priv fn strokeHd(ctx:HdCtx,mut draw:Vec<u16>,p:Brush,x:i64,y:i64,from:u64,s:Shad
   draw[i]=(if (at&1)==0 {(old&255)|(c<<8)} else {(old&0xff00)|c}).to_u16()
   return
  }
- let localRow=(row&ctx.maskY)-ctx.yOff
+ let localRow=row-ctx.yOff
  if localRow<0 {return}
- let i=localRow.to_u64()*ctx.stride+(x&ctx.maskX).to_u64()
+ let i=localRow.to_u64()*ctx.stride+(if ctx.scale==3 {x%1536} else {x&ctx.maskX}).to_u64()
  if i>=draw.len() {return}
  if (p.mode&0x8000)!=0 {draw[i]|=0x8000;return}
  let c=from
@@ -126,8 +126,8 @@ priv fn strokeHd(ctx:HdCtx,mut draw:Vec<u16>,p:Brush,x:i64,y:i64,from:u64,s:Shad
  draw[i]=(if isRgb && (old&0x8000)!=0 {0x8000|(((c&0x7bde)+(old&0x7bde))>>1)} else {c}).to_u16()
 }
 
-priv fn streakHd(v:Vdp1,ctx:HdCtx,mut draw:Vec<u16>,p:Brush,x0:i64,y0:i64,x1:i64,y1:i64,row:u64,flip:bool,a:Shade3,b:Shade3,thick:bool) {
- if (y0<ctx.yMin && y1<ctx.yMin) || (y0>ctx.yMax && y1>ctx.yMax) {return}
+priv fn streakHd(v:Vdp1,ctx:HdCtx,mut draw:[u16],p:Brush,x0:i64,y0:i64,x1:i64,y1:i64,row:u64,flip:bool,a:Shade3,b:Shade3,thick:bool) {
+ if (y0<ctx.yMin-1 && y1<ctx.yMin-1) || (y0>ctx.yMax+1 && y1>ctx.yMax+1) {return}
  if (x0<0 && x1<0) || (y0<0 && y1<0) || (x0>ctx.right && x1>ctx.right) || (y0>ctx.below && y1>ctx.below) {return}
  let dx=if x1>x0 {x1-x0} else {x0-x1}
  let dy=if y1>y0 {y1-y0} else {y0-y1}
@@ -180,7 +180,7 @@ priv fn streakHd(v:Vdp1,ctx:HdCtx,mut draw:Vec<u16>,p:Brush,x0:i64,y0:i64,x1:i64
  }
 }
 
-priv fn bent1Hd(v:Vdp1,ctx:HdCtx,mut draw:Vec<u16>,p:Brush,q:Quad,tall:u64,flipX:bool,flipY:bool) {
+priv fn bent1Hd(v:Vdp1,ctx:HdCtx,mut draw:[u16],p:Brush,q:Quad,tall:u64,flipX:bool,flipY:bool) {
  // Quick vertical strip reject before stepping quad edges!
  let minY=q.y0
  if q.y1<minY {minY=q.y1}
@@ -190,7 +190,9 @@ priv fn bent1Hd(v:Vdp1,ctx:HdCtx,mut draw:Vec<u16>,p:Brush,q:Quad,tall:u64,flipX
  if q.y1>maxY {maxY=q.y1}
  if q.y2>maxY {maxY=q.y2}
  if q.y3>maxY {maxY=q.y3}
- if maxY<ctx.yMin || minY>ctx.yMax {return}
+  // The final diagonal step can emit a second pixel one row past the edge.
+ // Only strokeHd clips that pixel to its owning strip.
+ if maxY<ctx.yMin-1 || minY>ctx.yMax+1 {return}
  let n=far1(q.x0,q.x3)
  let d1=far1(q.y0,q.y3)
  if d1>n {n=d1}
@@ -206,7 +208,7 @@ priv fn bent1Hd(v:Vdp1,ctx:HdCtx,mut draw:Vec<u16>,p:Brush,q:Quad,tall:u64,flipX
  for i in 0..n+1 {
   let y0=q.y0+roundOff((q.y3-q.y0)*i,k,half)
   let y1=q.y1+roundOff((q.y2-q.y1)*i,k,half)
-  if (y0<ctx.yMin && y1<ctx.yMin) || (y0>ctx.yMax && y1>ctx.yMax) {continue}
+  if (y0<ctx.yMin-1 && y1<ctx.yMin-1) || (y0>ctx.yMax+1 && y1>ctx.yMax+1) {continue}
   let x0=q.x0+roundOff((q.x3-q.x0)*i,k,half)
   let x1=q.x1+roundOff((q.x2-q.x1)*i,k,half)
   let row=(i.to_u64()*tall)/(n+1).to_u64()
@@ -217,22 +219,24 @@ priv fn bent1Hd(v:Vdp1,ctx:HdCtx,mut draw:Vec<u16>,p:Brush,q:Quad,tall:u64,flipX
  }
 }
 
-priv fn command1Hd(v:Vdp1,mut ctx:HdCtx,mut draw:Vec<u16>,i:u64,ctrl:u64,interlaced:bool) {
+// Both renderers consume exactly the same decoded geometry and clip state.
+priv struct HdShape {q:Quad=Quad{},p:Brush=Brush{},tall:u64=0}
+priv fn shapeHd(v:Vdp1,mut ctx:HdCtx,i:u64,ctrl:u64,interlaced:bool)->Option<HdShape> {
  let sc=ctx.scale
  let kind=ctrl&15
- if kind==9 {ctx.right=(v.ram[i+10]&1023).to_i64()*sc+sc-1;ctx.below=(v.ram[i+11]&511).to_i64()*sc+sc-1;return}
+ if kind==9 {ctx.right=(v.ram[i+10]&1023).to_i64()*sc+sc-1;ctx.below=(v.ram[i+11]&511).to_i64()*sc+sc-1;return .None}
  if kind==8 || kind==11 {
   ctx.ux=(v.ram[i+6]&1023).to_i64()*sc;ctx.uy=(v.ram[i+7]&511).to_i64()*sc
   ctx.ur=(v.ram[i+10]&1023).to_i64()*sc+sc-1;ctx.ub=(v.ram[i+11]&511).to_i64()*sc+sc-1
-  return
+  return .None
  }
- if kind==10 {ctx.ox=elevenBits(v.ram[i+6]);ctx.oy=elevenBits(v.ram[i+7]);return}
- if kind>7 {return}
+ if kind==10 {ctx.ox=elevenBits(v.ram[i+6]);ctx.oy=elevenBits(v.ram[i+7]);return .None}
+ if kind>7 {return .None}
  let mode=v.ram[i+2].to_u64()
  let w5=v.ram[i+5]
  let p=Brush{mode:mode,color:v.ram[i+3].to_u64(),src:v.ram[i+4].to_u64()*4,wide:((w5>>8)&63).to_u64()*8,tex:kind<4,kind:(mode>>3)&7,shade:(mode&4)!=0,fine:(v.reg[0]&1)!=0,turned:(v.reg[0]&2)!=0,half:interlaced,odd:((v.reg[1]>>2)&1).to_i64()}
  let tall=(w5&255).to_u64()
- if p.tex && (p.wide==0 || tall==0) {return}
+ if p.tex && (p.wide==0 || tall==0) {return .None}
  let q=Quad{
   x0:(whole16(v.ram[i+6])+ctx.ox)*sc, y0:(whole16(v.ram[i+7])+ctx.oy)*sc,
   x1:(whole16(v.ram[i+8])+ctx.ox)*sc, y1:(whole16(v.ram[i+9])+ctx.oy)*sc,
@@ -267,6 +271,12 @@ priv fn command1Hd(v:Vdp1,mut ctx:HdCtx,mut draw:Vec<u16>,i:u64,ctrl:u64,interla
    q.y0=top;q.y1=top;q.y2=top+down+sc-1;q.y3=top+down+sc-1
   }
  }
+ .Some(HdShape{q:q,p:p,tall:tall})
+}
+
+priv fn command1Hd(v:Vdp1,mut ctx:HdCtx,mut draw:[u16],i:u64,ctrl:u64,interlaced:bool) {
+ let .Some(shape)=shapeHd(v,mut ctx,i,ctrl,interlaced) else {return}
+ let q=shape.q;let p=shape.p;let tall=shape.tall;let kind=ctrl&15
  if kind<5 {
   bent1Hd(v,ctx,mut draw,p,q,if p.tex {tall} else {1},p.tex && (ctrl&16)!=0,p.tex && (ctrl&32)!=0)
  } else if kind==6 {
@@ -279,16 +289,16 @@ priv fn command1Hd(v:Vdp1,mut ctx:HdCtx,mut draw:Vec<u16>,i:u64,ctrl:u64,interla
  }
 }
 
-priv fn vdp1BandHd(v:Vdp1,move baseSlice:Vec<u16>,scale:u64,y0:u64,y1:u64)->Vec<u16> {
+priv fn vdp1BandHd(v:Vdp1,mut strip:[u16],scale:u64,y0:u64) {
  let sc=scale.to_i64()
  let shift:u64=if scale==2 {1} else if scale==4 {2} else {0}
  let stride=512*scale
- let strip=baseSlice
+ let y1=y0+strip.len()/stride
  let ctx=HdCtx{
   right:v.right*sc+sc-1, below:v.below*sc+sc-1,
   ux:v.ux*sc, uy:v.uy*sc, ur:v.ur*sc+sc-1, ub:v.ub*sc+sc-1,
   ox:v.ox, oy:v.oy, scale:sc, shift:shift,
-  stride:stride, maskX:(stride-1).to_i64(), maskY:(256*scale-1).to_i64(),
+  stride:stride, maskX:(stride-1).to_i64(),
   yMin:y0.to_i64(), yMax:(y1-1).to_i64(), yOff:y0.to_i64(),
   smoothMesh:v.smoothMesh
  }
@@ -312,7 +322,6 @@ priv fn vdp1BandHd(v:Vdp1,move baseSlice:Vec<u16>,scale:u64,y0:u64,y1:u64)->Vec<
   limit+=1
   if limit>8192 {break}
  }
- strip
 }
 
 pub fn vdp1ListHd(v:Vdp1,mut draw:Vec<u16>,scale:u64) needs {std.tasks.Tasks} {
@@ -320,56 +329,14 @@ pub fn vdp1ListHd(v:Vdp1,mut draw:Vec<u16>,scale:u64) needs {std.tasks.Tasks} {
  let totalRows=256*scale
  let stride=512*scale
  let crew=std.tasks.Tasks.width()
- let workers:u64=if v.cmds>=16 && crew>1 && (v.reg[1]&8)==0 && (v.reg[0]&1)==0 {if crew>6 {6} else {crew}} else {1}
- if workers==1 {
-  let sc=scale.to_i64()
-  let shift:u64=if scale==2 {1} else if scale==4 {2} else {0}
-  let ctx=HdCtx{
-   right:v.right*sc+sc-1, below:v.below*sc+sc-1,
-   ux:v.ux*sc, uy:v.uy*sc, ur:v.ur*sc+sc-1, ub:v.ub*sc+sc-1,
-   ox:v.ox, oy:v.oy, scale:sc, shift:shift,
-   stride:stride, maskX:(stride-1).to_i64(), maskY:(totalRows-1).to_i64(),
-   yMin:0, yMax:(totalRows-1).to_i64(), yOff:0,
-   smoothMesh:v.smoothMesh
-  }
-  let at:u64=0
-  let back:u64=0xffffffff
-  let interlaced=(v.reg[1]&8)!=0
-  let limit:u64=0
-  for _ in 0..16384 {
-   let i=(at>>1)&0x3fff0
-   let ctrl=v.ram[i].to_u64()
-   if (ctrl&0x8000)!=0 {break}
-   if (ctrl&0x4000)==0 {command1Hd(v,mut ctx,mut draw,i,ctrl,interlaced)}
-   let link=v.ram[i+1].to_u64()*8
-   let how=(ctrl>>12)&3
-   if how==0 {at+=32}
-   else if how==1 {at=link}
-   else if how==2 {if back==0xffffffff {back=at+32};at=link}
-   else if back!=0xffffffff {at=back;back=0xffffffff}
-   else {at+=32}
-   at&=0x7ffe0
-   limit+=1
-   if limit>8192 {break}
-  }
-  return
- }
+ let workers:u64=if v.cmds>=16 && crew>1 && (v.reg[1]&8)==0 && (v.reg[0]&1)==0 {if crew>16 {16} else {crew}} else {1}
+ // Every worker replays the same commands into disjoint rows of the actual
+ // framebuffer. Keep old pixels in place for mesh, blending and partial erases.
+ if draw.len()!=totalRows*stride {return}
+ if workers==1 {vdp1BandHd(v,mut draw,scale,0);return}
  let step=(totalRows+workers-1)/workers
- let lots=Vec.new<u64>()
- for k in 0..workers {if k*step<totalRows {lots.push(k)}}
- let strips=std.tasks.par_map(lots,{k =>
-  let y0=k*step
-  let y1=if y0+step<totalRows {y0+step} else {totalRows}
-  vdp1BandHd(v,move draw.slice(y0*stride,y1*stride),scale,y0,y1)
- })
- for k in 0..strips.len() {
-  let y0=k*step
-  let off=y0*stride
-  let s=strips[k]
-  for i in 0..s.len() {draw[off+i]=s[i]}
- }
+ std.tasks.par_for_chunks_mut(mut draw,step*stride,|k,mut strip| vdp1BandHd(v,mut strip,scale,k*step))
 }
-
 // --- HD VDP2 scanline capture & zero-division, zero-VRAM-clone multicore compositing ---
 pub fn captureSatHdLine(mut b:Board,mut lines:Vec<SatHdLine>,line:u64,tall:u64) {
  let wide=satWide(b.v2)
@@ -650,11 +617,11 @@ priv fn sprites2Hd(v:Vdp2,r:Vec<u16>,one:Vdp1,hdShow:Vec<u16>,mut w:Work2,wide:u
    let at=ty.to_u64()*512+tx.to_u64()
    raw=if bytes {let q=one.show[at>>1].to_u64();if (at&1)==0 {q>>8} else {q&255}} else {one.show[at].to_u64()}
   } else if bytes {
-   let at=rowBase+((i&maskBytes)>>1)
+   let at=rowBase+((if scale==3 {i%3072} else {i&maskBytes})>>1)
    if at<hdShow.len() {let q=hdShow[at].to_u64();raw=if (i&1)==0 {q>>8} else {q&255}}
   } else {
    let x=if fine {i>>1} else {i}
-   let at=rowBase+(x&maskX)
+   let at=rowBase+(if scale==3 {x%1536} else {x&maskX})
    if at<hdShow.len() {raw=hdShow[at].to_u64()}
   }
   if raw==0 {continue}
@@ -850,7 +817,7 @@ priv fn turned2Hd(v:Vdp2,r:Vec<u16>,mut w:Work2,n:u64,wide:u64,scale:u64,line:u6
  }
 }
 
-priv fn finish2Hd(v:Vdp2,r:Vec<u16>,mut w:Work2,mut out:Vec<u32>,outOff:u64,row:u64,wide:u64,scale:u64) {
+priv fn finish2Hd(v:Vdp2,r:Vec<u16>,mut w:Work2,mut out:[u32],outOff:u64,row:u64,wide:u64,scale:u64) {
  let hdWide=wide*scale
  let lineAt=((r[0x54]&7).to_u64()<<16)|r[0x55].to_u64()
  if (r[0x54]&0x8000)!=0 {lineAt+=row}
@@ -896,17 +863,21 @@ priv fn finish2Hd(v:Vdp2,r:Vec<u16>,mut w:Work2,mut out:Vec<u32>,outOff:u64,row:
  }
 }
 
-priv fn renderHdBand(v:Vdp2,one:Vdp1,hdShow:Vec<u16>,lines:Vec<SatHdLine>,from:u64,to:u64,wide:u64,scale:u64)->Vec<u32> {
+priv fn renderHdBand(v:Vdp2,one:Vdp1,hdShow:Vec<u16>,lines:Vec<SatHdLine>,index:Vec<u64>,from:u64,wide:u64,scale:u64,mut out:[u32]) {
  let hdWide=wide*scale
- let rows=(to-from)*scale
- let out=Vec.filled<u32>(rows*hdWide,0xff000000)
+ let span=hdWide*scale
  let w=makeHdWork(hdWide)
  let sc=scale.to_i64()
- for idx in from..to {
+ for local in 0..out.len()/span {
+  let idx=index[from+local]
+  if idx==lines.len() {continue}
   let rec=lines[idx]
   let r=rec.reg
-  let outLineBase=(idx-from)*scale
-  if (r[0]&0x8000)==0 {continue}
+  let outLineBase=local*scale
+  if (r[0]&0x8000)==0 {
+   for i in local*span..(local+1)*span {out[i]=0xff000000}
+   continue
+  }
   let backAt=((r[0x56]&7).to_u64()<<16)|r[0x57].to_u64()
   if (r[0x56]&0x8000)!=0 {backAt+=rec.row}
   let back=rgb2(v.ram[backAt&0x3ffff].to_u64()).to_u64()|(5<<30)|((r[0x87]>>8)&31).to_u64()<<25
@@ -928,7 +899,6 @@ priv fn renderHdBand(v:Vdp2,one:Vdp1,hdShow:Vec<u16>,lines:Vec<SatHdLine>,from:u
    px1+=dpx1;py1+=dpy1;pk1+=dpk1
   }
  }
- out
 }
 
 // Parallel multicore flush of all captured HD scanlines into s.fixed.pixels.
@@ -943,37 +913,12 @@ pub fn flushSatHd(b:Board,hdShow:Vec<u16>,lines:Vec<SatHdLine>,scale:u64,mut out
  let hdHigh=high*scale
  if out.len()!=hdWide*hdHigh {out=Vec.filled<u32>(hdWide*hdHigh,0xff000000)}
  let crew=std.tasks.Tasks.width()
- let workers:u64=if tall>=64 && crew>1 {if crew>6 {6} else {crew}} else {1}
- if workers==1 {
-  let band=renderHdBand(b.v2,b.v1,hdShow,lines,0,tall,wide,scale)
-  for idx in 0..tall {
-   let rec=lines[idx]
-   for sy in 0..scale {
-    let dst=(rec.row*scale+sy)*hdWide
-    let src=(idx*scale+sy)*hdWide
-    if dst+hdWide<=out.len() {for i in 0..hdWide {out[dst+i]=band[src+i]}}
-   }
-  }
-  return
- }
- let step=(tall+workers-1)/workers
- let lots=Vec.new<u64>()
- for k in 0..workers {if k*step<tall {lots.push(k)}}
- let bands=std.tasks.par_map(lots,{k =>
-  let st=k*step
-  let en=if st+step<tall {st+step} else {tall}
-  renderHdBand(b.v2,b.v1,hdShow,lines,st,en,wide,scale)
- })
- for k in 0..bands.len() {
-  let st=k*step
-  let en=if st+step<tall {st+step} else {tall}
-  for idx in st..en {
-   let rec=lines[idx]
-   for sy in 0..scale {
-    let dst=(rec.row*scale+sy)*hdWide
-    let src=((idx-st)*scale+sy)*hdWide
-    if dst+hdWide<=out.len() {for i in 0..hdWide {out[dst+i]=bands[k][src+i]}}
-   }
-  }
- }
+ let workers:u64=if tall>=64 && crew>1 {if crew>16 {16} else {crew}} else {1}
+ // Partition by destination row. A woven frame updates just one field.
+ // If display mode changes mid-frame, the last capture for a row wins.
+ let index=Vec.filled<u64>(high,tall)
+ for i in 0..tall {index[lines[i].row]=i}
+ if workers==1 {renderHdBand(b.v2,b.v1,hdShow,lines,index,0,wide,scale,mut out);return}
+ let step=(high+workers-1)/workers
+ std.tasks.par_for_chunks_mut(mut out,step*scale*hdWide,|k,mut band| renderHdBand(b.v2,b.v1,hdShow,lines,index,k*step,wide,scale,mut band))
 }

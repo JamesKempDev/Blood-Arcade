@@ -1,0 +1,90 @@
+namespace orbit
+
+test "Saturn GPU packet follows clip, skip, call and return before drawing" {
+ let v=Vdp1{}
+ startVdp1(mut v)
+ v.ram[0]=9;v.ram[10]=351;v.ram[11]=255
+ v.ram[16]=0x6000;v.ram[17]=16 // skip + call byte offset 128
+ v.ram[32]=6;v.ram[35]=0x801f
+ v.ram[48]=0x8000
+ v.ram[64]=0x3004;v.ram[67]=0x83e0;v.ram[77]=4
+ let pack=satPacket(v,4)
+ assert pack[0]==52 && pack[3]==18 && pack.len()==70
+ assert pack[4+8]==1407 && pack[4+9]==1023
+ assert pack[4+16]==0x83e0 && pack[28+16]==0x801f
+ assert pack[52]==0 && pack[68]==16<<16 && pack[69]==1
+}
+test "Saturn GPU unsupported framebuffer modes leave the draw target alone" {
+ provide {std.Unsafe} {provide {Jit} {
+  let j=Sh2Jit{}
+  j.gpu.ready=true
+  let v=Vdp1{}
+  startVdp1(mut v)
+  v.ram[0]=4;v.ram[16]=0x8000
+  let draw=Vec.filled<u16>(524288,0xabcd)
+  for mode in 1..4 {
+   v.reg[0]=mode.to_u16()
+   assert !satDispatch(v,mut draw,2,mut j)
+  }
+  v.reg[0]=0;v.reg[1]=8
+  assert !satDispatch(v,mut draw,2,mut j)
+  assert draw[0]==0xabcd && draw[524287]==0xabcd
+ }}
+}
+
+// Standalone parity check, no games, settings or saves required.
+priv fn satCardCheck() needs {Win,Gl,Paint,PaintText,Jit,std.sys.Fs} fails {std.sys.IoError} {
+ std.sys.Fs.make_dir_all("Regression")?
+ let g=Glass{}
+ openGlass(mut g,0,Win.instance(0),Win.symbol(Win.library(c"user32.dll"),c"DefWindowProcA"))
+ defer closeGlass(mut g)
+ let j=Sh2Jit{}
+ chooseSatCard(mut g,mut j,true)
+ let log="Saturn VDP1 ${g.card}\n"
+ if !j.gpu.ready {std.sys.write_text("Regression/SatCard.local.txt","${log}Unavailable ${j.gpu.note}")?;return}
+ let seed:u64=149
+ let different:u64=0
+ let skipped:u64=0
+ for scene in 0..18 {
+  let v=Vdp1{}
+  startVdp1(mut v)
+  v.right=351;v.below=255;v.smoothMesh=scene%2==1
+  let scale=scene%3+2
+  for i in 4096..65536 {v.ram[i]=paintDice(mut seed).to_u16()}
+  v.ram[0]=8;v.ram[6]=33;v.ram[7]=51;v.ram[10]=264;v.ram[11]=200
+  for k in 1..65 {
+   let i=k*16
+   let x=(paintDice(mut seed)%300).to_i64()-20
+   let y=(paintDice(mut seed)%240).to_i64()-18
+   let kind=(k+scene)%8
+   v.ram[i]=(kind|((k&3)<<4)).to_u16()
+   let mode=(((k/3+scene)%6)<<3)|((k/5+scene)%8)|((k%4)<<6)
+   if k%3==2 {mode|=256}
+   if k%4==1 {mode|=1024}
+   if k%7==1 {mode|=512}
+   if k%5==0 {mode|=4096}
+   if k%11==0 {mode|=32768}
+   v.ram[i+2]=mode.to_u16();v.ram[i+3]=paintDice(mut seed).to_u16()
+   v.ram[i+4]=(1024+k*41).to_u16();v.ram[i+5]=0x0830
+   v.ram[i+6]=x.to_u16();v.ram[i+7]=y.to_u16()
+   v.ram[i+8]=(x+36).to_u16();v.ram[i+9]=(y-13).to_u16()
+   v.ram[i+10]=(x+61).to_u16();v.ram[i+11]=(y+37).to_u16()
+   v.ram[i+12]=(x-8).to_u16();v.ram[i+13]=(y+58).to_u16()
+   v.ram[i+14]=(1400+k).to_u16()
+  }
+  v.ram[65*16]=0x8000
+  let cpu=Vec.filled<u16>(131072*scale*scale,0xa769)
+  let gpu=cpu.clone()
+  vdp1BandHd(v,mut cpu,scale,0)
+  if !satDispatch(v,mut gpu,scale,mut j) || !satReadGpu(mut gpu,mut j) {skipped+=1;continue}
+  let bad:u64=0
+  for k in 0..cpu.len() {
+   if cpu[k]!=gpu[k] {
+    if bad==0 {log="${log}scene $scene at $k CPU ${cpu[k]} GPU ${gpu[k]}\n"}
+    bad+=1
+   }
+  }
+  different+=bad
+ }
+ std.sys.write_text("Regression/SatCard.local.txt","${log}18 scenes, $skipped skipped, $different differing pixels ${j.gpu.note}\n")?
+}

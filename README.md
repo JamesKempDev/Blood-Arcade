@@ -1,10 +1,14 @@
-# Blood Arcade 0.21.9 for Windows x64
+# Blood Arcade 0.21.14 for Windows x64
+
+[Download Blood Arcade.exe](https://raw.githubusercontent.com/JamesKempDev/Blood-Arcade/main/Downloads/Blood%20Arcade.exe) and run it from a writable folder. Existing players can use Settings → Updates.
 
 If Rogue Squadron stopped during startup on 0.21.7.30, choose **Details → Restart**. A resume or quick save taken during the stall can restore the same waiting state. Keep your existing saves.
 
-Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. The one exception are three small programs for the graphics card, which draw Nintendo 64 pictures with a higher resolution and have to be in the language of the card (GLSL). Without a suitable card the same work is done in Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
+Extract to a writable folder and launch Blood Arcade.exe. All Blood Arcade application and emulator logic is Blood. The embedded OpenGL compute shaders for high-resolution Nintendo 64 and Saturn graphics are written in GLSL. Without a suitable card the same work is done in Blood. Only the Blood runtime and Windows services are needed. No game files, firmware or progress from the development machine are included in the portable ZIP.
 
 ## Diagnostics
+
+**Saturn HD in 0.21.14** — Enable Graphics card in Settings and choose 2×, 3× or 4× resolution with F4. On compatible OpenGL 4.3 devices the GPU draws VDP1 sprites and polygons. Blood composites the VDP2 layers on the CPU. Original resolution, unsupported drawing modes and lists that exceed GPU limits use software rendering. F12 reports the GPU and CPU list counts, the last GPU device time and the recent average cost of each video chip. Switch Graphics card off to compare with software rendering.
 
 **F3** toggles the live meter. Wider pictures include process CPU usage (100% is one logical CPU) and the peak of generated audio before volume adjustment. With Nintendo 64 exact graphics, a second line shows the time for emulation (Core) and for sending work to the graphics card (Submit), and the slowest 1% of frames (P99). **F12** has the full breakdown. The meter samples twice a second. **F8** pauses play for a snapshot with the main processor address, frame number, audio queue and possible stalls. A still picture and repeated addresses are clues. Menus and waiting for input can look the same.
 
@@ -241,6 +245,8 @@ To check a scene, look at water, reflections, shadows on sloping ground, and tra
 **0.21.3 compatibility**. The Dam sky and road now render in the tested GoldenEye save. Super Mario 64 resumes at the castle bridge. F12 separates high-level audio jobs from those sent to the signal processor (SP), and shows the pending audio duration and rendering counters. An old save can produce one audio queue trim as playback catches up. GoldenEye 007 now draws the dossier portrait and indexed mission textures with corrected palette offsets and row ordering. The Dam auto-resume reached first-person view. Check F3 for speed, then use F12 to save a report. F8 recordings can now be kept for regression tests. Super Mario 64 reached the opening letter after restoring a title-screen save. GoldenEye 007 reached mission selection from a fresh boot. Use **Details → Restart** for GoldenEye if 0.21.0 froze. Resuming the frozen state can repeat the stall. Full levels and audio still need testing. The player models a post-boot cartridge entry, 8 MiB RAM, a MIPS III interpreter, the signal and display processors, two controllers, stereo output and saves. It recognises some standard graphics and audio tasks. Custom microcode, precise interrupt timing, cache and TLB effects, texture memory, lighting, blending, clipping and audio mixing are incomplete. Video can reach 640 × 480. Games may stop, show a blank picture, draw incorrectly or have missing audio. No 64DD or Transfer Pak support.
 
 ## Saturn discs
+
+Use **F4 → Resolution** for Original, 2×, 3× or 4× rendering. **F7 → SH-2 clock** offers Original, 150%, 200% and 300%. The first 120 frames run at the original clock for startup compatibility. Return to Original if a game has timing problems.
 
 **This is an early version, so expect some commercial games to stop.** Sonic 3D Blast, Sega Rally Championship, Panzer Dragoon Saga and Dragon Force start and play, though none has been played through. 74 public homebrew demos start, and most of them were compared with their published pictures. If a game stops, press F5 there: the quick save shows why.
 
